@@ -61,8 +61,14 @@ Rules for an app folder:
   `unimplemented!()`, or stub returns.
 - Both editions: the code must compile clean at edition 2021 (the corpus
   gate) and at edition 2024. No edition-2024-only syntax such as let chains.
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
-  `cargo test` (where tests exist) must all pass, and `cargo run` must exit 0.
+- **The house gate applies to concept apps exactly as it does to crate code
+  and dataset code:** `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test` (where tests
+  exist) must all pass after every change, with warnings denied. No allow
+  blocks of any spelling, no `expect` used as a lint suppression, no
+  `#![allow(...)]`, no `#[cfg_attr(... allow ...)]`. If a lint objects,
+  change the code; never quiet the check.
+- `cargo run --quiet` must exit 0.
 
 ## 3. The build loop with the operator
 
@@ -76,6 +82,12 @@ Rules for an app folder:
    being built, code carries no explanatory comments. Comments are added
    once, in the final pass, after the design is settled. This keeps the
    corpus free of comments that describe abandoned versions.
+   **After every change, the agent launches the app** (`cargo run --quiet`)
+   when it has a UI, so the operator can see the current screen and verify
+   it. For an app without a UI, run the demo and show its output instead.
+   Do not hand back a change with "it compiles" as the evidence: show the
+   running app (or demo output), the gate output, and what the operator
+   should check.
 4. **Run it.** The operator runs the app, checks the UI layout (if any),
    checks the help text and error paths, and polishes anything that looks
    wrong. A UI is not done because it compiles; it is done when a person can

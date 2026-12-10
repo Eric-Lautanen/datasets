@@ -26,7 +26,7 @@ pub const SLOP: &[&str] = &[
     "landscape-",
     "realm-",
     "embark-",
-    "elevat-",
+    "elevate-",
     "harness-",
     "foster-",
     "meticulous-",
@@ -381,6 +381,9 @@ mod tests {
         assert!(slop_hits("she delves into the logs").contains(&"delv-"));
         assert!(slop_hits("leveraging the cache helps").contains(&"leverag-"));
         assert!(slop_hits("he unlocks the mutex").contains(&"unlock-"));
+        // "elevate-" must not hit the lift noun "elevator".
+        assert!(slop_hits("the elevator arrived").is_empty());
+        assert!(slop_hits("elevated prices hurt sales").contains(&"elevate-"));
         assert!(!slop_hits("the key isn't missing").contains(&"the key is"));
         assert!(!slop_hits("the key issue is elsewhere").contains(&"the key is"));
     }

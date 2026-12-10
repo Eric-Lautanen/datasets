@@ -319,7 +319,7 @@ pub fn dynamic_shape(
     let target = (train_tokens.saturating_mul(epochs) / 20).max(4096);
     let ds: Vec<usize> = match fix_d {
         Some(f) => vec![f],
-        None => vec![24, 32, 48, 64, 96, 128, 192, 256],
+        None => vec![16, 24, 32, 48, 64, 96, 128, 192, 256],
     };
     let ls: Vec<usize> = match fix_layers {
         Some(f) => vec![f],

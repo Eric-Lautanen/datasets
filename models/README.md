@@ -148,6 +148,16 @@ macro loss (`--split train` for the train side).
   unique data is. V9 candidates: smaller vocab (2048) + d32/L3 with
   per-char loss reported for comparability, epochs ~8, held file =
   frozen 209 + editor (superset discipline kept).
+- 2026-12-10 trainer speed fix: batches were split one sequence per
+  worker over a very skewed length distribution (median 105, p99 577
+  tokens), so a step waited for its longest member and roughly half the
+  workers idled. `train` now sorts the shuffled order by sequence length
+  inside modest blocks, then shuffles the resulting batches globally:
+  batches are length-homogeneous, step order stays random, and step
+  count, batch size, gradient scaling, merge order and LR schedule are
+  unchanged. On a 1/8 corpus sample at d64/L4 with 8 workers this
+  measured 133.8s -> 69-78s per epoch (1.7-1.9x); the serial optimizer
+  path and `target-cpu=native` were ruled out as levers first.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

@@ -1,0 +1,49 @@
+# probe models\runs\v2\model_best.bin tokens=24 temp=0 rep_penalty=1.15
+
+## 1
+prompt: hello, how are you today?
+assistant: a function is a value, so the value and the value of
+
+## 2
+prompt: thanks, that fixed it.
+assistant: a chers the value and the value is a value,
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a good function is a value, so the value and the same
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: 
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the function is a value, so the code and the value of
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a good name or the conter. the value is 
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the function is a value, so you can be sorte
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a test coles the value and the same one of 
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: the function is a value, so the code and the value of
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: 
+
+## 11
+prompt: what is a closure in rust?
+assistant: a good function is a value, so the code and the value
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the conters the code, so you can be one

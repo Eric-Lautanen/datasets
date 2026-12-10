@@ -1,0 +1,103 @@
+# probe models\runs\v5\model_best.bin tokens=24 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the test is the same file, so the compiler and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: a value is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the test is the same file, so a test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the test is the same file, so the compiler and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: a value is the test, and the compiler is the same file
+tokens: 24 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the test is the same file, so the compiler and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: a cache is the same file, so the test and the same
+tokens: 24 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

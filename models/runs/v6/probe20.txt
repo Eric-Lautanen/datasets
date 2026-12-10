@@ -1,0 +1,103 @@
+# probe models\runs\v6\model_best.bin tokens=24 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the backup is fine, so a new host and the next one.
+tokens: 24 specials: 0 ended_eos: false
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the  error is fine, so a value or the next one.
+tokens: 24 specials: 1 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the backup is a day, so it with a new one host
+tokens: 24 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: which part is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: a closure is the same code, so a value or the next
+tokens: 24 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

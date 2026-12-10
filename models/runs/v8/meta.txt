@@ -1,0 +1,7 @@
+vocab=4096
+train_rows=5711
+held_rows=295
+train_tokens=668364
+held_tokens=51279
+thinking_as_target=true
+held_source=frozen-file

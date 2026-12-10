@@ -1,0 +1,8 @@
+vocab=768
+train_rows=880
+held_rows=56
+train_tokens=104661
+held_tokens=5506
+suggest_d=96
+suggest_layers=6
+thinking_as_target=false

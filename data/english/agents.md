@@ -33,7 +33,7 @@ the frame instead of the fact.
 
 ```
 english/
-  categories.json      the 100 categories, their files, weights, target sizes
+  categories.json      the categories, their files, weights, target sizes
   agents.md            this file
   <category>.jsonl     one file per category, flat, one row per line
 ```

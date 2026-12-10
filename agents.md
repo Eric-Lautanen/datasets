@@ -15,11 +15,11 @@ in std Rust. No Python, no crates, no external tooling in the loop
 
 Two corpora teach one model:
 
-- `data/english/` — the English base: 100 categories, one flat
-  `<category>.jsonl` per category, governed by `data/english/categories.json`
+- `data/english/` - the English base: one flat `<category>.jsonl`
+  per category, governed by `data/english/categories.json`
   and `data/english/agents.md`. Language-agnostic programming English: how a
   user asks, clarifies, corrects, and follows up.
-- `data/rust/` — the Rust domain: 100 std-only categories, same flat shape,
+- `data/rust/` - the Rust domain: std-only categories, same flat shape,
   governed by `data/rust/categories.json` and `data/rust/agents.md`. Correct,
   idiomatic, dependency-free Rust: complete compilable units, prose
   first, then a fenced block.
@@ -83,8 +83,8 @@ not the goal.
 ```
 agents.md            this charter
 pipeline/            validation + curation engine (own crate, README)
-data/english/      100 categories + agents.md (authoring law)
-data/rust/         100 std categories + agents.md (authoring law)
+data/english/       categories + agents.md (authoring law)
+data/rust/         categories + agents.md (authoring law)
 models/              tiny model: tokenizer, prepare, trainer,
                      checkpoints, generation, probe bench (README)
 tmp/                 scratch batches, delete after append

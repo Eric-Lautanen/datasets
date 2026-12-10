@@ -182,11 +182,21 @@ fn cmd_train(cli: &Cli) -> i32 {
         eprintln!("no train examples in {data_s}");
         return 1;
     }
-    let suggest = |k: &str, dflt: usize| -> usize {
-        meta.get(k).and_then(|v| v.parse().ok()).unwrap_or(dflt)
-    };
-    let d: usize = cli.num("d", suggest("suggest_d", 48)).unwrap_or(48);
-    let layers: usize = cli.num("layers", suggest("suggest_layers", 6)).unwrap_or(6);
+    // Dynamic sizing (Human directive): parameter count follows the
+    // train-token total at train time, Chinchilla-style. Explicit
+    // --d/--layers pin one or both dimensions; meta suggest_* in the
+    // packed dir is advisory history only and no longer drives shape.
+    let _ = &meta;
+    let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
+    let fix_d: Option<usize> = cli.get("d").map(|s| s.parse().unwrap_or(48));
+    let fix_layers: Option<usize> = cli.get("layers").map(|s| s.parse().unwrap_or(6));
+    let (d, layers, dyn_params) =
+        model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
+    println!(
+        "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
+        epochs.clamp(4, 64),
+        (train_tokens.saturating_mul(epochs.clamp(4, 64)) / 20).max(4096)
+    );
     let cfg = Config {
         vocab: tok.len(),
         d,

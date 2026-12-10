@@ -133,6 +133,19 @@ pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
                 "{file}:1 bom (file must not start with a byte-order mark)"
             ));
         }
+        // Hand-edit edge cases (finders, not errors): CRLF endings from
+        // Windows editors, and a missing final newline from a torn or
+        // truncated write. Both read fine today and bite later.
+        if text.contains("\r\n") {
+            warnings.push(format!(
+                "{file} crlf_line_endings: file has CRLF endings (repo standard is LF)"
+            ));
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            warnings.push(format!(
+                "{file} missing_final_newline: file does not end with a newline"
+            ));
+        }
         let cat_def = categories
             .as_ref()
             .and_then(|cats| slug.as_deref().and_then(|s| cats.find(s)));

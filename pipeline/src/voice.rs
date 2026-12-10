@@ -92,7 +92,13 @@ fn stem(word: &str) -> String {
     }
     for suffix in ["ing", "ed", "es", "s"] {
         if word.len() > suffix.len() + 3 && word.ends_with(suffix) {
-            return word.trim_end_matches(suffix).to_string();
+            let cut = word.trim_end_matches(suffix);
+            // dropping -> dropp -> drop: a doubled last letter is one letter
+            let bytes = cut.as_bytes();
+            if cut.len() > 4 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+                return cut[..cut.len() - 1].to_string();
+            }
+            return cut.to_string();
         }
     }
     word.to_string()
@@ -337,6 +343,10 @@ mod tests {
         assert!(!echo_gap(
             "why do my queries stall",
             "the query waits on a lock"
+        ));
+        assert!(!echo_gap(
+            "so we drop the feature?",
+            "dropping it is one option"
         ));
     }
 

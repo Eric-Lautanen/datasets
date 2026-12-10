@@ -1,0 +1,36 @@
+# models/probes.txt - the fixed generation bench for this model.
+#
+# Rules for this file: prompts only, one per line, lowercase, plain user
+# voice. Do not edit or reorder lines 1-20 - the whole point is that every
+# run answers the same sentences, so v4 can be compared with v9. Adding
+# prompts goes at the end with a new number, and old runs stay comparable
+# on the first twenty.
+#
+# 1-12 are the original built-in suite from v1-v4, kept verbatim so the
+# history still lines up. 13-20 cover shapes the original set never
+# tested: file output, error policy, off-by-one, a Display impl, stdin,
+# a suite-only failure, a design tradeoff, and the std-only constraint.
+#
+# Read the report by these, in order: empty replies, then non-words, then
+# whether the reply uses the user's own nouns. Loss is not on this list.
+
+hello, how are you today?
+thanks, that fixed it.
+what is a borrow in rust?
+how do I count words with a hash map in std rust?
+why does the compiler say cannot assign twice to immutable variable?
+show me shadowing a variable.
+how do I add two u32 values without wrapping silently on overflow?
+what does mut mean in rust?
+my program exits with no message. what do I check first?
+how do I run two counts at once and collect both answers in threads?
+what is a closure in rust?
+show parsing a bool and a number from text.
+the file I write is empty when the program exits.
+should I return a Result here, or panic?
+my loop prints nothing for the last item.
+show a Display impl for a struct with two fields.
+how do I read one line from stdin and print it back?
+the test passes alone but fails in the suite.
+is it worth splitting this into a module yet?
+what does std-only mean for what I can use?

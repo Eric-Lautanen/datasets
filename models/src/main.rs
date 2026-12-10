@@ -549,7 +549,7 @@ fn cmd_probe(cli: &Cli) -> i32 {
             };
             let v: Vec<String> = text
                 .lines()
-                .map(|l| l.trim().to_string())
+                .map(|l| l.trim().trim_start_matches('\u{FEFF}').trim().to_string())
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
                 .collect();
             if v.is_empty() {

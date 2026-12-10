@@ -1,0 +1,472 @@
+//! datasets pipeline: the one door into the english/ corpus.
+//!
+//! std-only, zero dependencies. Subcommands:
+//!   validate  check english/ against categories.json + the row law
+//!   add       append a batch through the door (validate, dedup, lock)
+//!   init      create empty <category>.jsonl files from categories.json
+//!   status    row counts vs targets
+//!   next      biggest deficits first (where the next rows belong)
+//!   check-rust  rustfmt + rustc -D warnings on .rs files / jsonl fences
+//!   gate      house gate for this crate: fmt + clippy strict + tests
+
+mod categories;
+mod corpus;
+mod json;
+mod rust_check;
+mod validate;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const USAGE: &str = "\
+datasets pipeline (std-only)
+
+usage:
+  pipeline validate [--english DIR] [--strict]
+  pipeline add --category SLUG --rows FILE [--english DIR] [--by NAME] [--dry-run]
+  pipeline init [--english DIR]
+  pipeline status [--english DIR]
+  pipeline next [--english DIR] [--top N]
+  pipeline check-rust PATH... [--edition 2021] [--clippy]
+  pipeline gate
+
+exit codes: 0 ok, 1 validation/add/check failures, 2 usage or config errors
+";
+
+struct Cli {
+    positionals: Vec<String>,
+    english: PathBuf,
+    strict: bool,
+    dry_run: bool,
+    clippy: bool,
+    top: usize,
+    edition: String,
+    flags: std::collections::HashMap<String, String>,
+}
+
+fn parse_args(args: &[String]) -> Result<Cli, String> {
+    let mut cli = Cli {
+        positionals: Vec::new(),
+        english: PathBuf::from("english"),
+        strict: false,
+        dry_run: false,
+        clippy: false,
+        top: 10,
+        edition: "2021".to_string(),
+        flags: std::collections::HashMap::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        match a.as_str() {
+            "--strict" => cli.strict = true,
+            "--dry-run" => cli.dry_run = true,
+            "--clippy" => cli.clippy = true,
+            "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
+            | "--edition" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| format!("{a} needs a value"))?;
+                i += 1;
+                match a.as_str() {
+                    "--english" => cli.english = PathBuf::from(v),
+                    "--top" | "--n" => {
+                        cli.top = v
+                            .parse()
+                            .map_err(|_| format!("--top {v:?} is not a number"))?;
+                    }
+                    "--edition" => cli.edition = v.clone(),
+                    _ => {
+                        cli.flags
+                            .insert(a.trim_start_matches('-').to_string(), v.clone());
+                    }
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown flag {other}"));
+            }
+            other => cli.positionals.push(other.to_string()),
+        }
+        i += 1;
+    }
+    Ok(cli)
+}
+
+fn print_capped(lines: &[String], cap: usize, label: &str) {
+    for line in lines.iter().take(cap) {
+        println!("{line}");
+    }
+    if lines.len() > cap {
+        println!("... and {} more {label}", lines.len() - cap);
+    }
+}
+
+fn cmd_validate(cli: &Cli) -> i32 {
+    let loaded = match corpus::load_corpus(&cli.english) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if loaded.categories.is_none() {
+        eprintln!(
+            "note: no categories.json in {}; using default rules and file stems",
+            cli.english.display()
+        );
+    }
+    for e in &loaded.errors {
+        println!("ERROR {e}");
+    }
+    print_capped(&loaded.warnings, 50, "warnings");
+    let total_rows: usize = loaded.counts.values().sum();
+    let n_cats = if let Some(c) = &loaded.categories {
+        c.categories.len()
+    } else {
+        loaded.counts.len()
+    };
+    println!(
+        "{}: {n_cats} categories, {total_rows} rows, {} errors, {} warnings",
+        cli.english.display(),
+        loaded.errors.len(),
+        loaded.warnings.len()
+    );
+    if !loaded.errors.is_empty() {
+        return 1;
+    }
+    if cli.strict && !loaded.warnings.is_empty() {
+        return 1;
+    }
+    0
+}
+
+fn cmd_init(cli: &Cli) -> i32 {
+    let cats = match corpus::load_categories(&cli.english) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            eprintln!(
+                "no categories.json in {} (create it first; see pipeline README)",
+                cli.english.display()
+            );
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    match corpus::init_english(&cli.english, &cats) {
+        Ok((created, existing)) => {
+            println!(
+                "init {}: {created} created, {existing} already present",
+                cli.english.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+fn cmd_status(cli: &Cli, next_only: bool) -> i32 {
+    let loaded = match corpus::load_corpus(&cli.english) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let cats = match &loaded.categories {
+        Some(c) => c,
+        None => {
+            eprintln!(
+                "no categories.json in {}; status needs one",
+                cli.english.display()
+            );
+            return 2;
+        }
+    };
+    if next_only {
+        let mut deficits: Vec<(&categories::Category, i64)> = cats
+            .categories
+            .iter()
+            .map(|c| {
+                let rows = loaded.counts.get(&c.name).copied().unwrap_or(0) as i64;
+                (c, c.target_rows - rows)
+            })
+            .filter(|(_, d)| *d > 0)
+            .collect();
+        deficits.sort_by(|a, b| {
+            let sa = a.1 as f64 * a.0.weight;
+            let sb = b.1 as f64 * b.0.weight;
+            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (c, deficit) in deficits.iter().take(cli.top) {
+            let rows = loaded.counts.get(&c.name).copied().unwrap_or(0);
+            println!(
+                "{:<24} deficit {:>5}  ({rows}/{} rows, {}, weight {})",
+                c.name, deficit, c.target_rows, c.group, c.weight
+            );
+        }
+        if deficits.is_empty() {
+            println!("every category is at target");
+        }
+        return 0;
+    }
+    println!(
+        "{:<24} {:<18} {:>7} {:>8} {:>6}",
+        "category", "group", "rows", "target", "%"
+    );
+    let mut total_rows = 0i64;
+    let mut total_target = 0i64;
+    for c in &cats.categories {
+        let rows = loaded.counts.get(&c.name).copied().unwrap_or(0) as i64;
+        total_rows += rows;
+        total_target += c.target_rows;
+        let pct = if c.target_rows > 0 {
+            rows as f64 * 100.0 / c.target_rows as f64
+        } else {
+            0.0
+        };
+        println!(
+            "{:<24} {:<18} {:>7} {:>8} {:>5.1}",
+            c.name, c.group, rows, c.target_rows, pct
+        );
+    }
+    println!(
+        "{:<24} {:<18} {:>7} {:>8} {:>5.1}",
+        "TOTAL",
+        "",
+        total_rows,
+        total_target,
+        if total_target > 0 {
+            total_rows as f64 * 100.0 / total_target as f64
+        } else {
+            0.0
+        }
+    );
+    if !loaded.errors.is_empty() {
+        eprintln!(
+            "{} load error(s) present; see validate",
+            loaded.errors.len()
+        );
+        return 1;
+    }
+    0
+}
+
+fn cmd_add(cli: &Cli) -> i32 {
+    let slug = match cli.flags.get("category") {
+        Some(s) => s.clone(),
+        None => {
+            eprintln!("add needs --category SLUG");
+            return 2;
+        }
+    };
+    let rows_path = match cli.flags.get("rows").or_else(|| cli.flags.get("file")) {
+        Some(s) => PathBuf::from(s),
+        None => {
+            eprintln!("add needs --rows FILE");
+            return 2;
+        }
+    };
+    let cats = match corpus::load_categories(&cli.english) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            eprintln!(
+                "no categories.json in {}; add needs one",
+                cli.english.display()
+            );
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let parsed = match corpus::parse_input_file(&rows_path, &slug) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    match corpus::add_rows(
+        &cli.english,
+        &cats,
+        &slug,
+        parsed.rows,
+        cli.flags.get("by").map(|s| s.as_str()),
+        cli.dry_run,
+    ) {
+        Ok(report) => {
+            for e in &parsed.errors {
+                println!("SKIPPED {e}");
+            }
+            for s in &report.skipped {
+                println!("SKIPPED {s}");
+            }
+            let mode = if report.dry_run {
+                "dry-run: would append"
+            } else {
+                "appended"
+            };
+            println!(
+                "{mode} {} row(s) to {} (batch {})",
+                report.accepted.len(),
+                cats.find(&slug).map(|c| c.file.as_str()).unwrap_or("?"),
+                report.batch
+            );
+            if report.accepted.is_empty() {
+                return 1;
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+fn cmd_check_rust(cli: &Cli) -> i32 {
+    if cli.positionals.is_empty() {
+        eprintln!("check-rust needs at least one path (.rs, .jsonl, or directory)");
+        return 2;
+    }
+    let paths: Vec<PathBuf> = cli.positionals.iter().map(PathBuf::from).collect();
+    match rust_check::check_paths(&paths, &cli.edition, cli.clippy) {
+        Ok((checked, failures)) => {
+            for f in &failures {
+                println!("FAIL {f}");
+            }
+            println!(
+                "check-rust: {checked} rust unit(s), {} failure(s)",
+                failures.len()
+            );
+            if failures.is_empty() {
+                0
+            } else {
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+fn run_gate_step(label: &str, mut cmd: Command) -> bool {
+    println!("gate: {label}");
+    match cmd.status() {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            eprintln!("gate: {label} failed ({s})");
+            false
+        }
+        Err(e) => {
+            eprintln!("gate: {label} could not run: {e}");
+            false
+        }
+    }
+}
+
+fn cmd_gate() -> i32 {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = manifest_dir.join("Cargo.toml");
+    let m = manifest.to_str().unwrap_or("Cargo.toml");
+    let cargo = |args: &[&str]| {
+        let mut c = Command::new("cargo");
+        c.args(args);
+        c
+    };
+    if !run_gate_step(
+        "cargo fmt --check",
+        cargo(&["fmt", "--manifest-path", m, "--all", "--", "--check"]),
+    ) {
+        return 1;
+    }
+    if !run_gate_step(
+        "cargo clippy -D warnings",
+        cargo(&[
+            "clippy",
+            "--manifest-path",
+            m,
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+    ) {
+        return 1;
+    }
+    if !run_gate_step("cargo test", cargo(&["test", "--manifest-path", m])) {
+        return 1;
+    }
+    // Validate the english corpus when it sits beside this crate.
+    let english = manifest_dir.parent().map(|p| p.join("english"));
+    match english {
+        Some(dir) if dir.is_dir() => {
+            println!("gate: validate {}", dir.display());
+            match corpus::load_corpus(&dir) {
+                Ok(loaded) => {
+                    for e in loaded.errors.iter().take(20) {
+                        println!("ERROR {e}");
+                    }
+                    println!(
+                        "gate: {} rows, {} errors, {} warnings",
+                        loaded.counts.values().sum::<usize>(),
+                        loaded.errors.len(),
+                        loaded.warnings.len()
+                    );
+                    if !loaded.errors.is_empty() {
+                        return 1;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("gate: validate could not load corpus: {e}");
+                    return 1;
+                }
+            }
+        }
+        _ => println!("gate: no english/ beside pipeline/, skipping corpus validate"),
+    }
+    println!("gate: ok");
+    0
+}
+
+fn run() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return if args.is_empty() { 2 } else { 0 };
+    }
+    let cmd = args[0].as_str();
+    let cli = match parse_args(&args[1..]) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return 2;
+        }
+    };
+    match cmd {
+        "validate" => cmd_validate(&cli),
+        "add" | "append" => cmd_add(&cli),
+        "init" => cmd_init(&cli),
+        "status" | "stats" => cmd_status(&cli, false),
+        "next" => cmd_status(&cli, true),
+        "check-rust" => cmd_check_rust(&cli),
+        "gate" => cmd_gate(),
+        other => {
+            eprintln!("unknown subcommand {other:?}\n{USAGE}");
+            2
+        }
+    }
+}
+
+fn main() {
+    std::process::exit(run());
+}

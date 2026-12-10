@@ -1,0 +1,376 @@
+//! `check-rust`: every Rust example we ship must be rustfmt-clean and
+//! compile warnings-free. Snippets are complete units (a `fn main`
+//! program or a library-style block), never fragments, so the check is
+//! meaningful; whole crates are gated by `pipeline gate` (fmt + clippy
+//! `-D warnings` + tests) instead.
+//!
+//! The pipeline itself stays std-only: rustfmt/rustc are invoked as
+//! external tools, never linked.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Target {
+    label: String,
+    code: String,
+    /// False for code_check=reject rows: those must FAIL the checks.
+    expect_pass: bool,
+}
+
+fn extract_fences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    loop {
+        let open = ["```rust", "```rs"]
+            .iter()
+            .filter_map(|m| rest.find(m))
+            .min();
+        let Some(start) = open else { break };
+        let after = &rest[start..];
+        let nl = after.find('\n');
+        let Some(nl) = nl else { break };
+        let body_start = start + nl + 1;
+        let Some(end_rel) = rest[body_start..].find("```") else {
+            break;
+        };
+        let code = &rest[body_start..body_start + end_rel];
+        if !code.trim().is_empty() {
+            out.push(code.to_string());
+        }
+        rest = &rest[body_start + end_rel + 3..];
+    }
+    out
+}
+
+fn collect_from_file(path: &Path, targets: &mut Vec<Target>) -> Result<(), String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext == "rs" {
+        let code = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        targets.push(Target {
+            label: path.display().to_string(),
+            code,
+            expect_pass: true,
+        });
+    } else if ext == "jsonl" {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for (i, line) in text.lines().enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            let v = crate::json::parse(line)
+                .map_err(|e| format!("{}:{}: bad_json: {e}", path.display(), i + 1))?;
+            if let Some(turns) = v.get("turns").and_then(crate::json::Value::as_arr) {
+                for t in turns {
+                    if let Some(text) = t.get("text").and_then(crate::json::Value::as_str) {
+                        for (n, code) in extract_fences(text).into_iter().enumerate() {
+                            let id = v
+                                .get("id")
+                                .and_then(crate::json::Value::as_str)
+                                .unwrap_or("?");
+                            targets.push(Target {
+                                label: format!(
+                                    "{}:{} {} block {}",
+                                    path.display(),
+                                    i + 1,
+                                    id,
+                                    n + 1
+                                ),
+                                code,
+                                expect_pass: true,
+                            });
+                        }
+                    }
+                }
+            }
+            // Code-field rows (rust domain): code_check=reject must fail.
+            if let Some(code) = v.get("code").and_then(crate::json::Value::as_str) {
+                if !code.trim().is_empty() {
+                    let id = v
+                        .get("id")
+                        .and_then(crate::json::Value::as_str)
+                        .unwrap_or("?");
+                    let expect_pass =
+                        v.get("code_check").and_then(crate::json::Value::as_str) != Some("reject");
+                    targets.push(Target {
+                        label: format!("{}:{} {} code", path.display(), i + 1, id),
+                        code: code.to_string(),
+                        expect_pass,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_paths(paths: &[PathBuf]) -> Result<Vec<Target>, String> {
+    let mut targets = Vec::new();
+    let mut stack: Vec<PathBuf> = paths.to_vec();
+    while let Some(p) = stack.pop() {
+        if p.is_dir() {
+            let mut names: Vec<PathBuf> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&p) {
+                for e in entries.flatten() {
+                    names.push(e.path());
+                }
+            }
+            names.sort();
+            stack.extend(names.into_iter().rev());
+        } else if p.is_file() {
+            collect_from_file(&p, &mut targets)?;
+        } else {
+            return Err(format!("{} does not exist", p.display()));
+        }
+    }
+    Ok(targets)
+}
+
+fn tool_ok(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn first_lines(s: &str, n: usize) -> String {
+    s.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<(), String> {
+    let fmt = Command::new("rustfmt")
+        .args(["--edition", edition, "--check"])
+        .arg(src)
+        .output()
+        .map_err(|e| format!("rustfmt failed to run: {e}"))?;
+    if !fmt.status.success() {
+        return Err(format!(
+            "rustfmt --check failed:\n{}",
+            first_lines(&String::from_utf8_lossy(&fmt.stdout), 12)
+        ));
+    }
+
+    let crate_type = if code.contains("fn main") {
+        "bin"
+    } else {
+        "lib"
+    };
+    let compiled = Command::new("rustc")
+        .args([
+            "--edition",
+            edition,
+            "--crate-type",
+            crate_type,
+            "-D",
+            "warnings",
+        ])
+        .arg(src)
+        .args(["-o"])
+        .arg(out)
+        .output()
+        .map_err(|e| format!("rustc failed to run: {e}"))?;
+    if !compiled.status.success() {
+        return Err(format!(
+            "rustc -D warnings failed:\n{}",
+            first_lines(&String::from_utf8_lossy(&compiled.stderr), 14)
+        ));
+    }
+    Ok(())
+}
+
+fn check_one(target: &Target, dir: &Path, idx: usize, edition: &str) -> Result<(), String> {
+    let src = dir.join(format!("snippet_{idx}.rs"));
+    std::fs::write(&src, &target.code)
+        .map_err(|e| format!("cannot write {}: {e}", src.display()))?;
+    let out_name = if target.code.contains("fn main") {
+        format!("snippet_{idx}.exe")
+    } else {
+        format!("snippet_{idx}.rlib")
+    };
+    run_tool_checks(&src, &target.code, edition, &dir.join(out_name))
+}
+
+pub fn tools_available() -> bool {
+    tool_ok("rustfmt") && tool_ok("rustc")
+}
+
+/// Execute-check one code-field snippet (fmt + rustc -D warnings).
+/// Used by corpus validation and by the append door.
+pub fn check_code_value(code: &str, edition: &str) -> Result<(), String> {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir =
+        std::env::temp_dir().join(format!("datasets-pipeline-code-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let src = dir.join("snippet.rs");
+    let result = std::fs::write(&src, code)
+        .map_err(|e| format!("cannot write {}: {e}", src.display()))
+        .and_then(|()| {
+            let out = if code.contains("fn main") {
+                dir.join("snippet.exe")
+            } else {
+                dir.join("snippet.rlib")
+            };
+            run_tool_checks(&src, code, edition, &out)
+        });
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+struct ClippyGuard {
+    lock: PathBuf,
+}
+
+impl Drop for ClippyGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Shared scratch cargo project for clippy checks, kept in the temp
+/// dir so its target cache makes repeat runs cheap. A spin lock
+/// serializes agents sharing the cache; stale locks break at 120 s.
+fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
+    let dir = std::env::temp_dir().join("datasets-pipeline-clippy-cache");
+    std::fs::create_dir_all(dir.join("src/bin"))
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let lock = dir.join(".clippy.lock");
+    let mut acquired = false;
+    for _ in 0..300 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(_) => {
+                acquired = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 120));
+                if stale {
+                    let _ = std::fs::remove_file(&lock);
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(format!("cannot lock clippy cache {}: {e}", lock.display())),
+        }
+    }
+    if !acquired {
+        return Err("clippy cache is locked by another check-rust run".into());
+    }
+    let guard = ClippyGuard { lock };
+    let manifest = dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        std::fs::write(
+            &manifest,
+            format!(
+                "[package]\nname = \"pipeline-clippy-check\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n\n[workspace]\n"
+            ),
+        )
+        .map_err(|e| format!("cannot write {}: {e}", manifest.display()))?;
+    }
+    let lib = dir.join("src/lib.rs");
+    if !lib.is_file() {
+        let _ = std::fs::write(&lib, "");
+    }
+    Ok((dir, guard))
+}
+
+fn clippy_error_lines(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let start = lines.iter().position(|l| l.contains("error")).unwrap_or(0);
+    lines[start..]
+        .iter()
+        .take(14)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
+    let bin = cache_dir.join("src/bin/snippet.rs");
+    std::fs::write(&bin, code).map_err(|e| format!("cannot write {}: {e}", bin.display()))?;
+    let out = Command::new("cargo")
+        .args(["clippy", "--manifest-path"])
+        .arg(cache_dir.join("Cargo.toml"))
+        .args(["--bin", "snippet", "--", "-D", "warnings"])
+        .output()
+        .map_err(|e| format!("cargo clippy failed to run: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cargo clippy -D warnings failed:\n{}",
+            clippy_error_lines(&String::from_utf8_lossy(&out.stderr))
+        ))
+    }
+}
+
+/// Returns (checked, failure messages).
+pub fn check_paths(
+    paths: &[PathBuf],
+    edition: &str,
+    use_clippy: bool,
+) -> Result<(usize, Vec<String>), String> {
+    if !tool_ok("rustfmt") {
+        return Err("rustfmt not found on PATH (rustup component rustfmt)".into());
+    }
+    if !tool_ok("rustc") {
+        return Err("rustc not found on PATH".into());
+    }
+    if use_clippy && !tool_ok("cargo") {
+        return Err("cargo not found on PATH (needed for --clippy)".into());
+    }
+    let targets = collect_paths(paths)?;
+    let clippy_ctx = if use_clippy && !targets.is_empty() {
+        Some(clippy_cache(edition)?)
+    } else {
+        None
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "datasets-pipeline-check-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut failures = Vec::new();
+    for (i, t) in targets.iter().enumerate() {
+        let result = check_one(t, &dir, i, edition).and_then(|()| match &clippy_ctx {
+            Some((cache_dir, _guard)) => clippy_check(&t.code, cache_dir),
+            None => Ok(()),
+        });
+        match (t.expect_pass, result) {
+            (true, Err(e)) => failures.push(format!("{}: {e}", t.label)),
+            (false, Ok(())) => failures.push(format!(
+                "{}: declared code_check=reject but snippet is fmt+rustc clean",
+                t.label
+            )),
+            _ => {}
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok((targets.len(), failures))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rust_fences_only() {
+        let text = "here is code:\n```rust\nfn main() {}\n```\nand text:\n```python\nx=1\n```\n";
+        let blocks = extract_fences(text);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].contains("fn main"));
+    }
+}

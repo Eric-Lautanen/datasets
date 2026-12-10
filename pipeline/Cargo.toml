@@ -1,0 +1,13 @@
+[package]
+name = "datasets-pipeline"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "pipeline"
+path = "src/main.rs"
+
+# Standalone package: detach from any parent workspace (the synth1 pattern).
+[workspace]
+
+[dependencies]

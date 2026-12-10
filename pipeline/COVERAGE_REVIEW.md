@@ -1,0 +1,77 @@
+# Coverage review — english/ + rust/ for a Rust coding guru
+
+Question (Human, 2026-12-09): do the 100 english categories and the 100
+rust categories cover everything needed to build a Rust coding guru?
+Method: read every category name/description/intents in both
+`categories.json` files, checked against what a coding-first small model
+must handle (understand requests about code, debug, edit, explain, and
+write idiomatic std-only Rust). Findings, with timestamps below; row
+content was not re-audited here, only category coverage.
+
+## Verdict
+
+Both sets are close. English covers request understanding well; its one
+missing shape is bounded edits to code the user supplies. Rust covers the
+language and std well; four guru-essential topics had no home category
+and now do (swaps below). Neither set needs more than 100 categories;
+the fixes are swaps and description folds, not growth.
+
+## rust/ — gaps found and fixed (2026-12-09, this review)
+
+Swapped out (low daily value for a coding guru) → swapped in:
+
+| out | in | why |
+|---|---|---|
+| `doc_comments` | `debugging_and_backtraces` | No category taught crash diagnosis: RUST_BACKTRACE, debug assertions, panic locations. Doc comments folded into `modules_and_files`. |
+| `operator_traits` | `derived_traits` | Derive mechanics (Debug/Clone/Eq/Hash/Ord…) are daily work; operator overloads are niche. Folded into `traits`. |
+| `float_methods` | `memory_layout_and_repr` | `size_of`/`align_of`/`repr` underpin FFI and perf reasoning. Float methods folded into `scalar_types`. |
+| `fold_and_collect` | `associated_types` | `Iterator::Item`/`FromIterator` had no home. Fold/collect folded into `iterator_adapters`. |
+
+Folded into existing descriptions (no new category): Weak pointers →
+`rc_and_arc`; Deref coercion → `box_pointer`; const generics →
+`generics`; Cargo profiles/features → `cargo_project_layout`; custom
+Hash/Eq keys → `hashmap_basics`.
+
+Coverage that already held: ownership/borrowing/lifetimes, Option/Result
+and custom error types, checked arithmetic, UTF-8 handling, files/paths/
+env/args, hash/btree/vecdeque/heap collections, threads/channels/mutex/
+atomics/condvar, TCP/UDP, async foundation without a runtime, cargo/
+modules/rustfmt/clippy/tests/build scripts/workspaces, and whole-program
+patterns (lexer, parser, thread pool, LRU). Unsafe is confined to
+`unsafe_foundation` with a SAFETY-comment law.
+
+Residual accepted gaps (fold when rows demand, not before): PhantomData
+and `?Sized` finesse, SIMD, cross-compilation targets, generative
+property testing. None blocks a first coding-guru model.
+
+## english/ — recommendations for buffy (her lane; not edited here)
+
+Strengths: request_english (20) covers greetings through disagreement;
+reasoning (15) covers ambiguity, constraints, root cause, verification;
+tooling (20) covers terminal/git/build/test/review at the right grain;
+language_core concepts are language-agnostic as required.
+
+One missing shape: **bounded edits to supplied code.** `code_review`
+covers reading a change for problems and `explaining` covers walkthroughs,
+but the daily coding-guru request is "here is my function, fix this line /
+add a guard / rename this" — an edit-the-given-code shape with no
+category home. Recommendation: swap `exceptions` (throwing/catching —
+redundant next to `error_handling` for a Rust-first guru; fold the
+contrast into `error_handling`'s description) for a new `code_editing`
+category in language_core or tooling, intents `["how_to", "debug",
+"example"]`, description: "Small bounded edits to code the user pastes:
+fix the line, add the guard, rename the thing, keep the rest."
+
+Minor, optional: quantities (sizes, timeouts, percentages) currently
+ride on `estimation`; fine unless rows show strain. `rust_examples` in
+english overlaps the rust/ domain by design (bridge file); keep.
+
+## Evidence
+
+- `rust/categories.json`: 100 unique names/files, groups 30/25/15/10/10/10,
+  43,250 target rows. `pipeline validate --english rust` after swaps:
+  100 categories, 3 rows (seed), 0 errors.
+- `english/categories.json`: 100 categories, 48,500 target rows, groups
+  20/15/30/20/15; row_schema now includes `thinking`.
+- Swapped-out rust files were verified 0 bytes before removal; the four
+  new files were created empty. Count stayed 100.

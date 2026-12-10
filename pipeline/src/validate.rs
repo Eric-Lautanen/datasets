@@ -1,0 +1,1274 @@
+//! Row shape, style law, and the quality finders.
+//!
+//! Hard errors reject a row (structure, encoding, caps, category contract).
+//! Warnings are finders, never verdicts: the synth2 CURATOR law says every
+//! instrument over-fires and a human hand-reads the hits. The pipeline
+//! therefore reports warnings; `--strict` is the operator's choice to
+//! promote them.
+
+use crate::categories::{is_token, Category, Rules};
+use crate::json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Issue {
+    pub code: String,
+    pub detail: String,
+}
+
+impl Issue {
+    pub fn new(code: &str, detail: String) -> Self {
+        Issue {
+            code: code.to_string(),
+            detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub category: String,
+    pub intent: String,
+    pub difficulty: String,
+    pub batch: Option<String>,
+    pub thinking: Option<String>,
+    pub code: Option<String>,
+    pub code_check: Option<String>,
+    pub turns: Vec<(String, String)>,
+}
+
+/// Loose input row for `pipeline add` (id/category/batch are derived).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputRow {
+    pub intent: String,
+    pub difficulty: String,
+    pub thinking: Option<String>,
+    pub code: Option<String>,
+    pub code_check: Option<String>,
+    pub turns: Vec<(String, String)>,
+}
+
+const ROW_KEYS: &[&str] = &[
+    "id",
+    "category",
+    "intent",
+    "difficulty",
+    "turns",
+    "batch",
+    "thinking",
+    "code",
+    "code_check",
+];
+const TURN_KEYS: &[&str] = &["role", "text"];
+const MARKERS: &[&str] = &["<|im_start|>", "<|im_end|>", "<|", "|>", "[TICK", "OBS: {"];
+const QUESTION_STARTERS: &[&str] = &[
+    "what", "why", "how", "when", "where", "who", "which", "whose", "do", "does", "did", "can",
+    "could", "will", "would", "should", "is", "are", "was", "were", "have", "has",
+];
+const STOPWORDS: &[&str] = &[
+    "that", "this", "with", "have", "will", "your", "yours", "they", "them", "then", "than",
+    "what", "when", "about", "would", "should", "because", "there", "here", "been", "were", "wasn",
+    "doesn", "don", "didn", "won", "isn", "aren", "good", "well", "just", "like", "really", "very",
+    "much", "more", "some", "any", "for", "and", "the", "you", "are", "not",
+];
+const KNOWN_DIFFICULTIES: &[&str] = &["easy", "medium", "hard"];
+
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// Text with fenced code blocks removed. Word bands in agents.md cover
+/// prose only: a fenced block is not prose.
+pub fn prose_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        match rest.find("```") {
+            None => {
+                out.push_str(rest);
+                return out;
+            }
+            Some(start) => {
+                out.push_str(&rest[..start]);
+                let after_open = &rest[start + 3..];
+                match after_open.find("```") {
+                    Some(end) => {
+                        rest = &after_open[end + 3..];
+                    }
+                    None => return out, // unterminated fence: rest is code
+                }
+            }
+        }
+    }
+}
+
+pub fn word_count_prose(text: &str) -> usize {
+    let prose = prose_text(text);
+    word_count(&prose)
+}
+
+pub fn has_rust_fence(text: &str) -> bool {
+    text.contains("```rust") || text.contains("```rs")
+}
+
+/// Byte ranges covered by fenced blocks (``` .. ```), opening fence to
+/// closing fence inclusive; an unterminated fence runs to end of text.
+fn fence_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut idx = 0usize;
+    while let Some(rel) = text[idx..].find("```") {
+        let open = idx + rel;
+        match text[open + 3..].find("```") {
+            Some(end_rel) => {
+                let close_end = open + 3 + end_rel + 3;
+                spans.push((open, close_end));
+                idx = close_end;
+            }
+            None => {
+                spans.push((open, text.len()));
+                break;
+            }
+        }
+    }
+    spans
+}
+
+/// A newline is allowed inside a fence, or directly before one (the
+/// structural line break between prose and the opening fence).
+fn fence_newline_allowed(text: &str, byte_idx: usize) -> bool {
+    fence_spans(text)
+        .iter()
+        .any(|(s, e)| (byte_idx >= *s && byte_idx < *e) || byte_idx + 1 == *s)
+}
+
+/// Contents of each fenced block (between opening and closing fences).
+fn fence_blocks(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (s, e) in fence_spans(text) {
+        let span = &text[s..e];
+        if let Some(nl) = span.find('\n') {
+            let body = &span[nl + 1..];
+            let body = body.strip_suffix("```").unwrap_or(body);
+            out.push(body);
+        }
+    }
+    out
+}
+
+/// Normalized text for duplicate detection: lowercase, digit runs to `#`,
+/// whitespace collapsed. Mirrors the synth2 sketch.
+pub fn sketch(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_hash = false;
+    let mut last_space = true; // trims leading space too
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            if !last_hash {
+                out.push('#');
+                last_hash = true;
+            }
+            last_space = false;
+        } else if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            last_hash = false;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            last_hash = false;
+            last_space = false;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// N-word shingles of the sketch (N from categories.json rules, 3 in
+/// the current contract); short texts shingle by word.
+pub fn shingles(text: &str, size: usize) -> BTreeSet<String> {
+    let size = size.max(1);
+    let sk = sketch(text);
+    let words: Vec<&str> = sk.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.len() <= size {
+        return words.iter().map(|w| w.to_string()).collect();
+    }
+    words.windows(size).map(|w| w.join(" ")).collect()
+}
+
+pub fn jaccard_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    inter / union
+}
+
+fn normalize_word(raw: &str) -> String {
+    raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        .to_ascii_lowercase()
+}
+
+/// Content words for the zero-overlap finder (lexical echo is the
+/// learnable conditioning signal at small model sizes).
+pub fn content_words(text: &str) -> BTreeSet<String> {
+    prose_text(text)
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|w| w.len() > 3 && !STOPWORDS.contains(&w.as_str()))
+        .collect()
+}
+
+fn is_frame_sentence(text: &str) -> bool {
+    let first = text.split(['.', '?', '!']).next().unwrap_or(text);
+    let words: Vec<String> = first.split_whitespace().map(normalize_word).collect();
+    if words.len() < 4 || words.len() > 14 {
+        return false;
+    }
+    if !matches!(words[0].as_str(), "the" | "a" | "an") {
+        return false;
+    }
+    words.windows(2).any(|w| {
+        matches!(w[0].as_str(), "is" | "are") && matches!(w[1].as_str(), "a" | "an" | "the")
+    })
+}
+
+fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// Parse a strict corpus row object into a Row (shape only; the law is
+/// checked in `validate_row`).
+pub fn strict_row(v: &Value) -> Result<Row, Vec<Issue>> {
+    let mut errors = Vec::new();
+    let shards = |code: &str, detail: String| Issue::new(code, detail);
+    let obj = match v.as_obj() {
+        Some(o) => o.clone(),
+        None => {
+            return Err(vec![shards(
+                "bad_shape",
+                "row must be a JSON object".to_string(),
+            )]);
+        }
+    };
+    for (k, _) in &obj {
+        if !ROW_KEYS.contains(&k.as_str()) {
+            errors.push(shards("unknown_key", format!("unknown row key {k:?}")));
+        }
+    }
+    let mut req = |key: &str| -> String {
+        match str_field(v, key) {
+            Some(s) => s.to_string(),
+            None => {
+                errors.push(shards("missing_key", format!("{key} must be a string")));
+                String::new()
+            }
+        }
+    };
+    let id = req("id");
+    let category = req("category");
+    let intent = req("intent");
+    let difficulty = req("difficulty");
+    let batch = match v.get("batch") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            errors.push(shards("bad_batch", "batch must be a string".to_string()));
+            None
+        }
+    };
+    let thinking = match v.get("thinking") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            errors.push(shards(
+                "bad_thinking",
+                "thinking must be a string".to_string(),
+            ));
+            None
+        }
+    };
+    let code = match v.get("code") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            errors.push(shards("bad_code", "code must be a string".to_string()));
+            None
+        }
+    };
+    let code_check = match v.get("code_check") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            errors.push(shards(
+                "bad_code_check",
+                "code_check must be a string".to_string(),
+            ));
+            None
+        }
+    };
+    let turns = parse_turns_strict(v.get("turns"), &mut errors);
+    if errors.is_empty() {
+        Ok(Row {
+            id,
+            category,
+            intent,
+            difficulty,
+            batch,
+            thinking,
+            code,
+            code_check,
+            turns,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+fn parse_turns_strict(val: Option<&Value>, errors: &mut Vec<Issue>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let arr = match val.and_then(Value::as_arr) {
+        Some(a) => a,
+        None => {
+            errors.push(Issue::new(
+                "bad_turns",
+                "turns must be an array".to_string(),
+            ));
+            return out;
+        }
+    };
+    for (i, t) in arr.iter().enumerate() {
+        let tobj = match t.as_obj() {
+            Some(o) => o,
+            None => {
+                errors.push(Issue::new(
+                    "bad_turns",
+                    format!("turn {i} must be an object"),
+                ));
+                continue;
+            }
+        };
+        for (k, _) in tobj {
+            if !TURN_KEYS.contains(&k.as_str()) {
+                errors.push(Issue::new(
+                    "unknown_key",
+                    format!("turn {i}: unknown key {k:?}"),
+                ));
+            }
+        }
+        match (str_field(t, "role"), str_field(t, "text")) {
+            (Some(r), Some(x)) => out.push((r.to_string(), x.to_string())),
+            _ => errors.push(Issue::new(
+                "bad_turns",
+                format!("turn {i}: role and text must be strings"),
+            )),
+        }
+    }
+    out
+}
+
+/// Parse a loose add-input row: `turns` as objects or [role, text] pairs,
+/// plus required intent and difficulty. Extra keys other than a matching
+/// category/id/batch echo are rejected so authors notice typos.
+pub fn loose_row(v: &Value, want_category: &str) -> Result<InputRow, Vec<Issue>> {
+    let mut errors = Vec::new();
+    let bad =
+        |code: &str, detail: String, errors: &mut Vec<Issue>| errors.push(Issue::new(code, detail));
+    if v.as_obj().is_none() {
+        return Err(vec![Issue::new(
+            "bad_shape",
+            "row must be a JSON object".into(),
+        )]);
+    }
+    for (k, _) in v.as_obj().expect("object checked").iter() {
+        if !ROW_KEYS.contains(&k.as_str()) {
+            bad("unknown_key", format!("unknown row key {k:?}"), &mut errors);
+        }
+    }
+    if let Some(c) = v.get("category").and_then(Value::as_str) {
+        if c != want_category {
+            bad(
+                "bad_category",
+                format!("row category {c:?} != target {want_category:?}"),
+                &mut errors,
+            );
+        }
+    }
+    let intent = match v.get("intent").and_then(Value::as_str) {
+        Some(s) => s.to_string(),
+        None => {
+            bad(
+                "missing_key",
+                "intent must be a string (author sets it)".into(),
+                &mut errors,
+            );
+            String::new()
+        }
+    };
+    let difficulty = match v.get("difficulty").and_then(Value::as_str) {
+        Some(s) => s.to_string(),
+        None => {
+            bad(
+                "missing_key",
+                "difficulty must be a string (author sets it)".into(),
+                &mut errors,
+            );
+            String::new()
+        }
+    };
+    // Turns: strict objects, or [role, text] pairs.
+    let mut turns: Vec<(String, String)> = Vec::new();
+    match v.get("turns").and_then(Value::as_arr) {
+        Some(arr) => {
+            for (i, t) in arr.iter().enumerate() {
+                if t.as_obj().is_some() {
+                    match (str_field(t, "role"), str_field(t, "text")) {
+                        (Some(r), Some(x)) => turns.push((r.to_string(), x.to_string())),
+                        _ => bad(
+                            "bad_turns",
+                            format!("turn {i}: role/text must be strings"),
+                            &mut errors,
+                        ),
+                    }
+                } else if let Some(pair) = t.as_arr() {
+                    if pair.len() == 2 {
+                        if let (Some(r), Some(x)) = (pair[0].as_str(), pair[1].as_str()) {
+                            turns.push((r.to_string(), x.to_string()));
+                        } else {
+                            bad(
+                                "bad_turns",
+                                format!("turn {i}: pair must be two strings"),
+                                &mut errors,
+                            );
+                        }
+                    } else {
+                        bad(
+                            "bad_turns",
+                            format!("turn {i}: pair must have 2 items"),
+                            &mut errors,
+                        );
+                    }
+                } else {
+                    bad(
+                        "bad_turns",
+                        format!("turn {i}: must be an object or [role, text]"),
+                        &mut errors,
+                    );
+                }
+            }
+        }
+        None => bad("bad_turns", "turns must be an array".into(), &mut errors),
+    }
+    let thinking = match v.get("thinking") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            bad(
+                "bad_thinking",
+                "thinking must be a string".into(),
+                &mut errors,
+            );
+            None
+        }
+    };
+    let code = match v.get("code") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            bad("bad_code", "code must be a string".into(), &mut errors);
+            None
+        }
+    };
+    let code_check = match v.get("code_check") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            bad(
+                "bad_code_check",
+                "code_check must be a string".into(),
+                &mut errors,
+            );
+            None
+        }
+    };
+    if errors.is_empty() {
+        Ok(InputRow {
+            intent,
+            difficulty,
+            thinking,
+            code,
+            code_check,
+            turns,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+fn valid_id(id: &str, category: &str, id_prefix: &str) -> bool {
+    let prefix = format!("{id_prefix}_{category}_");
+    match id.strip_prefix(&prefix) {
+        Some(rest) => rest.len() == 6 && rest.chars().all(|c| c.is_ascii_digit()),
+        None => false,
+    }
+}
+
+/// The row law. Returns (errors, warnings).
+pub fn validate_row(
+    row: &Row,
+    expected_category: Option<&str>,
+    cat_def: Option<&Category>,
+    rules: &Rules,
+) -> (Vec<Issue>, Vec<Issue>) {
+    let mut errors: Vec<Issue> = Vec::new();
+    let mut warnings: Vec<Issue> = Vec::new();
+    let err =
+        |code: &str, detail: String, errors: &mut Vec<Issue>| errors.push(Issue::new(code, detail));
+
+    if let Some(want) = expected_category {
+        if row.category != want {
+            err(
+                "bad_category",
+                format!("category {:?} != file category {:?}", row.category, want),
+                &mut errors,
+            );
+        }
+    }
+    if !is_token(&row.category) {
+        err(
+            "bad_category",
+            format!("category {:?} is not a slug", row.category),
+            &mut errors,
+        );
+    }
+    if !valid_id(&row.id, &row.category, &rules.id_prefix) {
+        err(
+            "bad_id",
+            format!(
+                "id {:?} must be {}_{}_NNNNNN",
+                row.id, rules.id_prefix, row.category
+            ),
+            &mut errors,
+        );
+    }
+    if !is_token(&row.intent) {
+        err(
+            "bad_intent",
+            format!("intent {:?} is not a token", row.intent),
+            &mut errors,
+        );
+    }
+    if let Some(def) = cat_def {
+        if !def.intents.iter().any(|i| i == &row.intent) {
+            err(
+                "bad_intent",
+                format!(
+                    "intent {:?} not allowed for {} (allowed: {})",
+                    row.intent,
+                    def.name,
+                    def.intents.join(", ")
+                ),
+                &mut errors,
+            );
+        }
+    }
+    if !KNOWN_DIFFICULTIES.contains(&row.difficulty.as_str()) {
+        err(
+            "bad_difficulty",
+            format!(
+                "difficulty {:?} must be easy, medium or hard",
+                row.difficulty
+            ),
+            &mut errors,
+        );
+    }
+    if let Some(b) = &row.batch {
+        let ok = !b.is_empty()
+            && b.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !ok {
+            err(
+                "bad_batch",
+                format!("batch {:?} has bad characters", b),
+                &mut errors,
+            );
+        }
+    }
+
+    // Optional thinking field: short plain decision line before the
+    // answer. Rejected unless categories.json row_schema enables it.
+    if let Some(t) = &row.thinking {
+        if !rules.thinking_enabled {
+            err(
+                "thinking_not_enabled",
+                "thinking present but categories.json row_schema does not include thinking"
+                    .to_string(),
+                &mut errors,
+            );
+        } else {
+            if t.trim().is_empty() || t != t.trim() {
+                err(
+                    "bad_thinking",
+                    "thinking must be non-empty and trimmed".to_string(),
+                    &mut errors,
+                );
+            }
+            if t.chars().any(|c| (c as u32) < 0x20) {
+                err(
+                    "control_char",
+                    "thinking has a control character".to_string(),
+                    &mut errors,
+                );
+            } else if t.chars().any(|c| (c as u32) > 0x7E) {
+                err(
+                    "non_ascii",
+                    "thinking has non-ASCII (plain ASCII only)".to_string(),
+                    &mut errors,
+                );
+            }
+            if t.contains("```") {
+                err(
+                    "bad_thinking",
+                    "thinking must not contain a fenced block".to_string(),
+                    &mut errors,
+                );
+            }
+            for m in MARKERS {
+                if t.contains(m) {
+                    err(
+                        "marker_string",
+                        format!("thinking contains wire marker {m:?}"),
+                        &mut errors,
+                    );
+                    break;
+                }
+            }
+            let words = word_count(t);
+            if words as i64 > rules.thinking_max_words {
+                err(
+                    "thinking_too_long",
+                    format!(
+                        "thinking is {words} words (cap {})",
+                        rules.thinking_max_words
+                    ),
+                    &mut errors,
+                );
+            } else if words < 8 {
+                warnings.push(Issue::new(
+                    "low_thinking_words",
+                    format!("thinking is {words} words (band starts at 8)"),
+                ));
+            }
+            if row.turns.iter().any(|(_, text)| text == t) {
+                err(
+                    "thinking_repeats_turn",
+                    "thinking repeats a turn text verbatim".to_string(),
+                    &mut errors,
+                );
+            }
+        }
+    }
+
+    // Optional code field (rust domain): multiline code checked by
+    // executing rustfmt+rustc in corpus.rs; here the text law applies.
+    match (&row.code, rules.code_enabled) {
+        (Some(_), false) => err(
+            "code_not_enabled",
+            "code present but categories.json does not enable the code field".to_string(),
+            &mut errors,
+        ),
+        (None, true) => err(
+            "code_required",
+            "code field required in this dataset".to_string(),
+            &mut errors,
+        ),
+        (Some(code), true) => {
+            if code.trim().is_empty() {
+                err(
+                    "bad_code",
+                    "code must be non-empty".to_string(),
+                    &mut errors,
+                );
+            }
+            if code.chars().count() as i64 > rules.max_code_chars {
+                err(
+                    "code_too_long",
+                    format!(
+                        "code is {} chars (cap {})",
+                        code.chars().count(),
+                        rules.max_code_chars
+                    ),
+                    &mut errors,
+                );
+            }
+            for ch in code.chars() {
+                if (ch as u32) < 0x20 && ch != '\n' && ch != '\t' {
+                    err(
+                        "control_char",
+                        format!("code has control character U+{:04X}", ch as u32),
+                        &mut errors,
+                    );
+                    break;
+                }
+                if (ch as u32) > 0x7E {
+                    err(
+                        "non_ascii",
+                        format!("code has non-ASCII {ch:?} (plain ASCII only)"),
+                        &mut errors,
+                    );
+                    break;
+                }
+            }
+            for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
+                if code.contains(pat) {
+                    err(
+                        "allow_block",
+                        format!("code contains {pat:?}; fix the code, never suppress"),
+                        &mut errors,
+                    );
+                    break;
+                }
+            }
+            for line in code.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("use ") {
+                    let head: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if rules.code_forbidden_crates.iter().any(|c| c == &head) {
+                        err(
+                            "forbidden_crate",
+                            format!("code imports forbidden crate {head:?}"),
+                            &mut errors,
+                        );
+                    } else if rules.std_only
+                        && !matches!(head.as_str(), "std" | "crate" | "self" | "super")
+                    {
+                        err(
+                            "non_std_import",
+                            format!("code imports {head:?}; std only in this dataset"),
+                            &mut errors,
+                        );
+                    }
+                }
+                if t.starts_with("extern crate") {
+                    err(
+                        "non_std_import",
+                        "code uses extern crate; std only in this dataset".to_string(),
+                        &mut errors,
+                    );
+                }
+            }
+        }
+        (None, false) => {}
+    }
+    match (&row.code_check, rules.code_check_enabled) {
+        (Some(_), false) => err(
+            "code_check_not_enabled",
+            "code_check present but categories.json does not enable it".to_string(),
+            &mut errors,
+        ),
+        (Some(cc), true) => {
+            if !rules.code_check_values.iter().any(|v| v == cc) {
+                err(
+                    "bad_code_check",
+                    format!(
+                        "code_check {:?} must be one of {}",
+                        cc,
+                        rules.code_check_values.join(", ")
+                    ),
+                    &mut errors,
+                );
+            }
+            if row.code.is_none() {
+                err(
+                    "bad_code_check",
+                    "code_check present without a code field".to_string(),
+                    &mut errors,
+                );
+            }
+        }
+        (None, true) => {
+            if row.code.is_some() {
+                err(
+                    "bad_code_check",
+                    "code present without code_check in this dataset".to_string(),
+                    &mut errors,
+                );
+            }
+        }
+        (None, false) => {}
+    }
+
+    // Turn structure.
+    let n = row.turns.len();
+    if n < 2 {
+        err(
+            "bad_turns",
+            format!("{n} turns (need at least 1 exchange)"),
+            &mut errors,
+        );
+    }
+    if n as i64 > rules.max_turns {
+        err(
+            "bad_turns",
+            format!("{n} turns exceeds max_turns {}", rules.max_turns),
+            &mut errors,
+        );
+    }
+    if !n.is_multiple_of(2) {
+        err(
+            "bad_alternation",
+            format!("odd turn count {n} cannot end on assistant"),
+            &mut errors,
+        );
+    }
+    // Datasets with fence_required (the rust domain) must carry a
+    // fenced block in an assistant turn; prose-only rows fail.
+    if rules.fence_required
+        && !rules.code_enabled
+        && !row
+            .turns
+            .iter()
+            .filter(|(role, _)| role == "assistant")
+            .any(|(_, t)| has_rust_fence(t))
+    {
+        err(
+            "fence_required",
+            "assistant turn has no fenced rust block (required in this dataset)".to_string(),
+            &mut errors,
+        );
+    }
+
+    // rust_examples rows are expected to carry a fenced block agents.md
+    // can gate with check-rust; prose-only rows warn (finder, not error).
+    let in_rust_category = expected_category == Some("rust_examples")
+        || cat_def.is_some_and(|d| d.name == "rust_examples")
+        || row.category == "rust_examples";
+    if in_rust_category && !row.turns.iter().any(|(_, t)| has_rust_fence(t)) {
+        warnings.push(Issue::new(
+            "rust_no_fence",
+            "rust_examples row has no fenced rust block for check-rust".to_string(),
+        ));
+    }
+    for (i, (role, text)) in row.turns.iter().enumerate() {
+        let want = if i % 2 == 0 { "user" } else { "assistant" };
+        if role != want {
+            err(
+                "bad_alternation",
+                format!("turn {i} is {role:?}, want {want:?}"),
+                &mut errors,
+            );
+        }
+        if text.trim().is_empty() {
+            err("empty_turn", format!("turn {i} is empty"), &mut errors);
+            continue;
+        }
+        if text != text.trim() {
+            err(
+                "untrimmed_turn",
+                format!("turn {i} has leading/trailing space"),
+                &mut errors,
+            );
+        }
+        // Newlines are allowed only inside a fenced block (rust_examples
+        // code) or directly before one; other controls are errors.
+        for (byte_idx, ch) in text.char_indices() {
+            if ch == '\n' && fence_newline_allowed(text, byte_idx) {
+                continue;
+            }
+            if (ch as u32) < 0x20 {
+                err(
+                    "control_char",
+                    format!("turn {i} has control character U+{:04X}", ch as u32),
+                    &mut errors,
+                );
+                break;
+            }
+            if (ch as u32) > 0x7E {
+                err(
+                    "non_ascii",
+                    format!("turn {i} has non-ASCII {ch:?} (plain ASCII only)"),
+                    &mut errors,
+                );
+                break;
+            }
+        }
+        if text.chars().count() as i64 > rules.max_chars_per_turn {
+            err(
+                "turn_too_long",
+                format!(
+                    "turn {i} is {} chars (cap {})",
+                    text.chars().count(),
+                    rules.max_chars_per_turn
+                ),
+                &mut errors,
+            );
+        }
+        for m in MARKERS {
+            if text.contains(m) {
+                err(
+                    "marker_string",
+                    format!("turn {i} contains wire marker {m:?}"),
+                    &mut errors,
+                );
+                break;
+            }
+        }
+        // No allow blocks anywhere (operator standing order): lint
+        // suppression attributes in dataset code are hard errors.
+        for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
+            if text.contains(pat) {
+                err(
+                    "allow_block",
+                    format!("turn {i} contains {pat:?}; fix the code, never suppress"),
+                    &mut errors,
+                );
+                break;
+            }
+        }
+        // Std-only datasets: imports inside fences must be std or the
+        // block's own modules; extern crate is banned outright.
+        if rules.std_only {
+            for block in fence_blocks(text) {
+                for line in block.lines() {
+                    let t = line.trim();
+                    if let Some(rest) = t.strip_prefix("use ") {
+                        let head: String = rest
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .collect();
+                        if !matches!(head.as_str(), "std" | "crate" | "self" | "super") {
+                            err(
+                                "non_std_import",
+                                format!("turn {i} imports {head:?}; std only in this dataset"),
+                                &mut errors,
+                            );
+                        }
+                    }
+                    if t.starts_with("extern crate") {
+                        err(
+                            "non_std_import",
+                            format!("turn {i} uses extern crate; std only in this dataset"),
+                            &mut errors,
+                        );
+                    }
+                }
+            }
+        }
+        // Word bands cover prose only; fenced code is not prose.
+        let words = word_count_prose(text);
+        let in_rust = expected_category == Some("rust_examples")
+            || cat_def.is_some_and(|d| d.name == "rust_examples");
+        if has_rust_fence(text) && !in_rust && !rules.fence_required {
+            err(
+                "rust_fence_wrong_category",
+                format!("turn {i} has a rust fence outside rust_examples (language-agnostic base)"),
+                &mut errors,
+            );
+        }
+        if role == "user" && words as i64 > rules.user_words_max {
+            err(
+                "user_too_long",
+                format!("turn {i} is {words} words (cap {})", rules.user_words_max),
+                &mut errors,
+            );
+        }
+        if role == "assistant" {
+            if words as i64 > rules.assistant_words_max {
+                err(
+                    "reply_too_long",
+                    format!(
+                        "turn {i} is {words} words (cap {})",
+                        rules.assistant_words_max
+                    ),
+                    &mut errors,
+                );
+            } else if (words as i64) < rules.assistant_words_min {
+                warnings.push(Issue::new(
+                    "low_reply_words",
+                    format!(
+                        "turn {i} reply is {words} words (band starts at {})",
+                        rules.assistant_words_min
+                    ),
+                ));
+            }
+            if is_frame_sentence(text) {
+                let detail = format!(
+                    "turn {i} opens with an X is Y frame: {}",
+                    truncate(text, 80)
+                );
+                if rules.ban_is_frame_default {
+                    err("is_frame", detail, &mut errors);
+                } else {
+                    warnings.push(Issue::new("is_frame", detail));
+                }
+            }
+        }
+        if text.contains(" - ") {
+            warnings.push(Issue::new(
+                "spaced_dash",
+                format!("turn {i} uses a spaced dash; use a comma or a full stop"),
+            ));
+        }
+        if text.ends_with('.') {
+            if let Some(first) = text.split_whitespace().next() {
+                let w = normalize_word(first);
+                if QUESTION_STARTERS.contains(&w.as_str()) {
+                    warnings.push(Issue::new(
+                        "question_mark",
+                        format!("turn {i} reads like a question but ends with '.'"),
+                    ));
+                }
+            }
+        }
+    }
+
+    // Long multi-turn rows belong in multi_turn (reasoning rows run 2-3
+    // exchanges per agents.md, so only 3+ exchanges outside multi_turn
+    // warn, and it stays a finder).
+    if row.turns.len() >= 6 && row.category != "multi_turn" {
+        warnings.push(Issue::new(
+            "multi_turn_row",
+            format!("{} exchanges outside multi_turn", row.turns.len() / 2),
+        ));
+    }
+
+    // Zero lexical overlap per exchange (conditioning finder).
+    for i in (0..row.turns.len()).step_by(2) {
+        if i + 1 < row.turns.len() {
+            let u = content_words(&row.turns[i].1);
+            let a = content_words(&row.turns[i + 1].1);
+            if !u.is_empty() && a.intersection(&u).next().is_none() {
+                warnings.push(Issue::new(
+                    "zero_overlap",
+                    format!(
+                        "exchange {}: reply shares no content word with the user turn",
+                        i / 2
+                    ),
+                ));
+            }
+        }
+    }
+
+    (errors, warnings)
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::categories::Category;
+
+    fn good_row() -> Row {
+        Row {
+            id: "en_greeting_000001".into(),
+            category: "greeting".into(),
+            intent: "confirm".into(),
+            difficulty: "easy".into(),
+            batch: None,
+            thinking: None,
+            code: None,
+            code_check: None,
+            turns: vec![
+                ("user".into(), "hello, how are you today?".into()),
+                (
+                    "assistant".into(),
+                    "hello, good to see you. how is your day going today?".into(),
+                ),
+            ],
+        }
+    }
+
+    fn cat_def() -> Category {
+        Category {
+            name: "greeting".into(),
+            file: "greeting.jsonl".into(),
+            group: "request_english".into(),
+            weight: 1.3,
+            target_rows: 600,
+            intents: vec!["confirm".into(), "clarify".into()],
+        }
+    }
+
+    #[test]
+    fn good_row_passes() {
+        let (e, _w) = validate_row(
+            &good_row(),
+            Some("greeting"),
+            Some(&cat_def()),
+            &Rules::default(),
+        );
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    #[test]
+    fn rejects_bad_alternation_and_intent() {
+        let mut r = good_row();
+        r.intent = "teleport".into();
+        r.turns[1].0 = "user".into();
+        let (e, _w) = validate_row(&r, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(e.iter().any(|i| i.code == "bad_intent"), "{e:?}");
+        assert!(e.iter().any(|i| i.code == "bad_alternation"), "{e:?}");
+    }
+
+    #[test]
+    fn rejects_non_ascii_and_marker() {
+        let mut r = good_row();
+        r.turns[0].1 = "hello\u{2014}there friend".into();
+        r.turns[1].1 = "well <|im_start|> that is a long enough reply for this test row".into();
+        let (e, _w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(e.iter().any(|i| i.code == "non_ascii"), "{e:?}");
+        assert!(e.iter().any(|i| i.code == "marker_string"), "{e:?}");
+    }
+
+    #[test]
+    fn finders_warn() {
+        let mut r = good_row();
+        r.turns[1].1 = "the kettle is a small storm. it whistles at breakfast time now".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(w.iter().any(|i| i.code == "is_frame"), "{w:?}");
+        assert!(w.iter().any(|i| i.code == "zero_overlap"), "{w:?}");
+    }
+
+    #[test]
+    fn code_field_gated_by_rules() {
+        let mut r = good_row();
+        r.code = Some("fn main() {\n    println!(\"hi\");\n}".into());
+        let (e, _w) = validate_row(&r, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(e.iter().any(|i| i.code == "code_not_enabled"), "{e:?}");
+        let rules = Rules {
+            code_enabled: true,
+            code_check_enabled: true,
+            ..Rules::default()
+        };
+        let (e2, _w2) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e2.iter().any(|i| i.code == "bad_code_check"), "{e2:?}"); // missing code_check
+        r.code_check = Some("pass".into());
+        let (e3, _w3) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e3.is_empty(), "{e3:?}");
+        r.code_check = Some("maybe".into());
+        let (e4, _w4) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e4.iter().any(|i| i.code == "bad_code_check"), "{e4:?}");
+        r.code_check = Some("pass".into());
+        r.code = Some("#[allow(dead_code)]\nfn main() {}".into());
+        let (e5, _w5) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e5.iter().any(|i| i.code == "allow_block"), "{e5:?}");
+    }
+
+    #[test]
+    fn dataset_rules_enforced() {
+        // allow blocks are rejected in every dataset.
+        let mut r = good_row();
+        r.turns[1].1 = "#[allow(dead_code)] fn helper() {} and a long enough reply here".into();
+        let (e, _w) = validate_row(&r, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(e.iter().any(|i| i.code == "allow_block"), "{e:?}");
+
+        // Std-only + fence-required dataset (rust domain shape).
+        let rules = Rules {
+            id_prefix: "rs".into(),
+            fence_required: true,
+            allow_blocks_banned: true,
+            std_only: true,
+            ..Rules::default()
+        };
+        let mut row = good_row();
+        row.category = "threads_spawn_join".into();
+        row.id = "rs_threads_spawn_join_000001".into();
+        let (e2, _w2) = validate_row(&row, Some("threads_spawn_join"), None, &rules);
+        assert!(e2.iter().any(|i| i.code == "fence_required"), "{e2:?}");
+        row.turns[1].1 =
+            "prose comes first in this reply.\n```rust\nuse serde::Serialize;\nfn main() {}\n```"
+                .into();
+        let (e3, _w3) = validate_row(&row, Some("threads_spawn_join"), None, &rules);
+        assert!(e3.iter().any(|i| i.code == "non_std_import"), "{e3:?}");
+        assert!(
+            !e3.iter().any(|i| i.code == "rust_fence_wrong_category"),
+            "{e3:?}"
+        );
+        assert!(!e3.iter().any(|i| i.code == "bad_id"), "{e3:?}");
+    }
+
+    #[test]
+    fn thinking_gated_by_rules() {
+        let mut r = good_row();
+        r.thinking = Some("user asked about the day, answer warmly and ask back".into());
+        let (e, _w) = validate_row(&r, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(e.iter().any(|i| i.code == "thinking_not_enabled"), "{e:?}");
+        let rules = Rules {
+            thinking_enabled: true,
+            ..Rules::default()
+        };
+        let (e2, _w2) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e2.is_empty(), "{e2:?}");
+        r.thinking = Some("word ".repeat(31));
+        let (e3, _w3) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e3.iter().any(|i| i.code == "thinking_too_long"), "{e3:?}");
+    }
+
+    #[test]
+    fn rust_fence_row_ok_only_in_rust_examples() {
+        let mut r = good_row();
+        r.category = "rust_examples".into();
+        r.id = "en_rust_examples_000001".into();
+        r.turns[1].1 =
+            "this counter mutates in place.\n```rust\nfn main() {\n    let mut n = 0;\n}\n```"
+                .into();
+        let (e, w) = validate_row(&r, Some("rust_examples"), None, &Rules::default());
+        assert!(e.is_empty(), "{e:?}");
+        assert!(!w.iter().any(|i| i.code == "rust_no_fence"), "{w:?}");
+        // Same fence in greeting is a hard error.
+        let mut g = good_row();
+        g.turns[1].1 = r.turns[1].1.clone();
+        let (e2, _) = validate_row(&g, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(
+            e2.iter().any(|i| i.code == "rust_fence_wrong_category"),
+            "{e2:?}"
+        );
+    }
+
+    #[test]
+    fn prose_words_exclude_fences() {
+        let t = "one two three.\n```rust\nfn many_code_words_here() {}\n```";
+        assert_eq!(word_count_prose(t), 3);
+        assert!(has_rust_fence(t));
+    }
+
+    #[test]
+    fn sketch_and_shingles() {
+        // Mirrors synth2 sketch: digit runs to '#', whitespace collapsed.
+        assert_eq!(sketch("Hello  WORLD 123 456"), "hello world # #");
+        let a = shingles("one two three four", 3);
+        let b = shingles("one two three five", 3);
+        let sim = jaccard_similarity(&a, &b);
+        assert!(sim > 0.3 && sim < 0.6, "{sim}");
+        let a2 = shingles("one two three four", 3);
+        assert_eq!(jaccard_similarity(&a, &a2), 1.0);
+    }
+
+    #[test]
+    fn strict_row_roundtrip_shape() {
+        let v = crate::json::parse(
+            r#"{"id":"en_greeting_000001","category":"greeting","intent":"confirm","difficulty":"easy","turns":[{"role":"user","text":"hi there friend"},{"role":"assistant","text":"hello there friend how are you doing today"}]}"#,
+        )
+        .expect("parse");
+        let row = strict_row(&v).expect("row");
+        assert_eq!(row.id, "en_greeting_000001");
+        let bad = crate::json::parse(r#"{"id":"x","zzz":1}"#).expect("parse");
+        assert!(strict_row(&bad).is_err());
+    }
+}

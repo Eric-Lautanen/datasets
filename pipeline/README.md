@@ -1,0 +1,168 @@
+# pipeline — dataset validation and curation (std-only Rust, zero deps)
+
+One door into the corpus. Authors never edit `english/*.jsonl` by hand:
+rows are composed in a batch file, appended through `pipeline add`, and
+every landed row has passed the same law `pipeline validate` enforces.
+The law and limits are **data** in `english/categories.json` (the synth1
+`campaign.json` pattern); this crate is the reusable engine. Methods are
+learned from DBllm `runs/synth1` (campaign engine, vocab/spec separation)
+and `runs/synth2` (row contract, voice law, `add_rows.py` door, CURATOR
+finder discipline).
+
+## Commands
+
+```text
+pipeline validate [--english DIR] [--strict]
+pipeline add --category SLUG --rows FILE [--english DIR] [--by NAME] [--dry-run]
+pipeline init [--english DIR]
+pipeline status [--english DIR]
+pipeline next [--english DIR] [--top N]
+pipeline check-rust PATH... [--edition 2021]
+pipeline gate
+```
+
+Exit codes: `0` ok, `1` validation/add/check failures, `2` usage/config.
+
+Run from the repo root, e.g.:
+
+```bash
+cargo run --manifest-path pipeline/Cargo.toml -- validate
+cargo run --manifest-path pipeline/Cargo.toml -- status
+cargo run --manifest-path pipeline/Cargo.toml -- add --category terminal --rows batch.json --by ember-4821
+cargo run --manifest-path pipeline/Cargo.toml -- check-rust english/rust_examples.jsonl
+```
+
+## The row contract (from categories.json `row_schema` + `rules`)
+
+```json
+{"id":"en_terminal_000001","category":"terminal","intent":"explain","difficulty":"easy","turns":[{"role":"user","text":"..."},{"role":"assistant","text":"..."}],"batch":"ember-4821-0001"}
+```
+
+- Keys exactly `id, category, intent, difficulty, turns` (+ optional
+  `batch` string). Unknown keys are errors.
+- `category` is the file slug; `id` is `en_<category>_NNNNNN`; `intent`
+  must be listed for that category in `categories.json` (this is what
+  makes a category tweakable in one place); `difficulty` is exactly
+  `easy`, `medium`, or `hard`.
+- Turns strictly alternate user/assistant, start user, end assistant,
+  1–5 exchanges (capped by `rules.max_turns`).
+- Plain ASCII printable text only (no tabs/newlines inside a turn,
+  except the `\n` inside a fenced code block in `rust_examples`),
+  trimmed, at most `rules.max_chars_per_turn` characters; user turns at
+  most `rules.user_words_max` words; assistant replies at most
+  `rules.assistant_words_max` words. Word bands count prose only —
+  fenced code blocks are excluded. A ```rust fence outside
+  `rust_examples.jsonl` is an error (language-agnostic base).
+- No em/en dashes or any non-ASCII, no emoji, no wire markers
+  (`<|im_start|>`, `[TICK`, `OBS: {`), straight quotes (curly quotes are
+  non-ASCII and fail the ASCII rule).
+- Files are UTF-8, LF line endings, one row per line, no blank lines,
+  no BOM. `validate` tolerates CRLF on read; `add` always writes LF.
+  (Synth2's `\r\r\r\r\n` append defect is deliberately not copied.)
+
+## add: the one door
+
+Input batch formats: a JSON array, `{"rows": [...]}`, a single object,
+or JSONL. Each input row carries `intent`, `difficulty`, and `turns`
+(objects or `[role, text]` pairs). The pipeline derives `id`,
+`category`, and `batch` — a serializer must not invent intent.
+
+Per row, in order: shape/style law → exact-duplicate check →
+near-duplicate check against the whole corpus and the batch
+(`similarity > rules.near_dup_similarity`, 0.40 ↔ Jaccard distance ≥
+0.60). Dedup happens here, at append time — never deferred to training.
+An inverted index (shingle → row ids) is built once per run and kept
+across appends in the run, so a candidate is compared only against rows
+sharing a shingle; the index grows with each accepted row, and a
+rejected pair names both ids. Failing rows are skipped and reported
+with reason codes; the rest land. The intended category file is pinned
+at command start; batches are never split or rerouted. A lock file in
+the temp dir (stale after 120 s; never inside `english/`, which holds
+no extra files) serializes writers. `add` refuses to run over a corpus
+that `validate` would fail — fix the corpus first, never dilute.
+`--dry-run` runs every gate and writes nothing.
+
+## Warnings are finders, never verdicts
+
+`validate` collects warnings and exits 0 unless `--strict`:
+
+- `low_reply_words` / `reply_word_drift`: assistant reply (or per-file
+  mean) below the 8-word floor. The floor is a finder (synth2 integrity
+  band), so a short natural reply warns instead of failing; replies
+  **over** the max are hard errors.
+- `is_frame`: "the X is a Y" riddle frame in an assistant opener.
+  Warning unless `rules.ban_is_frame_default` is true.
+- `zero_overlap`: an exchange whose reply shares no content word with
+  the user turn — the conditioning signal a small model learns from.
+  Per-file rate over `rules.zero_overlap_ceiling` also warns.
+- `opener_concentration`: one user opener frame over
+  `rules.opener_share_ceiling` of a file (≥10 rows).
+- `repeated_reply`: the exact same assistant text in several rows
+  (templating detector).
+- `question_mark`: turn reads like a question but ends `.`.
+- `spaced_dash`: ` - ` used as punctuation (use a comma). Hyphens inside
+  words/flags (`command-line`, `--force`) are content, not dashes.
+- `difficulty_mix` / `intent_skew`: per-file mix drift (targets in
+  agents.md §8: near 3/3/2 easy/medium/hard, intents near even).
+- `rust_no_fence`: a `rust_examples` row with no fenced block for
+  `check-rust` to gate.
+- `empty_categories`: scaffold summary (one line, however many files).
+
+Hand-read every warning before acting on it. A finder firing on
+thousands of rows is a finder to tighten, not a corpus to rewrite.
+
+## check-rust and gate
+
+`check-rust` takes `.rs` files, `.jsonl` files (it extracts fenced
+` ```rust ` blocks from turn text), or directories (recursive). Every
+unit must be rustfmt-clean (`rustfmt --edition 2021 --check`) and
+compile under `rustc -D warnings`. Snippets must be complete units —
+a `fn main` program or library-style block — so examples authors land
+in `rust_examples.jsonl` are held to the same strictness as crate code.
+
+`gate` is the house gate for this crate and any future crate code:
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+`cargo test`, then corpus `validate` if `english/` sits beside it.
+
+## Layout
+
+```text
+pipeline/
+  Cargo.toml        standalone package ([workspace] detaches it)
+  README.md         this file
+  src/main.rs       CLI dispatch + exit codes
+  src/json.rs       strict JSON parser/serializer (std only)
+  src/categories.rs categories.json contract + rules
+  src/validate.rs   row law + quality finders + sketch/shingles
+  src/corpus.rs     corpus load, corpus-wide checks, lock, add door
+  src/rust_check.rs rustfmt/rustc checks for .rs + jsonl fences
+  tests/cli.rs      end-to-end CLI tests (temp fixtures)
+```
+
+Aliases accepted for the agents.md loop spelling: `append` for `add`
+(with `--file` for `--rows`), `stats` for `status`, `--n` for `--top`.
+
+## Status
+
+v1 done: validate/add/init/status/next/check-rust/gate, unit + CLI
+tests (23). Multi-dataset: `id_prefix`, `fence_required`, `std_only`,
+and the code-field rules all come from each dataset's
+`categories.json` (english stays the defaults). The optional `thinking`
+key validates only when `row_schema` gains it — live in english/ since
+buffy's amendment, capped by `rules.thinking_max_words`. Datasets may
+also enable a `code` field with `code_check` pass/reject: snippets are
+execution-checked (rustfmt + rustc `-D warnings`) at load and at append,
+pass rows must be clean, reject rows must not be. Verified live:
+`rust/` 3 rows 0 errors; `english/` seed batches written outside the
+door break only the id law (every error is `bad_id`), which is the
+english lane to repair — `validate` names every row.
+Open decisions flagged for the room (not silently settled):
+
+1. The 8-word assistant floor warns per turn (see above) instead of
+   rejecting — agents.md §3 says "about 8 to 30 words", so this matches;
+   flip to a hard error in rules only if the operator wants it strict.
+2. Corpus-wide near-duplicate reporting in `validate` is O(n²) shingle
+   comparison with the synth2 size prune; fine at seed scale. The
+   append path already uses an inverted index. Revisit validate
+   (candidate generation via the same index) if a category approaches
+   its ~500-row target across all 100 files.

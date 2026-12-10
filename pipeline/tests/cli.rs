@@ -1,0 +1,346 @@
+//! End-to-end CLI tests with temp english/ fixtures (std only).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_project(name: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "datasets-pipeline-it-{}-{name}-{n}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp project");
+    dir
+}
+
+fn write(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent");
+    }
+    std::fs::write(path, content).expect("write fixture");
+}
+
+fn run(dir: &Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_pipeline"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run pipeline binary");
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+const CATEGORIES: &str = r#"{
+  "version": 1,
+  "domain": "test",
+  "voice": "agents.md",
+  "row_schema": ["id", "category", "intent", "difficulty", "turns"],
+  "default_target_rows": 500,
+  "notes": "test fixture",
+  "rules": {
+    "assistant_words_min": 8, "assistant_words_max": 30,
+    "user_words_max": 40, "max_chars_per_turn": 600, "max_turns": 10,
+    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
+    "ban_is_frame_default": false
+  },
+  "groups": [{"name": "g1", "weight": 1.0, "description": "test group"}],
+  "categories": [
+    {"name": "greeting", "file": "greeting.jsonl", "group": "g1", "weight": 1.3,
+     "target_rows": 4, "description": "hellos", "intents": ["confirm", "clarify"]},
+    {"name": "terminal", "file": "terminal.jsonl", "group": "g1", "weight": 1.0,
+     "target_rows": 10, "description": "shell", "intents": ["explain", "how_to"]}
+  ]
+}"#;
+
+const BATCH: &str = r#"[
+  {"intent": "confirm", "difficulty": "easy", "turns": [
+    {"role": "user", "text": "hello, how are you today?"},
+    {"role": "assistant", "text": "hello, good to see you. how is your day going today?"}]},
+  {"intent": "clarify", "difficulty": "easy", "turns": [
+    {"role": "user", "text": "hi, can you point me to a quiet corner?"},
+    {"role": "assistant", "text": "sure, the corner by the window is quiet. want to sit there together?"}]},
+  {"intent": "teleport", "difficulty": "easy", "turns": [
+    {"role": "user", "text": "hello, how are you today?"},
+    {"role": "assistant", "text": "hello, good to see you. how is your day going today?"}]},
+  {"intent": "confirm", "difficulty": "easy", "turns": [
+    {"role": "user", "text": "hello, how are you today?"},
+    {"role": "assistant", "text": "hello, good to see you. how is your day going today?"}]}
+]"#;
+
+#[test]
+fn init_add_validate_cycle() {
+    let dir = temp_project("cycle");
+    let english = dir.join("english");
+    write(&english.join("categories.json"), CATEGORIES);
+
+    let (code, out) = run(&dir, &["init"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(english.join("greeting.jsonl").is_file());
+    assert!(english.join("terminal.jsonl").is_file());
+
+    // Empty scaffold validates clean (warnings only, no --strict).
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 errors"), "{out}");
+
+    write(&dir.join("batch.json"), BATCH);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "greeting",
+            "--rows",
+            "batch.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 2 row(s)"), "{out}");
+    assert!(out.contains("bad_intent"), "{out}");
+    assert!(out.contains("duplicate"), "{out}");
+
+    let saved = std::fs::read_to_string(english.join("greeting.jsonl")).expect("read back");
+    let lines: Vec<&str> = saved.lines().collect();
+    assert_eq!(lines.len(), 2, "{saved}");
+    assert!(
+        lines[0].contains("\"id\":\"en_greeting_000001\""),
+        "{saved}"
+    );
+    assert!(
+        lines[1].contains("\"id\":\"en_greeting_000002\""),
+        "{saved}"
+    );
+    assert!(lines[0].contains("\"batch\":\"tester-0001\""), "{saved}");
+    assert!(
+        saved.ends_with('\n') && !saved.contains("\r\n"),
+        "{saved:?}"
+    );
+
+    // Re-adding the same batch lands nothing (exact duplicates).
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "greeting",
+            "--rows",
+            "batch.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 1, "{out}");
+    let saved2 = std::fs::read_to_string(english.join("greeting.jsonl")).expect("read back");
+    assert_eq!(saved2.lines().count(), 2);
+
+    // Status and next see the deficit shape.
+    let (code, out) = run(&dir, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("TOTAL"), "{out}");
+    let (code, out) = run(&dir, &["next", "--top", "1"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("terminal"), "{out}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dry_run_writes_nothing() {
+    let dir = temp_project("dryrun");
+    let english = dir.join("english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    write(&dir.join("batch.json"), BATCH);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "greeting",
+            "--rows",
+            "batch.json",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("dry-run"), "{out}");
+    let saved = std::fs::read_to_string(english.join("greeting.jsonl")).expect("read");
+    assert!(saved.is_empty(), "{saved}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_catches_corrupt_row() {
+    let dir = temp_project("corrupt");
+    let english = dir.join("english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // Wrong category inside greeting.jsonl + a question missing its '?'.
+    write(
+        &english.join("greeting.jsonl"),
+        "{\"id\":\"en_greeting_000001\",\"category\":\"terminal\",\"intent\":\"confirm\",\"difficulty\":\"easy\",\"turns\":[{\"role\":\"user\",\"text\":\"what is the plan.\"},{\"role\":\"assistant\",\"text\":\"we can start with the smallest step first today.\"}]}\n",
+    );
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("bad_category"), "{out}");
+    assert!(out.contains("bad_id"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const CATEGORIES_CODE: &str = r#"{
+  "version": 1,
+  "row_schema": ["id", "category", "intent", "difficulty", "turns", "code", "code_check"],
+  "default_target_rows": 500,
+  "id_prefix": "rs",
+  "rules": {
+    "assistant_words_min": 8, "assistant_words_max": 30,
+    "user_words_max": 40, "max_chars_per_turn": 2400, "max_turns": 10,
+    "dedup_at_append": true, "shingle_size": 3, "dedup_scope": "corpus",
+    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
+    "ban_is_frame_default": false, "thinking_max_words": 30,
+    "code_field": true, "code_check_field": true, "max_code_chars": 2000,
+    "code_lang": "rust", "code_edition": 2021, "std_only": true
+  },
+  "groups": [{"name": "g1", "weight": 1.0, "description": "test group"}],
+  "categories": [
+    {"name": "greeting", "file": "greeting.jsonl", "group": "g1", "weight": 1.3,
+     "target_rows": 4, "description": "hellos", "intents": ["confirm", "clarify"]}
+  ]
+}"#;
+
+const BATCH_CODE: &str = r#"[
+  {"intent": "confirm", "difficulty": "easy",
+   "turns": [
+     {"role": "user", "text": "hello, show me a tiny program?"},
+     {"role": "assistant", "text": "this tiny program prints one warm greeting line to the screen."}],
+   "code": "fn main() {\n    println!(\"hi\");\n}\n", "code_check": "pass"},
+  {"intent": "confirm", "difficulty": "easy",
+   "turns": [
+     {"role": "user", "text": "hello, show me a tiny program again?"},
+     {"role": "assistant", "text": "this tiny program prints one warm greeting line to the screen today."}],
+   "code": "fn main(){println!(\"hi\");}", "code_check": "pass"},
+  {"intent": "clarify", "difficulty": "medium",
+   "turns": [
+     {"role": "user", "text": "why does this tiny program not compile at all?"},
+     {"role": "assistant", "text": "the type is wrong here, a number cannot hold that text value."}],
+   "code": "fn main() {\n    let x: i32 = \"no\";\n}\n", "code_check": "reject"}
+]"#;
+
+#[test]
+fn code_field_cycle() {
+    let dir = temp_project("codecycle");
+    let english = dir.join("english");
+    write(&english.join("categories.json"), CATEGORIES_CODE);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    write(&dir.join("batch.json"), BATCH_CODE);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "greeting",
+            "--rows",
+            "batch.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 2 row(s)"), "{out}");
+    assert!(out.contains("code_check_failed"), "{out}");
+    let saved = std::fs::read_to_string(english.join("greeting.jsonl")).expect("read back");
+    assert!(saved.contains("\"id\":\"rs_greeting_000001\""), "{saved}");
+    assert!(saved.contains("\"code_check\":\"reject\""), "{saved}");
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&dir, &["check-rust", "english/greeting.jsonl"]);
+    assert_eq!(code, 0, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_rust_clippy_flag() {
+    let dir = temp_project("clippy");
+    write(
+        &dir.join("linty.rs"),
+        "fn main() {\n    let values = vec![1, 2];\n    println!(\"{}\", values[0]);\n}\n",
+    );
+    // Without --clippy this is fmt+rustc clean and passes.
+    let (code, out) = run(&dir, &["check-rust", "linty.rs"]);
+    assert_eq!(code, 0, "{out}");
+    // With --clippy the useless_vec lint fails it under -D warnings.
+    let (code, out) = run(&dir, &["check-rust", "--clippy", "linty.rs"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("clippy"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn near_dup_gate() {
+    let dir = temp_project("neardup");
+    let english = dir.join("english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // Row A and a near-copy B (same word stream, one word changed):
+    // shingle similarity is well above the 0.40 gate, so B must be
+    // rejected as a near duplicate of A, naming A's id. Row C is a
+    // different conversation and must land.
+    let batch = r#"[
+      {"intent": "confirm", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "hello, how are you today my friend?"},
+        {"role": "assistant", "text": "hello, good to see you my friend. how is your day going today?"}]},
+      {"intent": "confirm", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "hello, how are you today my friend?"},
+        {"role": "assistant", "text": "hello, good to see you my friend. how is your day going tonight?"}]},
+      {"intent": "clarify", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "can you point me to a quiet corner for lunch?"},
+        {"role": "assistant", "text": "the quiet corner by the window is free now, and lunch smells wonderful today."}]}
+    ]"#;
+    write(&dir.join("batch.json"), batch);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "greeting",
+            "--rows",
+            "batch.json",
+            "--by",
+            "deduptest",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 2 row(s)"), "{out}");
+    assert!(
+        out.contains("near_duplicate of en_greeting_000001"),
+        "{out}"
+    );
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_rust_fmt_and_compile() {
+    let dir = temp_project("rust");
+    write(
+        &dir.join("good.rs"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    );
+    write(&dir.join("bad.rs"), "fn main(){println!(\"hi\");}\n");
+    let (code, out) = run(&dir, &["check-rust", "good.rs"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&dir, &["check-rust", "bad.rs"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("rustfmt"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

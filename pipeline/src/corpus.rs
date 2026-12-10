@@ -1,0 +1,873 @@
+//! Corpus loading, corpus-wide checks, the append lock, and the one
+//! door into `english/<category>.jsonl`.
+//!
+//! The append path mirrors synth2 `add_rows.py`: one category per batch,
+//! everything derivable is derived (id, category, batch), rows that fail
+//! a gate are skipped and reported while the rest land, and a lock file
+//! serializes writers. Two deliberate fixes over the Python door: files
+//! are written with plain `\n` endings (synth2's `\r\r\r\r\n` append
+//! defect is not copied), and input rows must state intent/difficulty
+//! because a serializer must not invent meaning.
+
+use crate::categories::{Categories, Rules};
+use crate::json::{self, Value};
+use crate::validate::{
+    content_words, jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate,
+    validate_row, InputRow, Issue, Row,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug, Clone)]
+pub struct CorpusRow {
+    pub row: Row,
+    pub file: String,
+    pub line: usize,
+    pub valid: bool,
+}
+
+#[derive(Debug)]
+pub struct LoadResult {
+    pub rows: Vec<CorpusRow>,
+    pub counts: BTreeMap<String, usize>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub categories: Option<Categories>,
+}
+
+pub fn categories_path(dir: &Path) -> PathBuf {
+    dir.join("categories.json")
+}
+
+pub fn load_categories(dir: &Path) -> Result<Option<Categories>, String> {
+    let path = categories_path(dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let (cats, _raw) = crate::categories::load_file(&path)?;
+    Ok(Some(cats))
+}
+
+fn conversation_text(row: &Row) -> String {
+    row.turns
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn fmt_issue(file: &str, line: usize, id: &str, issue: &Issue) -> String {
+    format!("{file}:{line} {id} {}: {}", issue.code, issue.detail)
+}
+
+/// Load every category file, run per-row law and corpus-wide checks.
+pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let categories = load_categories(dir)?;
+    let rules: Rules = categories
+        .as_ref()
+        .map(|c| c.rules.clone())
+        .unwrap_or_default();
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut rows: Vec<CorpusRow> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    // (file name, expected slug, cat def) triples to read.
+    let mut plan: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(cats) = &categories {
+        for c in &cats.categories {
+            counts.insert(c.name.clone(), 0);
+            plan.push((c.file.clone(), Some(c.name.clone())));
+        }
+        // Flat-structure law: no stray jsonl files in english/.
+        let known: BTreeSet<String> = cats.categories.iter().map(|c| c.file.clone()).collect();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".jsonl") && !known.contains(&name) {
+                    errors.push(format!("{name}: unknown_file (not in categories.json)"));
+                }
+            }
+        }
+    } else {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.ends_with(".jsonl"))
+                .collect();
+            names.sort();
+            for name in names {
+                let slug = name.trim_end_matches(".jsonl").to_string();
+                plan.push((name, Some(slug)));
+            }
+        }
+    }
+
+    for (file, slug) in &plan {
+        let path = dir.join(file);
+        if slug.is_some() {
+            counts.entry(slug.clone().expect("slug")).or_insert(0);
+        }
+        if !path.is_file() {
+            if categories.is_some() {
+                errors.push(format!("{file}: missing_file (run pipeline init)"));
+            }
+            continue;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(format!("{file}: cannot read: {e}"));
+                continue;
+            }
+        };
+        if text.starts_with('\u{FEFF}') {
+            errors.push(format!(
+                "{file}:1 bom (file must not start with a byte-order mark)"
+            ));
+        }
+        let cat_def = categories
+            .as_ref()
+            .and_then(|cats| slug.as_deref().and_then(|s| cats.find(s)));
+        let mut n_in_file = 0usize;
+        for (idx, raw_line) in text.lines().enumerate() {
+            let line_no = idx + 1;
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if line.is_empty() {
+                errors.push(format!("{file}:{line_no} - blank_line"));
+                continue;
+            }
+            n_in_file += 1;
+            let value = match json::parse(line) {
+                Ok(v) => v,
+                Err(e) => {
+                    errors.push(format!("{file}:{line_no} - bad_json: {e}"));
+                    continue;
+                }
+            };
+            let row = match strict_row(&value) {
+                Ok(r) => r,
+                Err(issues) => {
+                    for issue in &issues {
+                        errors.push(fmt_issue(file, line_no, "-", issue));
+                    }
+                    continue;
+                }
+            };
+            let (row_errors, row_warnings) = validate_row(&row, slug.as_deref(), cat_def, &rules);
+            for w in &row_warnings {
+                warnings.push(fmt_issue(file, line_no, &row.id, w));
+            }
+            let valid = row_errors.is_empty();
+            for e in &row_errors {
+                errors.push(fmt_issue(file, line_no, &row.id, e));
+            }
+            if let Some(s) = slug {
+                *counts.entry(s.clone()).or_insert(0) += 1;
+            }
+            rows.push(CorpusRow {
+                row,
+                file: file.clone(),
+                line: line_no,
+                valid,
+            });
+        }
+        let _ = n_in_file;
+    }
+
+    // Code-field execution checks (rust domain): pass rows must be
+    // fmt+rustc clean, reject rows must not be. Results are cached per
+    // distinct snippet within this load.
+    if rules.code_enabled {
+        let coded: Vec<&CorpusRow> = rows
+            .iter()
+            .filter(|r| r.valid && r.row.code.is_some())
+            .collect();
+        if !coded.is_empty() {
+            if !crate::rust_check::tools_available() {
+                errors.push(
+                    "code_tool_missing: rustfmt/rustc not on PATH; code fields cannot be checked"
+                        .to_string(),
+                );
+            } else {
+                let mut cache: HashMap<String, Result<(), String>> = HashMap::new();
+                for r in coded {
+                    let code = r.row.code.clone().expect("code checked above");
+                    let result = match cache.get(&code) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let fresh =
+                                crate::rust_check::check_code_value(&code, &rules.code_edition);
+                            cache.insert(code.clone(), fresh.clone());
+                            fresh
+                        }
+                    };
+                    let expect_pass = r.row.code_check.as_deref() != Some("reject");
+                    let at = format!("{}:{} {}", r.file, r.line, r.row.id);
+                    match (expect_pass, &result) {
+                        (true, Err(e)) => {
+                            let first = e.lines().next().unwrap_or("code check failed");
+                            errors.push(format!("{at} code_check_failed: {first}"));
+                        }
+                        (false, Ok(())) => errors.push(format!(
+                            "{at} code_check_mismatch: declared reject but snippet is fmt+rustc clean"
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    corpus_checks(
+        &rows,
+        &rules,
+        categories.as_ref(),
+        &mut errors,
+        &mut warnings,
+    );
+    Ok(LoadResult {
+        rows,
+        counts,
+        errors,
+        warnings,
+        categories,
+    })
+}
+
+fn corpus_checks(
+    rows: &[CorpusRow],
+    rules: &Rules,
+    categories: Option<&Categories>,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let valid: Vec<&CorpusRow> = rows.iter().filter(|r| r.valid).collect();
+
+    // Duplicate ids.
+    let mut by_id: HashMap<&str, Vec<String>> = HashMap::new();
+    for r in &valid {
+        by_id
+            .entry(r.row.id.as_str())
+            .or_default()
+            .push(format!("{}:{}", r.file, r.line));
+    }
+    let mut dup_ids: Vec<(&str, Vec<String>)> = by_id
+        .into_iter()
+        .filter(|(_, locs)| locs.len() > 1)
+        .collect();
+    dup_ids.sort();
+    for (id, locs) in dup_ids {
+        errors.push(format!(
+            "duplicate_id: {id} at {}",
+            locs.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+
+    // Exact duplicate conversations (normalized sketch).
+    let mut by_sketch: HashMap<String, Vec<String>> = HashMap::new();
+    for r in &valid {
+        by_sketch
+            .entry(sketch(&conversation_text(&r.row)))
+            .or_default()
+            .push(r.row.id.clone());
+    }
+    let mut dup_sketch: Vec<&Vec<String>> =
+        by_sketch.values().filter(|ids| ids.len() > 1).collect();
+    dup_sketch.sort();
+    for ids in dup_sketch {
+        errors.push(format!(
+            "duplicate_conversation: {} share one normalized conversation",
+            ids.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+
+    // Near duplicates: N-shingle Jaccard over the whole corpus. Pairs are
+    // errors when dedup_at_append is on (the current contract), visible
+    // warnings when it is off.
+    let near_sink: &mut Vec<String> = if rules.dedup_at_append {
+        errors
+    } else {
+        warnings
+    };
+    let sets: Vec<BTreeSet<String>> = valid
+        .iter()
+        .map(|r| shingles(&conversation_text(&r.row), rules.shingle_size))
+        .collect();
+    for i in 0..valid.len() {
+        for j in (i + 1)..valid.len() {
+            let (a, b) = (&sets[i], &sets[j]);
+            let (min, max) = (a.len().min(b.len()), a.len().max(b.len()));
+            if max == 0 || (min as f64) <= rules.near_dup_similarity * (max as f64) {
+                continue; // similarity cannot exceed min/max
+            }
+            let sim = jaccard_similarity(a, b);
+            if sim > rules.near_dup_similarity {
+                near_sink.push(format!(
+                    "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
+                    valid[i].row.id,
+                    valid[i].file,
+                    valid[j].row.id,
+                    valid[j].file,
+                    rules.near_dup_similarity
+                ));
+            }
+        }
+    }
+
+    // Repeated assistant replies (templating finder).
+    let mut reply_counts: HashMap<String, Vec<String>> = HashMap::new();
+    for r in &valid {
+        for (role, text) in &r.row.turns {
+            if role == "assistant" {
+                reply_counts
+                    .entry(text.clone())
+                    .or_default()
+                    .push(r.row.id.clone());
+            }
+        }
+    }
+    let mut repeats: Vec<(String, Vec<String>)> = reply_counts
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .collect();
+    repeats.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    for (text, ids) in repeats.iter().take(20) {
+        warnings.push(format!(
+            "repeated_reply: x{} {:?} (first in {})",
+            ids.len(),
+            truncate(text, 60),
+            ids[0]
+        ));
+    }
+
+    // Per-category finders.
+    let mut by_cat: BTreeMap<&str, Vec<&CorpusRow>> = BTreeMap::new();
+    for r in &valid {
+        by_cat.entry(r.row.category.as_str()).or_default().push(r);
+    }
+    for (slug, group) in &by_cat {
+        if (group.len() as i64) < 10 {
+            continue;
+        }
+        // Opener concentration: first two words of the first user turn.
+        let mut openers: HashMap<String, usize> = HashMap::new();
+        for r in group {
+            if let Some((_, first)) = r.row.turns.first() {
+                let key: Vec<String> = first
+                    .split_whitespace()
+                    .take(2)
+                    .map(|w| {
+                        w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                            .to_ascii_lowercase()
+                    })
+                    .collect();
+                *openers.entry(key.join(" ")).or_insert(0) += 1;
+            }
+        }
+        if let Some((opener, count)) = openers.iter().max_by_key(|(_, c)| *c) {
+            let share = *count as f64 / group.len() as f64;
+            if share > rules.opener_share_ceiling {
+                warnings.push(format!(
+                    "{slug} opener_concentration: {opener:?} opens {:.0}% of {slug} (ceiling {:.0}%)",
+                    share * 100.0,
+                    rules.opener_share_ceiling * 100.0
+                ));
+            }
+        }
+        // Mean assistant words outside the band.
+        let mut total = 0usize;
+        let mut n_turns = 0usize;
+        let mut zero = 0usize;
+        for r in group {
+            let mut row_zero = false;
+            for i in (0..r.row.turns.len()).step_by(2) {
+                if i + 1 < r.row.turns.len() {
+                    total += crate::validate::word_count_prose(&r.row.turns[i + 1].1);
+                    n_turns += 1;
+                    let u = content_words(&r.row.turns[i].1);
+                    let a = content_words(&r.row.turns[i + 1].1);
+                    if !u.is_empty() && a.intersection(&u).next().is_none() {
+                        row_zero = true;
+                    }
+                }
+            }
+            if row_zero {
+                zero += 1;
+            }
+        }
+        if n_turns > 0 {
+            let mean = total as f64 / n_turns as f64;
+            if mean < rules.assistant_words_min as f64 || mean > rules.assistant_words_max as f64 {
+                warnings.push(format!(
+                    "{slug} reply_word_drift: mean assistant reply {mean:.1} words (band {}..{})",
+                    rules.assistant_words_min, rules.assistant_words_max
+                ));
+            }
+        }
+        let zr = zero as f64 / group.len() as f64;
+        if zr > rules.zero_overlap_ceiling {
+            warnings.push(format!(
+                "{slug} zero_overlap_rate: {:.0}% of rows share no content word with the reply (ceiling {:.0}%)",
+                zr * 100.0,
+                rules.zero_overlap_ceiling * 100.0
+            ));
+        }
+        // Difficulty mix (agents.md targets 3 easy / 3 medium / 2 hard).
+        let mut diff_counts: HashMap<&str, usize> = HashMap::new();
+        for r in group {
+            *diff_counts.entry(r.row.difficulty.as_str()).or_insert(0) += 1;
+        }
+        for (label, want) in [("easy", 0.375), ("medium", 0.375), ("hard", 0.25)] {
+            let share = *diff_counts.get(label).unwrap_or(&0) as f64 / group.len() as f64;
+            if (share - want).abs() > 0.25 {
+                warnings.push(format!(
+                    "{slug} difficulty_mix: {label} is {:.0}% (target {:.0}%, tolerance 25 pts)",
+                    share * 100.0,
+                    want * 100.0
+                ));
+            }
+        }
+        // Intent mix: close to even across the category's intents.
+        if let Some(def) = categories.and_then(|cats| cats.find(slug)) {
+            if group.len() >= 2 * def.intents.len().max(5) {
+                let mut intent_counts: HashMap<&str, usize> = HashMap::new();
+                for r in group {
+                    *intent_counts.entry(r.row.intent.as_str()).or_insert(0) += 1;
+                }
+                let even = 1.0 / def.intents.len() as f64;
+                for intent in &def.intents {
+                    let share = *intent_counts.get(intent.as_str()).unwrap_or(&0) as f64
+                        / group.len() as f64;
+                    if share > 2.5 * even {
+                        warnings.push(format!(
+                            "{slug} intent_skew: {intent} is {:.0}% of rows (even would be {:.0}%)",
+                            share * 100.0,
+                            even * 100.0
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Empty categories (scaffold state): one summary warning, not 100 lines.
+    if let Some(cats) = categories {
+        let empty: Vec<&str> = cats
+            .categories
+            .iter()
+            .filter(|c| !by_cat.contains_key(c.name.as_str()))
+            .map(|c| c.name.as_str())
+            .collect();
+        if !empty.is_empty() {
+            warnings.push(format!(
+                "empty_categories: {} of {} categories have no rows yet: {}",
+                empty.len(),
+                cats.categories.len(),
+                empty
+                    .iter()
+                    .take(12)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+}
+
+pub fn serialize_row(row: &Row) -> String {
+    let turns: Vec<Value> = row
+        .turns
+        .iter()
+        .map(|(role, text)| {
+            Value::Obj(vec![
+                ("role".to_string(), Value::Str(role.clone())),
+                ("text".to_string(), Value::Str(text.clone())),
+            ])
+        })
+        .collect();
+    let mut pairs = vec![
+        ("id".to_string(), Value::Str(row.id.clone())),
+        ("category".to_string(), Value::Str(row.category.clone())),
+        ("intent".to_string(), Value::Str(row.intent.clone())),
+        ("difficulty".to_string(), Value::Str(row.difficulty.clone())),
+        ("turns".to_string(), Value::Arr(turns)),
+    ];
+    if let Some(t) = &row.thinking {
+        pairs.push(("thinking".to_string(), Value::Str(t.clone())));
+    }
+    if let Some(c) = &row.code {
+        pairs.push(("code".to_string(), Value::Str(c.clone())));
+    }
+    if let Some(cc) = &row.code_check {
+        pairs.push(("code_check".to_string(), Value::Str(cc.clone())));
+    }
+    if let Some(b) = &row.batch {
+        pairs.push(("batch".to_string(), Value::Str(b.clone())));
+    }
+    json::stringify(&Value::Obj(pairs))
+}
+
+/// RAII lock file, synth2-style stale break at 120s. It lives in the
+/// temp dir, never in english/: agents.md allows no extra files there.
+pub struct LockGuard {
+    path: PathBuf,
+}
+
+impl LockGuard {
+    pub fn acquire(dir: &Path) -> Result<LockGuard, String> {
+        // One lock per corpus directory (hashed into the temp name), so
+        // concurrent adds to the same corpus serialize while independent
+        // corpora and test fixtures never block each other.
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let mut hasher = DefaultHasher::new();
+        canonical.hash(&mut hasher);
+        let path = std::env::temp_dir().join(format!(
+            "datasets-pipeline-add-{:016x}.lock",
+            hasher.finish()
+        ));
+        for _ in 0..10 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    let secs = SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let _ = writeln!(f, "{} {secs}", std::process::id());
+                    return Ok(LockGuard { path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let age = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .unwrap_or(Duration::ZERO);
+                    if age > Duration::from_secs(120) {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    return Err(format!(
+                        "{} is locked (another pipeline add is running; lock breaks after 120s stale)",
+                        path.display()
+                    ));
+                }
+                Err(e) => return Err(format!("cannot create lock {}: {e}", path.display())),
+            }
+        }
+        Err(format!("cannot acquire lock {}", path.display()))
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub struct ParsedInput {
+    pub rows: Vec<InputRow>,
+    pub errors: Vec<String>,
+}
+
+/// Read an add batch file: JSON array, {"rows": [...]}, one object, or JSONL.
+pub fn parse_input_file(path: &Path, slug: &str) -> Result<ParsedInput, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let trimmed = text.trim();
+    let mut values: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    match json::parse(trimmed) {
+        Ok(Value::Arr(items)) => values = items,
+        Ok(v @ Value::Obj(_)) => {
+            if let Some(rows) = v.get("rows").and_then(Value::as_arr) {
+                values = rows.clone();
+            } else {
+                values = vec![v];
+            }
+        }
+        Ok(_) => errors.push("input must be a JSON array, {\"rows\": [...]}, or JSONL".into()),
+        Err(whole_err) => {
+            // Fall back to JSONL, line by line.
+            let mut any = false;
+            for (i, line) in text.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                any = true;
+                match json::parse(line) {
+                    Ok(v) => values.push(v),
+                    Err(e) => errors.push(format!("line {}: bad_json: {e}", i + 1)),
+                }
+            }
+            if !any {
+                errors.push(format!(
+                    "input file is empty (whole-file parse: {whole_err})"
+                ));
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        match loose_row(v, slug) {
+            Ok(r) => rows.push(r),
+            Err(issues) => {
+                for issue in &issues {
+                    errors.push(format!("row {}: {}: {}", i + 1, issue.code, issue.detail));
+                }
+            }
+        }
+    }
+    Ok(ParsedInput { rows, errors })
+}
+
+pub struct AddReport {
+    pub accepted: Vec<Row>,
+    pub skipped: Vec<String>,
+    pub batch: String,
+    pub dry_run: bool,
+}
+
+fn max_id_seq(rows: &[CorpusRow], slug: &str, id_prefix: &str) -> i64 {
+    let prefix = format!("{id_prefix}_{slug}_");
+    rows.iter()
+        .filter(|r| r.row.category == slug)
+        .filter_map(|r| r.row.id.strip_prefix(&prefix))
+        .filter_map(|rest| rest.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0)
+}
+
+fn max_batch_seq(rows: &[CorpusRow]) -> i64 {
+    let mut best = 0i64;
+    for r in rows {
+        if let Some(b) = &r.row.batch {
+            let digits: String = b.chars().rev().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                if let Ok(n) = digits.chars().rev().collect::<String>().parse::<i64>() {
+                    best = best.max(n);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The one door. Validates every input row, skips failures with reasons,
+/// appends the rest under lock. `--dry-run` writes nothing and takes no lock.
+pub fn add_rows(
+    dir: &Path,
+    cats: &Categories,
+    slug: &str,
+    inputs: Vec<InputRow>,
+    by: Option<&str>,
+    dry_run: bool,
+) -> Result<AddReport, String> {
+    let cat_def = cats
+        .find(slug)
+        .ok_or_else(|| format!("unknown category {slug:?}"))?;
+    if let Some(who) = by {
+        if who.is_empty()
+            || !who
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(format!("--by {who:?} must be [A-Za-z0-9_-]+"));
+        }
+    }
+    let _guard = if dry_run {
+        None
+    } else {
+        Some(LockGuard::acquire(dir)?)
+    };
+    let loaded = load_corpus(dir)?;
+    if !loaded.errors.is_empty() {
+        return Err(format!(
+            "refusing to add: corpus has {} error(s); first: {}",
+            loaded.errors.len(),
+            loaded.errors[0]
+        ));
+    }
+    let rules = &cats.rules;
+    let batch_seq = max_batch_seq(&loaded.rows) + 1;
+    let batch = match by {
+        Some(who) => format!("{who}-{batch_seq:04}"),
+        None => format!("b{batch_seq:04}"),
+    };
+    let mut next_seq = max_id_seq(&loaded.rows, slug, &rules.id_prefix) + 1;
+
+    // Near-dup state: valid corpus rows plus rows accepted in this batch.
+    let mut corpus_sets: Vec<(String, BTreeSet<String>, String)> = loaded
+        .rows
+        .iter()
+        .filter(|r| r.valid)
+        .map(|r| {
+            (
+                r.row.id.clone(),
+                shingles(&conversation_text(&r.row), rules.shingle_size),
+                sketch(&conversation_text(&r.row)),
+            )
+        })
+        .collect();
+
+    // Inverted index built once per run: shingle -> corpus row indexes,
+    // plus sketch -> id for exact duplicates. A candidate is compared
+    // only against rows sharing a shingle (dedup at append time, not at
+    // training time); the index grows with each accepted row.
+    let mut shingle_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut sketch_map: HashMap<String, String> = HashMap::new();
+    for (idx, (id, set, sk)) in corpus_sets.iter().enumerate() {
+        sketch_map.entry(sk.clone()).or_insert_with(|| id.clone());
+        for sh in set {
+            shingle_index.entry(sh.clone()).or_default().push(idx);
+        }
+    }
+
+    let mut accepted: Vec<Row> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for (i, input) in inputs.iter().enumerate() {
+        let candidate = Row {
+            id: format!("{}_{slug}_{next_seq:06}", rules.id_prefix),
+            category: slug.to_string(),
+            intent: input.intent.clone(),
+            difficulty: input.difficulty.clone(),
+            batch: Some(batch.clone()),
+            thinking: input.thinking.clone(),
+            code: input.code.clone(),
+            code_check: input.code_check.clone(),
+            turns: input.turns.clone(),
+        };
+        let (row_errors, _row_warnings) =
+            validate_row(&candidate, Some(slug), Some(cat_def), rules);
+        if !row_errors.is_empty() {
+            let why = row_errors
+                .iter()
+                .map(|e| format!("{}: {}", e.code, e.detail))
+                .collect::<Vec<_>>()
+                .join("; ");
+            skipped.push(format!("row {}: rejected ({why})", i + 1));
+            continue;
+        }
+        // Code-field execution gate at append time (same law as load):
+        // pass must be clean, reject must not be. Never land unchecked code.
+        if let Some(code) = &candidate.code {
+            let expect_pass = candidate.code_check.as_deref() != Some("reject");
+            match crate::rust_check::check_code_value(code, &rules.code_edition) {
+                Ok(()) if expect_pass => {}
+                Ok(()) => {
+                    skipped.push(format!(
+                        "row {}: code_check_mismatch (declared reject but snippet is fmt+rustc clean)",
+                        i + 1
+                    ));
+                    continue;
+                }
+                Err(_) if !expect_pass => {}
+                Err(e) => {
+                    let first = e.lines().next().unwrap_or("code check failed");
+                    skipped.push(format!("row {}: code_check_failed ({first})", i + 1));
+                    continue;
+                }
+            }
+        }
+        let cand_text = conversation_text(&candidate);
+        let cand_sketch = sketch(&cand_text);
+        let cand_set = shingles(&cand_text, rules.shingle_size);
+        if rules.dedup_at_append {
+            if let Some(other_id) = sketch_map.get(&cand_sketch) {
+                skipped.push(format!("row {}: duplicate of {other_id}", i + 1));
+                continue;
+            }
+        }
+        let mut dup: Option<(String, f64)> = None;
+        if rules.dedup_at_append {
+            let mut partners: BTreeSet<usize> = BTreeSet::new();
+            for sh in &cand_set {
+                if let Some(idxs) = shingle_index.get(sh) {
+                    partners.extend(idxs.iter().copied());
+                }
+            }
+            for idx in partners {
+                let (other_id, other_set, _) = &corpus_sets[idx];
+                let (mn, mx) = (
+                    cand_set.len().min(other_set.len()),
+                    cand_set.len().max(other_set.len()),
+                );
+                if mx == 0 || (mn as f64) <= rules.near_dup_similarity * (mx as f64) {
+                    continue;
+                }
+                let sim = jaccard_similarity(&cand_set, other_set);
+                if sim > rules.near_dup_similarity && dup.as_ref().is_none_or(|(_, s)| sim > *s) {
+                    dup = Some((other_id.clone(), sim));
+                }
+            }
+        }
+        if let Some((other_id, sim)) = dup {
+            skipped.push(format!(
+                "row {}: near_duplicate of {other_id} (similarity {sim:.2} > {})",
+                i + 1,
+                rules.near_dup_similarity
+            ));
+            continue;
+        }
+        let new_idx = corpus_sets.len();
+        sketch_map
+            .entry(cand_sketch.clone())
+            .or_insert_with(|| candidate.id.clone());
+        for sh in &cand_set {
+            shingle_index.entry(sh.clone()).or_default().push(new_idx);
+        }
+        corpus_sets.push((candidate.id.clone(), cand_set, cand_sketch));
+        accepted.push(candidate);
+        next_seq += 1;
+    }
+
+    if !dry_run && !accepted.is_empty() {
+        let path = dir.join(&cat_def.file);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open {} for append: {e}", path.display()))?;
+        for row in &accepted {
+            writeln!(f, "{}", serialize_row(row))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        f.flush()
+            .map_err(|e| format!("cannot flush {}: {e}", path.display()))?;
+    }
+    Ok(AddReport {
+        accepted,
+        skipped,
+        batch,
+        dry_run,
+    })
+}
+
+pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let (mut created, mut existing) = (0usize, 0usize);
+    for c in &cats.categories {
+        let path = dir.join(&c.file);
+        if path.is_file() {
+            existing += 1;
+        } else {
+            std::fs::write(&path, "")
+                .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+            created += 1;
+        }
+    }
+    Ok((created, existing))
+}

@@ -86,6 +86,13 @@ template, no generator, and no script that fills slots to make a row. A script
 may compile and check a rust row. It may not write one. See section 0 of
 `english/agents.md`.
 
+**Exception (operator ruling, 2026-12-10):** the `concepts` category is
+prepared from operator-verified app directories under `concepts/` by a
+dedicated pipeline step, one app per multi-turn row. That is the only
+category where a tool assembles rows, and the tool may only serialize what
+the operator approved. Read `concepts/agents.md` before touching that lane.
+Every other Rust category stays hand-written.
+
 ## 4. Std-only law, and what std gives you now
 
 - **Standard library only.** Imports are `std::...` or the row's own

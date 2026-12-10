@@ -1,0 +1,164 @@
+# concepts/ — full concept apps, built with the operator
+
+This folder is the workshop for the Rust `concepts` category. It is **not**
+a dataset folder and not a scratch folder for one-line rows. A concept is a
+complete, runnable, std-only app that the operator builds together with an
+agent, verifies by hand, and only then releases into the corpus.
+
+Operator ruling, 2026-12-10: this is the one exception to the hand-written
+row law in `data/rust/agents.md` §3b. Rows in `data/rust/concepts.jsonl`
+are prepared from the verified app directories below by a dedicated pipeline
+step. Every other Rust category remains hand-written, one row at a time.
+
+Read `data/rust/agents.md` in full before working here. Where this file and
+that file disagree, this file wins only inside `concepts/`.
+
+## 1. Why this lane exists
+
+Single-snippet rows teach mechanisms. They do not teach the thing a coding
+guru actually has to do: choose a folder layout, split a program into files,
+wire the files together, and ship an interface a human wants to look at.
+The `concepts` category teaches that whole shape in one row. Volume comes
+from the other categories; depth comes from here.
+
+A concept app is either:
+
+- **with UI** — a terminal interface built from `std` only: aligned columns,
+  clear headings, predictable keyboard input, ASCII-safe drawing
+  (`+----+`, `|`, `-`), no external TUI crate; or
+- **without UI** — a complete tool, daemon shape, parser, or library with a
+  runnable demonstration in `src/main.rs`.
+
+The operator decides which kind a concept is and reviews the UI (if any)
+before it can be prepared into a row.
+
+## 2. Layout
+
+```
+concepts/
+  agents.md                 this file
+  APP_TEMPLATE/
+    README.md               what every app folder must contain
+  <app-name>/
+    concept.json            the manifest the prep step reads
+    Cargo.toml              edition 2021, zero dependencies
+    src/
+      main.rs               entry point / demo
+      <module>.rs           one responsibility per file
+    README.md               short concept notes and how to run it
+    VERIFIED                written by the operator after review
+```
+
+Rules for an app folder:
+
+- Lowercase, hyphenated app names (`todo-tui`, `log-viewer`, `grid-solver`).
+- No `target/`, no binaries, no `Cargo.lock` for a binary app, no downloads,
+  no vendored code.
+- `Cargo.toml` declares `[dependencies]` empty. If a job needs a crate,
+  the concept is out of scope for this corpus.
+- No `#[allow]`, `#[expect]`, `#[cfg_attr(... allow ...)]`, or any other lint
+  suppression, in source or manifest. No `unsafe`. No `todo!()`,
+  `unimplemented!()`, or stub returns.
+- Both editions: the code must compile clean at edition 2021 (the corpus
+  gate) and at edition 2024. No edition-2024-only syntax such as let chains.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
+  `cargo test` (where tests exist) must all pass, and `cargo run` must exit 0.
+
+## 3. The build loop with the operator
+
+1. **Agree on the concept.** One sentence: what the app does and why it is
+   worth teaching. Name the UI kind (terminal UI or no UI) and the std
+   features it will exercise.
+2. **Build in `concepts/<app-name>/`.** The operator works with one or more
+   agents here. Multiple agents may draft different modules, but the
+   operator owns the folder and the final shape.
+3. **Iterate freely, but do not comment during iteration.** While the app is
+   being built, code carries no explanatory comments. Comments are added
+   once, in the final pass, after the design is settled. This keeps the
+   corpus free of comments that describe abandoned versions.
+4. **Run it.** The operator runs the app, checks the UI layout (if any),
+   checks the help text and error paths, and polishes anything that looks
+   wrong. A UI is not done because it compiles; it is done when a person can
+   read it without being told where to look.
+5. **Final comment pass.** Add short comments only to non-obvious decisions:
+   why a borrow is structured this way, why a buffer is pre-sized, why a
+   state machine has a particular arm. No restating the code, no narration,
+   no "this function adds two numbers".
+6. **Write `concept.json` and `VERIFIED`.** The manifest is the contract for
+   the prep step; `VERIFIED` (a one-line note with date and reviewer) is the
+   operator's sign-off. Nothing is prepared without it.
+
+## 4. `concept.json` — the manifest
+
+```json
+{
+  "title": "Todo list with a terminal UI",
+  "summary": "A std-only todo app with add, done, list and quit commands.",
+  "ui": true,
+  "difficulty": "hard",
+  "intents": ["example", "how_to"],
+  "files": [
+    { "path": "src/main.rs", "role": "entry point and command loop", "step": "start the app" },
+    { "path": "src/store.rs", "role": "in-memory todo store", "step": "add the store" },
+    { "path": "src/ui.rs", "role": "render the list and help line", "step": "add the screen" }
+  ],
+  "run": "cargo run --quiet",
+  "verified_output": "commands: add, done, list, quit"
+}
+```
+
+- `files` is in **build order**: the first file is the one a reader should
+  see first, not alphabetical order.
+- `step` becomes the user turn for that file's row turn.
+- `role` becomes the plain sentence that introduces the code.
+- `verified_output` is what the operator actually saw; the prep step uses it
+  to check that the code and prose agree.
+- `ui` is `true` only when the operator has reviewed the screen.
+
+## 5. How this becomes a row
+
+`data/rust/concepts.jsonl` holds **one row per app**. A row is multi-turn:
+
+- turn 1, user: the concept request plus the folder layout in plain words;
+- each following pair: user names the next file and step, assistant gives
+  one plain sentence and the complete fenced `rust` block for that file;
+- the final assistant turn ends with the run command and expected result.
+
+Constraints inherited from `data/rust/agents.md`:
+
+- exactly the keys `id, category, intent, difficulty, turns` plus optional
+  `thinking` and `batch`; the pipeline assigns `id` and `category`.
+- user turns at most 40 words; assistant prose 8–30 words per turn;
+  `category` is always `concepts`.
+- ASCII only, LF, one JSON object per line, no blank lines.
+- every fenced block is a complete unit that compiles, passes clippy with
+  warnings denied, and runs. A module file is shown as an inline
+  `mod <name> { ... }` plus a tiny `main` that exercises it, so no block
+  depends on code from another turn.
+- `thinking` is not used in concept rows: the build decisions belong in the
+  final code comments and the manifest, not in a hidden line.
+
+## 6. The prep step (planned, not yet implemented)
+
+A future pipeline subcommand reads every `concepts/<app>/concept.json` that
+has a `VERIFIED` file, runs the code gates, converts each app into one
+multi-turn row, deduplicates against the corpus, and appends through the
+same door as every other Rust row:
+
+```
+pipeline concepts --from concepts --out data/rust/concepts.jsonl --by <name>
+```
+
+The prep step is a **curation tool**: it may read, compile, check and
+serialize rows; it may never invent prose, code, or a design. Everything it
+emits must come from the operator-approved app directory. Until that step
+exists, `data/rust/concepts.jsonl` stays empty and no concept row is landed.
+
+## 7. Do not
+
+- Do not write rows by hand into `concepts.jsonl`.
+- Do not prepare an app without `VERIFIED` and a complete manifest.
+- Do not add comments during iteration; add them only in the final pass.
+- Do not use a crate, an allow block, `unsafe`, a stub, or a non-ASCII UI.
+- Do not edit `data/rust/categories.json` to fit an app; ask the operator.
+- Do not leave `target/`, binaries, logs, or scratch files in `concepts/`.

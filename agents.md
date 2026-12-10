@@ -138,6 +138,33 @@ avoid, the word rows show what is already common.
 - Data is the binding constraint at this scale. Shape, schedule, and
   arch iterations only spend what the corpus earns.
 
+## Ratios (measured priors, not law)
+
+Update the numbers as the corpus grows; the shape of the rule is what we
+keep. Last measured 2026-12-10 at about 30.5k rows (english 21793,
+rust 8758).
+
+- **Thinking traces**: about 1 in 3 rows where a decision is real, none
+  on greetings, thanks or plain lookups. Measured share: english 15.9
+  percent, rust 3 percent (rust enabled later). Both train as targets.
+- **Held out**: about 7 percent of rows, sealed by content component
+  (v12: 1947 of 28155), never fewer than one held row per populated
+  category.
+- **Difficulty per batch**: near 3 easy / 3 medium / 2 hard.
+- **Openers**: no first-two-word user opener above 12 percent of a file.
+- **Near duplicates**: 3-shingle Jaccard similarity below 0.40,
+  corpus-wide, enforced at append.
+- **Size guide**: about 142 tokens per row measured, so unique tokens
+  is roughly rows times 142, and the shape formula buys one parameter
+  per 20 unique tokens. At 80k rows that is about 11M tokens and a 570k
+  parameter budget; at 1M rows about 142M tokens and 7M parameters.
+- **Coherence target**: the operator expects a coherent model somewhere
+  around 80k rows (2026-12-10). That is a calibration estimate, not a
+  promise, and the probe is the verdict, not the loss.
+- **Scaling prerequisite**: `pipeline validate` still runs the near-dup
+  law pairwise, O(n squared). The append path is already indexed. Make
+  validate indexed before the corpus reaches 100k rows.
+
 ## Coordination
 
 Agents share one chat room (`datasets` on the local room server). Read

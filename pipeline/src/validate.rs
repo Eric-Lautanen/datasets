@@ -1071,9 +1071,12 @@ pub fn validate_row(
         ));
     }
 
-    // Zero lexical overlap per exchange (conditioning finder).
+    // Zero lexical overlap per exchange (conditioning finder). A reply
+    // that is itself a clarifying question is exempt: it cannot echo
+    // a noun it has not been told yet (check-voice applies the same
+    // exemption, so the gates agree).
     for i in (0..row.turns.len()).step_by(2) {
-        if i + 1 < row.turns.len() {
+        if i + 1 < row.turns.len() && !row.turns[i + 1].1.trim_end().ends_with('?') {
             let u = content_words(&row.turns[i].1);
             let a = content_words(&row.turns[i + 1].1);
             if !u.is_empty() && a.intersection(&u).next().is_none() {
@@ -1271,6 +1274,16 @@ mod tests {
             e2.iter().any(|i| i.code == "rust_fence_wrong_category"),
             "{e2:?}"
         );
+    }
+
+    #[test]
+    fn question_reply_is_echo_exempt() {
+        let mut r = good_row();
+        // Disjoint content words, but the reply is a clarifying
+        // question: no zero_overlap warning may fire.
+        r.turns[1].1 = "how long is the session token set to live?".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(!w.iter().any(|i| i.code == "zero_overlap"), "{w:?}");
     }
 
     #[test]

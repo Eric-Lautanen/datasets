@@ -188,7 +188,14 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
                     first_sentence(&prose)
                 ));
             }
-            if i > 0 && turns[i - 1].0 == "user" && echo_gap(&turns[i - 1].1, &with_terms(text)) {
+            // Question replies are exempt from echo (same rule as
+            // validate): a clarifying question cannot echo a noun it
+            // has not been told yet.
+            if i > 0
+                && turns[i - 1].0 == "user"
+                && !with_terms(text).trim_end().ends_with('?')
+                && echo_gap(&turns[i - 1].1, &with_terms(text))
+            {
                 report.echo_gaps += 1;
                 report.findings.push(format!(
                     "{}:{} {} echo: {}",

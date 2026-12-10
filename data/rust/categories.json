@@ -1400,6 +1400,15 @@
       "target_rows": 400,
       "description": "The Hash trait, hashers, and simple checksums like FNV and a rolling sum, with why order and bytes matter.",
       "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "compiler_error_codes",
+      "file": "compiler_error_codes.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "rustc error codes (E0xxx) and clippy lint names: what each one means, a minimal repro, and the fix. One file so a new Rust release updates one place.",
+      "intents": ["explain", "example", "debug"]
     }
   ]
 }

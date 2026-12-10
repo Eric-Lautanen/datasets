@@ -158,9 +158,10 @@ rust 8758).
   is roughly rows times 142, and the shape formula buys one parameter
   per 20 unique tokens. At 80k rows that is about 11M tokens and a 570k
   parameter budget; at 1M rows about 142M tokens and 7M parameters.
-- **Coherence target**: the operator expects a coherent model somewhere
-  around 80k rows (2026-12-10). That is a calibration estimate, not a
-  promise, and the probe is the verdict, not the loss.
+- **Coherence target**: estimates vary, Claude suggested about 80k
+  rows and the operator expects 100k to 150k (2026-12-10). It is a
+  calibration guess, not a promise, and the probe is the verdict, not
+  the loss.
 - **Scaling prerequisite**: `pipeline validate` still runs the near-dup
   law pairwise, O(n squared). The append path is already indexed. Make
   validate indexed before the corpus reaches 100k rows.

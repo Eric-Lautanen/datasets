@@ -31,6 +31,7 @@ usage:
   pipeline next [--english DIR] [--top N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
   pipeline check-voice [--english DIR]
+  pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
   pipeline scrape-repos [--english DIR] [--repos-root DIR] [--repo NAME]
                         [--max-lines N] [--no-sync] [--dry-run]
   pipeline gate
@@ -77,7 +78,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
             | "--edition" | "--run-timeout" | "--repos-root" | "--repo" | "--max-lines"
-            | "--generated-dir" => {
+            | "--generated-dir" | "--out" | "--ngram" => {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} needs a value"))?;
@@ -576,6 +577,7 @@ fn run() -> i32 {
         "next" => cmd_status(&cli, true),
         "check-rust" => cmd_check_rust(&cli),
         "check-voice" => cmd_voice(&cli),
+        "vocab" => cmd_vocab(&cli),
         "scrape-repos" => cmd_scrape_repos(&cli),
         "gate" => cmd_gate(),
         other => {
@@ -583,6 +585,74 @@ fn run() -> i32 {
             2
         }
     }
+}
+
+fn cmd_vocab(cli: &Cli) -> i32 {
+    let loaded = match corpus::load_corpus(&cli.english) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let ngram: usize = match cli.flags.get("ngram") {
+        Some(v) => match v.parse() {
+            Ok(n) if n >= 2 => n,
+            _ => {
+                eprintln!("--ngram {v:?} must be a number >= 2");
+                return 2;
+            }
+        },
+        None => 3,
+    };
+    let mut words: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut grams: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for entry in &loaded.rows {
+        for (_role, text) in &entry.row.turns {
+            let tokens: Vec<String> = text
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|w| !w.is_empty())
+                .map(|w| w.to_ascii_lowercase())
+                .collect();
+            for w in &tokens {
+                *words.entry(w.clone()).or_insert(0) += 1;
+            }
+            for window in tokens.windows(ngram) {
+                *grams.entry(window.join(" ")).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut word_rows: Vec<(String, usize)> = words.into_iter().collect();
+    word_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut gram_rows: Vec<(String, usize)> = grams.into_iter().filter(|(_, c)| *c > 1).collect();
+    gram_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut csv = String::from("kind,text,count\n");
+    for (word, count) in word_rows.iter().take(cli.top) {
+        csv.push_str(&format!("word,\"{}\",{count}\n", word.replace('"', "\"\"")));
+    }
+    for (gram, count) in gram_rows.iter().take(cli.top) {
+        csv.push_str(&format!(
+            "{ngram}gram,\"{}\",{count}\n",
+            gram.replace('"', "\"\"")
+        ));
+    }
+
+    match cli.flags.get("out") {
+        Some(path) => {
+            if let Err(e) = std::fs::write(path, csv) {
+                eprintln!("cannot write {path}: {e}");
+                return 1;
+            }
+            println!(
+                "wrote {path}: {} words, {} repeated {ngram}-grams",
+                word_rows.len(),
+                gram_rows.len()
+            );
+        }
+        None => print!("{csv}"),
+    }
+    0
 }
 
 fn main() {

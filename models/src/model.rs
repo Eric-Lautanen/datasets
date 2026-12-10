@@ -203,7 +203,13 @@ impl Params {
             push(&l.n2, &mut buf);
         }
         push(&self.final_norm, &mut buf);
-        std::fs::write(path, buf).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        // Atomic save: write a sibling temp file, then rename over
+        // the destination, so a crash mid-write can never corrupt a
+        // previously good checkpoint.
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, buf).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path)
+            .map_err(|e| format!("cannot rename {} to {}: {e}", tmp.display(), path.display()))
     }
 
     pub fn load(path: &std::path::Path) -> Result<(Config, Params, Tokenizer), String> {
@@ -321,9 +327,11 @@ pub fn dynamic_shape(
         Some(f) => vec![f],
         None => vec![16, 24, 32, 48, 64, 96, 128, 192, 256],
     };
+    // Depth floor 3 for free search: v6's L1 pick (pure param-count
+    // closeness) collapsed conditioning - depth earns its params.
     let ls: Vec<usize> = match fix_layers {
         Some(f) => vec![f],
-        None => vec![1, 2, 3, 4, 6, 8, 10, 12],
+        None => vec![3, 4, 6, 8, 10, 12],
     };
     let mut best: Option<(usize, usize, usize)> = None;
     for &d in &ds {

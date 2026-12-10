@@ -17,12 +17,7 @@ use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub type PackedData = (
-    Tokenizer,
-    Vec<PackedExample>,
-    Vec<PackedExample>,
-    HashMap<String, String>,
-);
+pub type PackedData = (Tokenizer, Vec<PackedExample>, Vec<PackedExample>);
 
 #[derive(Debug, Clone)]
 pub struct PackedExample {
@@ -291,26 +286,6 @@ pub struct Prepared {
     pub meta: Vec<(String, String)>,
 }
 
-pub fn suggest_shape(train_tokens: usize) -> (usize, usize) {
-    let d = if train_tokens < 60_000 {
-        48
-    } else if train_tokens < 400_000 {
-        96
-    } else if train_tokens < 2_000_000 {
-        192
-    } else {
-        256
-    };
-    let layers = if d <= 96 {
-        6
-    } else if d <= 192 {
-        8
-    } else {
-        10
-    };
-    (d, layers)
-}
-
 pub fn prepare(
     data_dirs: &[PathBuf],
     out: &Path,
@@ -362,7 +337,6 @@ pub fn prepare(
     let (train, held) = split_rows(&rows, packed, frozen.as_ref());
     let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
     let held_tokens: usize = held.iter().map(|e| e.ids.len()).sum();
-    let (suggest_d, suggest_layers) = suggest_shape(train_tokens);
     let held_source = if freeze_held {
         "frozen-generated"
     } else if frozen.is_some() {
@@ -376,8 +350,6 @@ pub fn prepare(
         ("held_rows".into(), held.len().to_string()),
         ("train_tokens".into(), train_tokens.to_string()),
         ("held_tokens".into(), held_tokens.to_string()),
-        ("suggest_d".into(), suggest_d.to_string()),
-        ("suggest_layers".into(), suggest_layers.to_string()),
         ("thinking_as_target".into(), thinking_as_target.to_string()),
         ("held_source".into(), held_source.to_string()),
     ];
@@ -481,15 +453,7 @@ pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
     };
     let train = load_split("train")?;
     let held = load_split("held")?;
-    let mut meta = HashMap::new();
-    if let Ok(text) = std::fs::read_to_string(dir.join("meta.txt")) {
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                meta.insert(k.to_string(), v.to_string());
-            }
-        }
-    }
-    Ok((tokenizer, train, held, meta))
+    Ok((tokenizer, train, held))
 }
 
 #[cfg(test)]

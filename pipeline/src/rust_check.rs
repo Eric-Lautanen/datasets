@@ -295,12 +295,25 @@ fn clippy_error_lines(stderr: &str) -> String {
 }
 
 fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
+    // Snippets with fn main clippy as a bin; library-style snippets
+    // (no main) clippy as the lib target. Stale files of the other
+    // kind are removed so the scratch crate holds one target shape.
     let bin = cache_dir.join("src/bin/snippet.rs");
-    std::fs::write(&bin, code).map_err(|e| format!("cannot write {}: {e}", bin.display()))?;
+    let lib = cache_dir.join("src/lib.rs");
+    let target_args: Vec<String> = if code.contains("fn main") {
+        std::fs::write(&bin, code).map_err(|e| format!("cannot write {}: {e}", bin.display()))?;
+        let _ = std::fs::remove_file(&lib);
+        vec!["--bin".to_string(), "snippet".to_string()]
+    } else {
+        std::fs::write(&lib, code).map_err(|e| format!("cannot write {}: {e}", lib.display()))?;
+        let _ = std::fs::remove_file(&bin);
+        vec!["--lib".to_string()]
+    };
     let out = Command::new("cargo")
         .args(["clippy", "--manifest-path"])
         .arg(cache_dir.join("Cargo.toml"))
-        .args(["--bin", "snippet", "--", "-D", "warnings"])
+        .args(&target_args)
+        .args(["--", "-D", "warnings"])
         .output()
         .map_err(|e| format!("cargo clippy failed to run: {e}"))?;
     if out.status.success() {

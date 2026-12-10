@@ -281,6 +281,13 @@ fn check_rust_clippy_flag() {
     let (code, out) = run(&dir, &["check-rust", "--clippy", "linty.rs"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("clippy"), "{out}");
+    // A library-style snippet (no fn main) clips as the lib target.
+    write(
+        &dir.join("libsnippet.rs"),
+        "pub fn answer() -> u32 {\n    42\n}\n",
+    );
+    let (code, out) = run(&dir, &["check-rust", "--clippy", "libsnippet.rs"]);
+    assert_eq!(code, 0, "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

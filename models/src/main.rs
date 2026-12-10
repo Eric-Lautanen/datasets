@@ -374,7 +374,17 @@ struct GenCtx<'a> {
     rng: &'a mut Rng,
 }
 
-/// Generate one segment. Returns (tokens, stopped_by_sep).
+/// Generation statistics the probe bench reports: without these, an
+/// immediate EOS and a SEP loop both decode to an empty string and
+/// look identical (decode drops specials).
+#[derive(Debug, Clone, Copy)]
+struct GenStats {
+    answer_tokens: usize,
+    answer_specials: usize,
+    ended_eos: bool,
+}
+
+/// Generate one segment. Returns (tokens, stopped_by_sep, ended_eos).
 /// EOS stops without being included; SEP stops (not included) only
 /// when stop_at_sep, for the thinking segment boundary.
 fn generate_segment(
@@ -382,12 +392,14 @@ fn generate_segment(
     opts: &GenOpts,
     budget: usize,
     stop_at_sep: bool,
-) -> (Vec<u32>, bool) {
+) -> (Vec<u32>, bool, bool) {
     let mut generated: Vec<u32> = Vec::new();
     let mut stopped_by_sep = false;
+    let mut ended_eos = false;
     for _ in 0..budget {
         let next = sample_token(ctx.logits, opts, &generated, ctx.rng);
         if next == tokenizer::EOS_ID {
+            ended_eos = true;
             break;
         }
         if stop_at_sep && next == tokenizer::SEP_ID {
@@ -397,7 +409,19 @@ fn generate_segment(
         generated.push(next);
         *ctx.logits = model::step_token(ctx.params, ctx.cfg, next, ctx.state);
     }
-    (generated, stopped_by_sep)
+    (generated, stopped_by_sep, ended_eos)
+}
+
+fn answer_stats(ids: &[u32], ended_eos: bool) -> GenStats {
+    let specials = ids
+        .iter()
+        .filter(|&&id| id == tokenizer::SEP_ID || id == tokenizer::THINK_ID)
+        .count();
+    GenStats {
+        answer_tokens: ids.len(),
+        answer_specials: specials,
+        ended_eos,
+    }
 }
 
 /// Full generation for one prompt. Chat mode (default) feeds
@@ -411,7 +435,7 @@ fn run_generation(
     prompt: &str,
     opts: &GenOpts,
     rng: &mut Rng,
-) -> (Option<String>, String) {
+) -> (Option<String>, String, GenStats) {
     let mut state = GenState::new(cfg);
     let mut logits = model::step_token(params, cfg, tokenizer::BOS_ID, &mut state);
     for id in tok.encode(prompt) {
@@ -426,7 +450,7 @@ fn run_generation(
         if let Some(tid) = tok.think_id() {
             logits = model::step_token(params, cfg, tid, &mut state);
         }
-        let (think_ids, _hit_sep) = {
+        let (think_ids, _hit_sep, _think_eos) = {
             let mut ctx = GenCtx {
                 params,
                 cfg,
@@ -439,7 +463,7 @@ fn run_generation(
         let thinking = tok.decode(&think_ids);
         // Answer phase begins after a [sep] boundary token.
         logits = model::step_token(params, cfg, tokenizer::SEP_ID, &mut state);
-        let (answer_ids, _) = {
+        let (answer_ids, _, answer_eos) = {
             let mut ctx = GenCtx {
                 params,
                 cfg,
@@ -449,9 +473,10 @@ fn run_generation(
             };
             generate_segment(&mut ctx, opts, opts.max_tokens, false)
         };
-        (Some(thinking), tok.decode(&answer_ids))
+        let stats = answer_stats(&answer_ids, answer_eos);
+        (Some(thinking), tok.decode(&answer_ids), stats)
     } else {
-        let (ids, _) = {
+        let (ids, _, ended_eos) = {
             let mut ctx = GenCtx {
                 params,
                 cfg,
@@ -461,7 +486,8 @@ fn run_generation(
             };
             generate_segment(&mut ctx, opts, opts.max_tokens, false)
         };
-        (None, tok.decode(&ids))
+        let stats = answer_stats(&ids, ended_eos);
+        (None, tok.decode(&ids), stats)
     }
 }
 
@@ -501,7 +527,7 @@ fn cmd_gen(cli: &Cli) -> i32 {
     };
     let opts = gen_opts(cli);
     let mut rng = Rng::new(seed);
-    let (thinking, answer) = run_generation(&params, &cfg, &tok, &prompt, &opts, &mut rng);
+    let (thinking, answer, _stats) = run_generation(&params, &cfg, &tok, &prompt, &opts, &mut rng);
     if let Some(th) = thinking {
         println!("thinking: {th}");
     }
@@ -576,7 +602,8 @@ fn cmd_probe(cli: &Cli) -> i32 {
     let mut empty = 0usize;
     for (i, prompt) in prompts.iter().enumerate() {
         let mut rng = Rng::new(seed + i as u64);
-        let (thinking, answer) = run_generation(&params, &cfg, &tok, prompt, &opts, &mut rng);
+        let (thinking, answer, stats) =
+            run_generation(&params, &cfg, &tok, prompt, &opts, &mut rng);
         if answer.trim().is_empty() {
             empty += 1;
         }
@@ -585,6 +612,12 @@ fn cmd_probe(cli: &Cli) -> i32 {
             report.push_str(&format!("thinking: {th}\n"));
         }
         report.push_str(&format!("assistant: {answer}\n"));
+        // Distinguish immediate-EOS empties from SEP loops, which
+        // decode identically (specials dropped).
+        report.push_str(&format!(
+            "tokens: {} specials: {} ended_eos: {}\n",
+            stats.answer_tokens, stats.answer_specials, stats.ended_eos
+        ));
     }
     report.push_str(&format!(
         "\nempty: {empty}/{} prompts answered with silence\n",

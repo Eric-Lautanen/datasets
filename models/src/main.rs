@@ -23,7 +23,7 @@ usage:
   model prepare --data DIR[,DIR] --out DIR [--vocab N] [--thinking-target]
                 [--held-ids FILE | --freeze-held]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
-              [--lr F] [--bsz N] [--seed N]
+              [--lr F] [--bsz N] [--seed N] [--workers N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--top-k N] [--rep-penalty F]
   model probe --ckpt FILE [--file prompts.txt] [--tokens N] [--temp F]
@@ -178,6 +178,17 @@ fn cmd_train(cli: &Cli) -> i32 {
     };
     let epochs: usize = cli.num("epochs", 16).unwrap_or(16);
     let bsz: usize = cli.num("bsz", 8).unwrap_or(8).max(1);
+    // Worker threads for batch gradient accumulation: 0 (default) =
+    // auto = cores-2 clamped to [1,8], leaving the machine breathing
+    // room; --workers 1 forces the serial path.
+    let workers_flag: usize = cli.num("workers", 0).unwrap_or(0);
+    let workers: usize = if workers_flag > 0 {
+        workers_flag
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(2).clamp(1, 8))
+            .unwrap_or(1)
+    };
     let lr_peak: f32 = cli.num("lr", 0.003f32).unwrap_or(0.003);
     let seed: u64 = cli.num("seed", 1u64).unwrap_or(1);
 
@@ -213,17 +224,30 @@ fn cmd_train(cli: &Cli) -> i32 {
         layers,
         ffn: d * 4,
     };
+    // Create the output parent up front: checkpoint saves must not be
+    // the first thing to discover it missing (that aborted runs with
+    // exit 1 mid-training before this guard existed).
+    let out_prefix = PathBuf::from(&out_s);
+    if let Some(parent) = out_prefix.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
     let mut rng = Rng::new(seed);
     let mut params = Params::init(&cfg, &mut rng);
     println!(
-        "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {}",
+        "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {}",
         cfg.vocab,
         cfg.d,
         cfg.layers,
         params.count(),
         train.len(),
         held.len(),
-        epochs
+        epochs,
+        workers
     );
     let mut adam = Adam::new(&cfg);
     let steps_per_epoch = train.len().div_ceil(bsz).max(1);
@@ -232,7 +256,6 @@ fn cmd_train(cli: &Cli) -> i32 {
     let mut step_no = 0usize;
     let mut best_held = f32::INFINITY;
     let mut last_lr = lr_peak;
-    let out_prefix = PathBuf::from(&out_s);
 
     for epoch in 0..epochs {
         let mut order: Vec<usize> = (0..train.len()).collect();
@@ -240,17 +263,63 @@ fn cmd_train(cli: &Cli) -> i32 {
         let (mut epoch_loss, mut epoch_tokens) = (0.0f32, 0usize);
         for chunk in order.chunks(bsz) {
             let mut grads = model::zero_grads(&cfg);
-            for &idx in chunk {
-                let ex = &train[idx];
-                let n = target_count(&ex.mask);
-                if n == 0 {
-                    continue;
+            if workers <= 1 {
+                for &idx in chunk {
+                    let ex = &train[idx];
+                    let n = target_count(&ex.mask);
+                    if n == 0 {
+                        continue;
+                    }
+                    let inv_n = 1.0 / (n as f32 * chunk.len() as f32);
+                    let (ls, cnt) =
+                        model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n);
+                    epoch_loss += ls;
+                    epoch_tokens += cnt;
                 }
-                let inv_n = 1.0 / (n as f32 * chunk.len() as f32);
-                let (ls, cnt) =
-                    model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n);
-                epoch_loss += ls;
-                epoch_tokens += cnt;
+            } else {
+                // Parallel accumulation: each worker owns a slice of
+                // the batch and its own grads; merged in worker order
+                // after scoped threads join (deterministic floats).
+                let group = chunk.len().div_ceil(workers).max(1);
+                let merged: Result<(), String> = std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for grp in chunk.chunks(group) {
+                        let params_ref = &params;
+                        let cfg_ref = cfg;
+                        let train_ref = &train;
+                        let batch_len = chunk.len();
+                        handles.push(scope.spawn(move || {
+                            let mut g = model::zero_grads(&cfg_ref);
+                            let (mut ls_sum, mut cnt_sum) = (0.0f32, 0usize);
+                            for &idx in grp {
+                                let ex = &train_ref[idx];
+                                let n = target_count(&ex.mask);
+                                if n == 0 {
+                                    continue;
+                                }
+                                let inv_n = 1.0 / (n as f32 * batch_len as f32);
+                                let (ls, cnt) = model::loss_and_grads(
+                                    params_ref, &cfg_ref, &ex.ids, &ex.mask, &mut g, inv_n,
+                                );
+                                ls_sum += ls;
+                                cnt_sum += cnt;
+                            }
+                            (g, ls_sum, cnt_sum)
+                        }));
+                    }
+                    for h in handles {
+                        let (g, ls, cnt) =
+                            h.join().map_err(|_| "worker thread panicked".to_string())?;
+                        model::add_grads(&mut grads, &g);
+                        epoch_loss += ls;
+                        epoch_tokens += cnt;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = merged {
+                    eprintln!("parallel batch failed: {e}");
+                    return 1;
+                }
             }
             let gn = model::grad_norm(&grads);
             if gn > 1.0 {

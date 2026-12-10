@@ -461,7 +461,7 @@ fn cmd_gate() -> i32 {
                 }
             }
         }
-        _ => println!("gate: no english/ beside pipeline/, skipping corpus validate"),
+        _ => println!("gate: no data/english beside pipeline/, skipping corpus validate"),
     }
     println!("gate: ok");
     0

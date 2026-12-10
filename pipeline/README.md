@@ -144,18 +144,19 @@ Aliases accepted for the agents.md loop spelling: `append` for `add`
 
 ## Status
 
-v1 done: validate/add/init/status/next/check-rust/gate, unit + CLI
-tests (23). Multi-dataset: `id_prefix`, `fence_required`, `std_only`,
-and the code-field rules all come from each dataset's
-`categories.json` (english stays the defaults). The optional `thinking`
-key validates only when `row_schema` gains it — live in english/ since
-buffy's amendment, capped by `rules.thinking_max_words`. Datasets may
-also enable a `code` field with `code_check` pass/reject: snippets are
-execution-checked (rustfmt + rustc `-D warnings`) at load and at append,
-pass rows must be clean, reject rows must not be. Verified live:
-`rust/` 3 rows 0 errors; `english/` seed batches written outside the
-door break only the id law (every error is `bad_id`), which is the
-english lane to repair — `validate` names every row.
+v1 done: validate/add/init/status/next/check-rust/check-voice/gate,
+unit + CLI tests green under `cargo test`. Multi-dataset:
+`id_prefix`, `fence_required`, `std_only`, and the code-field rules
+all come from each dataset's `categories.json` (the data/english
+defaults). The optional `thinking` key validates only when
+`row_schema` gains it — live in data/english since buffy's amendment,
+capped by `rules.thinking_max_words`. Datasets may also enable a
+`code` field with `code_check` pass/reject: snippets are
+execution-checked (rustfmt + rustc `-D warnings`, plus clippy under
+`check-rust --clippy`) at load and at append, pass rows must be
+clean, reject rows must not be. Corpora now live in `data/english/`
+(default) and `data/rust/` (`--english data/rust`); both validate
+with 0 errors.
 Open decisions flagged for the room (not silently settled):
 
 1. The 8-word assistant floor warns per turn (see above) instead of

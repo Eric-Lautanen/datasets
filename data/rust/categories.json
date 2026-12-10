@@ -8,7 +8,8 @@
     "category",
     "intent",
     "difficulty",
-    "turns"
+    "turns",
+    "thinking"
   ],
   "default_target_rows": 400,
   "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key only if row_schema gains it (same gate as english/).",

@@ -52,9 +52,12 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `text` | Plain English prose plus, where the category requires it, one fenced `rust` block. ASCII only. Max 2400 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
-Nothing else is, unless `categories.json` `row_schema` gains `thinking`
-(same gate as english/: short plain decision line, off until the schema
-says on).
+The optional key `thinking` is enabled in `row_schema`: a short plain
+decision line, 8 to 30 words, one decision or check that changed the
+answer, never narration, never a restatement of the question, never a
+repeat of the assistant text. Use it on about 1 of every 3 rows, more on
+hard and debug rows, none on a plain lookup. It is masked as context
+unless the trainer targets it.
 
 Assistant prose runs about 8 to 30 words, and the word count covers prose
 only: the fenced block is not prose. Shape per assistant turn in this

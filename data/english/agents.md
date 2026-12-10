@@ -257,10 +257,15 @@ read the new rows against this list. The pipeline cannot judge most of it.
 - The length band holds: 8 to 30 words per reply, one idea per sentence.
 - Numbers: zero-overlap under 15%, top two word opener under 3%.
 
-`python tools/quality_scan.py` runs the mechanical half of that list: slop
-words, dashes, bangs, echo gaps and formula openers, for both sets. It exits
-1 on a hit. A finder hit is a pointer, not a verdict. Read the row before you
-change it.
+`pipeline check-voice --english data/english` runs the mechanical half of
+that list in std Rust: slop words, dashes, bangs, echo gaps and formula
+openers, for either set. It exits 1 on a hit. A finder hit is a pointer, not
+a verdict. Read the row before you change it.
+
+```bash
+cargo run --quiet --manifest-path pipeline/Cargo.toml -- check-voice --english data/english
+cargo run --quiet --manifest-path pipeline/Cargo.toml -- check-voice --english data/rust
+```
 
 Rule of the loop: run `validate` before you write, and after every append. A
 warn is a finder, not a verdict: hand-read the hit against its rule before you

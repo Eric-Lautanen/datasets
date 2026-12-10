@@ -14,6 +14,7 @@ mod corpus;
 mod json;
 mod rust_check;
 mod validate;
+mod voice;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,6 +29,7 @@ usage:
   pipeline status [--english DIR]
   pipeline next [--english DIR] [--top N]
   pipeline check-rust PATH... [--edition 2021] [--clippy]
+  pipeline check-voice [--english DIR]
   pipeline gate
 
 exit codes: 0 ok, 1 validation/add/check failures, 2 usage or config errors
@@ -47,7 +49,7 @@ struct Cli {
 fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut cli = Cli {
         positionals: Vec::new(),
-        english: PathBuf::from("english"),
+        english: PathBuf::from("data/english"),
         strict: false,
         dry_run: false,
         clippy: false,
@@ -138,6 +140,33 @@ fn cmd_validate(cli: &Cli) -> i32 {
         return 1;
     }
     0
+}
+
+/// Read-only voice scan: slop words, style marks, echo gaps, formula
+/// openers. It reports, it never writes a row.
+fn cmd_voice(cli: &Cli) -> i32 {
+    let report = match voice::scan(&cli.english) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    print_capped(&report.findings, 40, "findings");
+    println!(
+        "{}: {} rows, slop {}, style {}, echo gaps {}, formula files {}",
+        cli.english.display(),
+        report.rows,
+        report.slop,
+        report.style,
+        report.echo_gaps,
+        report.formula_files.len()
+    );
+    if report.is_clean() {
+        0
+    } else {
+        1
+    }
 }
 
 fn cmd_init(cli: &Cli) -> i32 {
@@ -407,7 +436,7 @@ fn cmd_gate() -> i32 {
         return 1;
     }
     // Validate the english corpus when it sits beside this crate.
-    let english = manifest_dir.parent().map(|p| p.join("english"));
+    let english = manifest_dir.parent().map(|p| p.join("data/english"));
     match english {
         Some(dir) if dir.is_dir() => {
             println!("gate: validate {}", dir.display());
@@ -459,6 +488,7 @@ fn run() -> i32 {
         "status" | "stats" => cmd_status(&cli, false),
         "next" => cmd_status(&cli, true),
         "check-rust" => cmd_check_rust(&cli),
+        "check-voice" => cmd_voice(&cli),
         "gate" => cmd_gate(),
         other => {
             eprintln!("unknown subcommand {other:?}\n{USAGE}");

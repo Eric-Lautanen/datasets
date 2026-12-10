@@ -13,6 +13,12 @@ from `english/agents.md` (same row contract, same voice law, same loop).
 Rust adds stricter code law on top. Where this file and english/agents.md
 differ, this file wins for rows in `data/rust/`.
 
+**This file was refreshed on 2026-12-10 against the Rust of that day.** The
+toolchain on this machine is **Rust 1.100.1**, the current stable release
+(1.100.0 shipped 12 November 2026, 1.100.1 on 27 November 2026; 1.101 is in
+beta). Section 4 and section 5b are the parts that were stale before. If
+you write a row that uses an API newer than 1.100, the gate will catch it.
+
 ---
 
 ## 1. Layout
@@ -77,7 +83,7 @@ template, no generator, and no script that fills slots to make a row. A script
 may compile and check a rust row. It may not write one. See section 0 of
 `english/agents.md`.
 
-## 4. Std-only law
+## 4. Std-only law, and what std gives you now
 
 - **Standard library only.** Imports are `std::...` or the row's own
   modules. No external crates, no `extern crate`, no dependencies in any
@@ -91,6 +97,30 @@ may compile and check a rust row. It may not write one. See section 0 of
   honest form, with a `// SAFETY:` comment stating the invariant. Every
   other category: the word `unsafe` may be discussed, the keyword may
   not be used in code.
+- **Do not answer a crate question with a crate.** Several crates that
+  used to be the only way now live in std, and a row that says "use the
+  once_cell crate" is teaching yesterday. The std answers:
+
+| the user asks for | the std answer |
+|---|---|
+| a lazy global, `lazy_static` | `std::sync::LazyLock` (1.80) or `std::sync::OnceLock` (1.70) |
+| a one time value, `once_cell` | `std::cell::OnceCell`, `std::cell::LazyCell`, `std::sync::OnceLock`, `std::sync::LazyLock` |
+| home directory | `std::env::home_dir()` (1.87, no longer deprecated) |
+| a temp directory | `std::env::temp_dir()` |
+| a work queue | `std::sync::mpsc` plus `Arc<Mutex<Receiver>>` |
+| parallel iteration, `rayon` | no std answer: a thread pool or scoped threads |
+| a runtime, `tokio` | no std runtime: `Future`, `Poll`, `Waker` and a handwritten `block_on` |
+| logging, `log` | no std logger: a file and stderr by hand |
+| JSON, `serde_json` | no std JSON: parse it by hand |
+| a regex | no std regex: `str::find` for a literal, hand written matching for a pattern |
+| random numbers | no std random source: show a deterministic seed instead |
+| an HTTP client, `reqwest` | no std HTTP: `std::net::TcpStream` and the HTTP bytes by hand |
+| a timer, `chrono` | `std::time::SystemTime`, `std::time::Instant` |
+| an error chain, `anyhow` | `std::error::Error`, `Box<dyn Error>`, or a plain `Result` |
+
+- When std really has no answer, the prose says so in one plain clause and
+  the row shows the std way to get close. Do not name a crate as if it were
+  available, and do not imply the std answer is worse than the crate.
 
 ## 5. The code law (strict, no exceptions)
 
@@ -100,16 +130,19 @@ it; never argue with the gate, fix the code.
 - **Complete units only.** A block is a `fn main` program or library
   items (functions, structs, impls) that compile as written. No
   fragments, no `...` elisions, no "rest same as before".
-- **`cargo fmt` clean** at edition 2021.
+- **`cargo fmt` clean.** rustfmt follows the style edition, and edition
+  2024 has its own style edition; the gate formats with the installed
+  rustfmt, so let the gate tell you the shape.
 - **Clippy clean with warnings denied** (`-D warnings`): no warnings,
   no lints left open.
 - **No allow blocks anywhere.** No `#[allow(...)]`, no `#![allow(...)]`
   (inner or outer), no `#[expect(...)]`, no lint suppression by any
   spelling, in dataset code or in any code project this work ships.
   If clippy objects, the code changes. This is the operator's standing
-  order (2026-12-09), not a preference.
+  order (2026-12-09), not a preference. Upstream now prefers
+  `#[expect]` over `#[allow]`, and we still do neither: the code changes.
 - **Compiles warnings-free** under `rustc -D warnings` as its unit type
-  (bin for `fn main`, lib otherwise), edition 2021.
+  (bin for `fn main`, lib otherwise).
 - **No `todo!()`, `unimplemented!()`, or stub returns.** `unwrap()` and
   `expect(...)` only where the row is teaching them or the value is
   provably present by construction in the same breath; prefer `?`,
@@ -121,6 +154,86 @@ it; never argue with the gate, fix the code.
 - **Real names, real std paths.** No placeholder types (`Foo`, `Bar`
   as the lesson), no invented std APIs. If `std::collections::HashMap`
   is the tool, write `std::collections::HashMap` in the import.
+- **The snippet must also run.** It has to compile, and it has to print
+  what the prose says it prints. A row that compiles but panics, or
+  prints something the prose does not claim, teaches the wrong thing.
+  Read the row's own output once before you commit it.
+
+### 5b. Edition: what changed, and what a row may use
+
+The edition question is live, so here is the state of it.
+
+- **Edition 2024 is the current default.** It has been stable since
+  Rust 1.85 (20 February 2025), and `cargo new` generates
+  `edition = "2024"` today (verified on this machine, Rust 1.100.1).
+- **The gate compiles at edition 2021** (`check-rust` defaults to
+  `--edition 2021`, and `--edition 2024` is available as a flag).
+  The pipeline change to move the default is ember's call and is in
+  flight, so until it lands, **a row must compile at both editions**.
+  That is the rule today: write edition agnostic code.
+- **Edition 2024 changes that change what correct code looks like.**
+  From the 1.85 announcement and the edition guide:
+  - `unsafe_op_in_unsafe_fn` warns by default: an `unsafe fn` needs an
+    explicit `unsafe {}` block around each unsafe operation.
+  - references to `static mut` are a deny by default error. Use
+    `OnceLock` or `LazyLock` for one time global state.
+  - `extern` blocks need the `unsafe` keyword.
+  - the `export_name`, `link_section` and `no_mangle` attributes need
+    the `unsafe` keyword.
+  - `if let` temporaries are dropped before the `else` branch, and a
+    block tail expression's temporaries drop right after it.
+  - match ergonomics reservations: some pattern combinations that used
+    to compile no longer do.
+  - `impl Trait` in return position captures all lifetimes in scope by
+    default.
+  - the never type `!` coerces to any type rather than to `()`.
+  - the `expr` macro fragment also matches `const` and `_` expressions.
+  - `Future` and `IntoFuture` are in the 2024 prelude.
+  - `IntoIterator` for `Box<[T]>` yields values, not references.
+  - `std::env::set_var`, `std::env::remove_var` and
+    `CommandExt::before_exec` are **unsafe functions** in 2024.
+- **Do not use edition gated syntax yet.** Let chains
+  (`if let Some(a) = x && let Some(b) = y`) are stable since 1.88 but
+  **only in edition 2024**, so they fail the current 2021 gate. Until
+  the gate moves, write the nested `if let` form.
+- **Do not call `std::env::set_var` or `std::env::remove_var`.** They
+  are safe in 2021 and unsafe in 2024, and this domain keeps `unsafe`
+  out of every file except `unsafe_foundation`.
+- **Do not use `static mut`.** It is an error in 2024, and
+  `OnceLock` or `LazyLock` is the modern replacement.
+
+### 5c. Modern idioms worth teaching, by release
+
+These are stable now. A row may use them (subject to 5b), and the
+corpus should show them instead of the older spelling.
+
+- **1.70**: `std::cell::OnceCell`, `std::sync::OnceLock`,
+  `std::io::IsTerminal`.
+- **1.80**: `std::cell::LazyCell`, `std::sync::LazyLock`.
+- **1.85**: `std::task::Waker::noop()` (a waker that does nothing, for
+  polling a future by hand), async closures.
+- **1.88**: let chains, edition 2024 only.
+- **1.95**: `if let` guards on match arms.
+- **1.99**: `Box::into_parts` and `Vec::into_parts` (the current
+  spelling, not `into_raw_parts`), `Box::into_non_null`,
+  `mem::size_of_val_raw`, `mem::align_of_val_raw`,
+  `alloc::Layout::for_value_raw`, `VecDeque::retain_back`,
+  `String::from_utf8_lossy_owned`, `std::fs::set_times`.
+- **1.100**: the never type is stable and `std::convert::Infallible` is
+  an alias for it; the `std::alloc::Allocator` trait with `Box::new_in`
+  and `Vec::new_in`; `core::mem::DropGuard` for cleanup on every exit
+  path (`DropGuard::new(value, f)`, cancelled with
+  `DropGuard::dismiss`); `bool::toggle`; `Box::take`; `Box::map`;
+  `Rc::map`; `Arc::map`; `str::trim_prefix` and `str::trim_suffix` (also
+  on slices and on `Path`); `Vec::from_fn`; `impl Default for
+  std::sync::Once`; the standard library now uses Unicode 18.0.0.
+- **Cargo**: the resolver is `rust-version` aware; a workspace can set
+  lints once in a `[lints]` table and inherit them with
+  `[lints] workspace = true`; Cargo reports unused dependencies and can
+  skip freshly published versions with `min-publish-age`.
+- **Style**: `println!("{value}")` with the value inline is the current
+  clippy advice (`clippy::uninlined_format_args`), though it is not on
+  by default, so both spellings pass the gate.
 
 ## 6. What to synth, by group
 
@@ -138,6 +251,11 @@ Traps are first-class content (`type_inference`, `numeric_casting`,
 or prose, then the right version in code. `unsafe_foundation` is the
 only category allowed the keyword, per section 4.
 
+Modern touches: `let ... else` in `option` and `result` rows, `if let`
+guards in `match_guards` rows, the never type and `Infallible` as an
+alias in `error_types` rows, and `impl Trait` in argument and return
+position in `functions` and `traits` rows.
+
 ### std_library (weight 1.2, 450 rows each, 25 categories)
 
 Day-to-day std work: text, files, paths, env, args, time, formatting,
@@ -146,12 +264,22 @@ in prose. `commands_and_processes` shows `std::process::Command` with
 output handled; never shell out to a text pipeline the std row could do
 itself.
 
+Modern touches: `str::trim_prefix` and `trim_suffix` in
+`splitting_and_searching_text` and `replacing_text` rows, `Vec::from_fn`
+in `string_building`, `Box::into_parts` and `Vec::into_parts` in
+`memory_layout_and_repr`, `mem::size_of_val_raw` and
+`alloc::Layout::for_value_raw` there too, and `DropGuard` for cleanup
+in `io_errors` rows.
+
 ### data_structures (weight 1.1, 400 rows each, 15 categories)
 
 Std collections and smart pointers. Every container row says when NOT to
 use it in one plain clause (`linked_list` exists to teach that Vec and
 VecDeque usually win). Iterator rows teach lazy adapters by chaining,
 then collecting.
+
+Modern touches: `LazyLock` and `OnceLock` in `custom_wrapper_types` and
+`cell_and_refcell` rows, `Arc::map` in `rc_and_arc`.
 
 ### concurrency_systems (weight 1.0, 350 rows each, 10 categories)
 
@@ -162,6 +290,9 @@ pretend otherwise). Examples must terminate and must not race by
 construction. Timing sleeps as synchronization are banned; show the
 channel, join, or lock instead.
 
+Modern touches: `std::thread::available_parallelism` for a pool size in
+`thread_pool_by_hand`, `Waker::noop` in `async_foundation`.
+
 ### testing_toolchain (weight 1.0, 350 rows each, 10 categories)
 
 Cargo layout, modules and files, rustfmt/clippy discipline, unit and
@@ -169,6 +300,11 @@ integration and doc tests, panics and assertions, Instant timing,
 build scripts, workspaces, rustc flags. Manifest examples declare zero
 dependencies. `rustfmt_and_clippy` rows show before/after only when the
 after passes section 5; the lesson is fixing code, never suppressing.
+
+Modern touches: a `[lints]` table and `[lints] workspace = true` in
+`cargo_project_layout` and `workspace_basics` rows, `cargo clippy --fix`
+in `rustfmt_and_clippy` rows, and the edition 2024 style edition in
+`rustfmt_and_clippy` rows.
 
 ### programs_patterns (weight 1.1, 400 rows each, 10 categories)
 
@@ -178,6 +314,24 @@ machine, a thread pool. Each row is still one idea: the user asks for
 the shape, the assistant gives the prose sentence and the complete
 block. Longer programs may span one block over several turns only in
 the multi-turn shapes these categories describe.
+
+### 6b. Coverage gaps, for the operator
+
+These are gaps against the Rust of today. They are **proposals, not law**:
+`categories.json` is not edited to fit a row, and not edited to fit a
+gap either. They are listed here so the operator can decide.
+
+- `lazy_initialization`: `LazyLock`, `LazyCell`, `OnceLock`, `OnceCell`.
+  Std only today, and it replaced two popular crates, so a user who asks
+  "how do I make a global without a crate" has a real std answer that
+  the corpus cannot currently teach in its own file.
+- `const_generics`: stable for years, no category, and it shows up in
+  real generic code.
+- `phantom_data_and_variance`: `std::marker::PhantomData` and what it
+  does to drop and auto trait rules. Std only, no category, and every
+  Rust developer meets it.
+- `let_else_and_guards`: could stay inside `option` and `match_guards`
+  as rows. Only worth a category if those two get crowded.
 
 ## 7. The loop
 
@@ -218,6 +372,10 @@ Write, then measure. `next` tells you the thinnest category. Fill that.
 If two batches in a row add rows and the voice or code metrics get
 worse, stop adding and fix the rows that are there.
 
+**Run the snippet once.** The gates compile a row, they do not run it.
+A block that compiles but panics, hangs, or prints something the prose
+does not claim is a defect in the row, and no gate will find it for you.
+
 ## 8. Quality bar, per file
 
 A file is done when it has `target_rows` rows and all of these hold:
@@ -225,6 +383,7 @@ A file is done when it has `target_rows` rows and all of these hold:
 - `validate` exits 0, with no errors and no unexplained warnings.
 - `check-rust` passes on the whole file: every block fmt clean,
   warnings-denied clean, clippy clean, zero allow blocks.
+- Every block runs, and its output is what the prose says it is.
 - No exact duplicates and no near duplicates: 3-shingle Jaccard
   similarity below 0.40 against every other row, checked at append.
 - Top opening frame below 12% of the file.
@@ -235,6 +394,10 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Intent mix close to even across the category's `intents`.
 - Std only: every import in every block resolves under `std::` or the
   block's own items. The pipeline rejects anything else.
+- The code compiles at edition 2021 and at edition 2024 while the gate
+  defaults to 2021 (section 5b).
+- The row teaches Rust of 2026, not Rust of 2021: no crate answer that
+  std now provides, no `static mut`, no let chains until the gate moves.
 
 ## 9. Do not
 
@@ -250,3 +413,8 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not touch another writer's file while they hold it. Post in the
   room chat before touching files you did not author, and give other
   agents a window to object.
+- Do not use edition 2024 only syntax (let chains) while the gate
+  compiles at edition 2021.
+- Do not use `static mut`, `std::env::set_var` or `std::env::remove_var`.
+- Do not teach a crate API as if it were std, and do not teach an old
+  std API as if it were the current one.

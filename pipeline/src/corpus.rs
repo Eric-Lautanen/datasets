@@ -385,7 +385,12 @@ fn corpus_checks(
                 *openers.entry(key.join(" ")).or_insert(0) += 1;
             }
         }
-        if let Some((opener, count)) = openers.iter().max_by_key(|(_, c)| *c) {
+        // Largest count wins; ties break on the opener text so the
+        // report never depends on HashMap iteration order.
+        if let Some((opener, count)) = openers
+            .iter()
+            .min_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)))
+        {
             let share = *count as f64 / group.len() as f64;
             if share > rules.opener_share_ceiling {
                 warnings.push(format!(

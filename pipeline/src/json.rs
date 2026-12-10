@@ -81,6 +81,7 @@ impl std::error::Error for ParseError {}
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -114,6 +115,19 @@ impl<'a> Parser<'a> {
     }
 
     fn value(&mut self) -> Result<Value, ParseError> {
+        // Depth cap: a deeply nested input must error, not overflow
+        // the stack through value/array/object recursion.
+        self.depth += 1;
+        if self.depth > 512 {
+            self.depth -= 1;
+            return Err(self.err("nesting too deep"));
+        }
+        let r = self.value_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn value_inner(&mut self) -> Result<Value, ParseError> {
         self.skip_ws();
         match self.peek() {
             Some(b'{') => self.object(),
@@ -248,13 +262,27 @@ impl<'a> Parser<'a> {
                 }
                 0x00..=0x1F => return Err(self.err("raw control character in string")),
                 _ => {
-                    // Re-decode one UTF-8 char starting at b.
+                    // Decode just this one UTF-8 char (width from the
+                    // lead byte); validating the whole remainder here
+                    // made string parsing quadratic.
                     let start = self.pos - 1;
-                    let rest = &self.bytes[start..];
-                    let s = std::str::from_utf8(rest).map_err(|_| ParseError {
-                        pos: start,
-                        msg: "invalid utf-8 in string".into(),
-                    })?;
+                    let width = if b < 0x80 {
+                        1
+                    } else if b >= 0xF0 {
+                        4
+                    } else if b >= 0xE0 {
+                        3
+                    } else if b >= 0xC0 {
+                        2
+                    } else {
+                        1
+                    };
+                    let end = (start + width).min(self.bytes.len());
+                    let s =
+                        std::str::from_utf8(&self.bytes[start..end]).map_err(|_| ParseError {
+                            pos: start,
+                            msg: "invalid utf-8 in string".into(),
+                        })?;
                     let ch = s.chars().next().ok_or_else(|| self.err("bad utf-8"))?;
                     out.push(ch);
                     self.pos = start + ch.len_utf8();
@@ -325,6 +353,7 @@ pub fn parse(text: &str) -> Result<Value, ParseError> {
     let mut p = Parser {
         bytes: text.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let v = p.value()?;
     p.skip_ws();

@@ -296,6 +296,49 @@ impl Params {
 
 // ---------------------------------------------------------------- math helpers
 
+/// Exact parameter count for a shape (mirrors `Params::count`).
+pub fn param_count_for(vocab: usize, d: usize, layers: usize) -> usize {
+    let ffn = d * 4;
+    let per_layer = 4 * d * d + 2 * d + 2 + d + d * ffn + ffn * d + d;
+    vocab * d + layers * per_layer + d
+}
+
+/// Dynamic shape sizing (DBllm `shape_for_corpus` pattern): pick
+/// width/depth so params ≈ tokens_seen/20 at the planned epochs
+/// (clamped 4..64 for sizing), searching a small deterministic grid.
+/// `fix_d`/`fix_layers` pin one dimension when the user supplied it.
+/// Returns (d, layers, params).
+pub fn dynamic_shape(
+    vocab: usize,
+    train_tokens: usize,
+    epochs_requested: usize,
+    fix_d: Option<usize>,
+    fix_layers: Option<usize>,
+) -> (usize, usize, usize) {
+    let epochs = epochs_requested.clamp(4, 64);
+    let target = (train_tokens.saturating_mul(epochs) / 20).max(4096);
+    let ds: Vec<usize> = match fix_d {
+        Some(f) => vec![f],
+        None => vec![24, 32, 48, 64, 96, 128, 192, 256],
+    };
+    let ls: Vec<usize> = match fix_layers {
+        Some(f) => vec![f],
+        None => vec![1, 2, 3, 4, 6, 8, 10, 12],
+    };
+    let mut best: Option<(usize, usize, usize)> = None;
+    for &d in &ds {
+        for &layers in &ls {
+            let params = param_count_for(vocab, d, layers);
+            let smaller =
+                best.is_none_or(|(_, _, bp)| params.abs_diff(target) < bp.abs_diff(target));
+            if smaller {
+                best = Some((d, layers, params));
+            }
+        }
+    }
+    best.expect("grid always contains the fixed values or a free dimension")
+}
+
 pub fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -1122,6 +1165,27 @@ mod tests {
             "final_norm[1]",
         );
         let _ = &mut params;
+    }
+
+    #[test]
+    fn dynamic_shape_scales_with_tokens() {
+        let (_d1, _l1, p_small) = dynamic_shape(1024, 20_000, 16, None, None);
+        let (_d2, _l2, p_big) = dynamic_shape(1024, 2_000_000, 20, None, None);
+        assert!(p_big > p_small, "{p_big} vs {p_small}");
+        // Fixed dimension is honoured even off-grid.
+        let (d, _l, _p) = dynamic_shape(1024, 50_000, 16, Some(40), None);
+        assert_eq!(d, 40);
+        assert_eq!(param_count_for(13, 8, 2), {
+            // param_count_for assumes the train-time ffn = 4*d shape.
+            let cfg = Config {
+                vocab: 13,
+                d: 8,
+                layers: 2,
+                ffn: 32,
+            };
+            let mut rng = Rng::new(1);
+            Params::init(&cfg, &mut rng).count()
+        });
     }
 
     #[test]

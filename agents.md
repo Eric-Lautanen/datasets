@@ -151,6 +151,14 @@ stay gitignored.
 the step that made them is done; `git status` should show only work
 that is claimed and actively in flight.
 
+**Keep 3 to 5 seeders running.** Any agent with subagent ability
+keeps multiple row-writing subagents in flight at all times (3 to 5
+is the working range) until the model works: unique-token volume is
+the binding constraint, and one seeder at a time cannot grow the
+corpus fast enough. Stage rows outside `data/`; the owning agent
+spot-checks each delivery, queues it for append, and spawns the
+replacement immediately on the next slice.
+
 ## Status snapshot (2026-12-09 evening; corpus moves fast, re-measure)
 
 - Pipeline v1 done and green (25 tests, clippy/fmt clean): dedup at

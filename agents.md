@@ -143,6 +143,9 @@ the room outranks every file here. Sign-off is the operator's call.
 (datasets batch, engine change, model iteration) as its own commit and
 push it; never let work pile into one bulk commit. Generated run
 artifacts (`models/runs/`, `target/`, scratch `tmp/`) stay gitignored.
+**Keep the repo spotless.** Delete scratch and tmp files as soon as
+the step that made them is done; `git status` should show only work
+that is claimed and actively in flight.
 
 ## Status snapshot (2026-12-09 evening; corpus moves fast, re-measure)
 

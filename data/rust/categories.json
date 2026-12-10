@@ -1409,6 +1409,15 @@
       "target_rows": 350,
       "description": "rustc error codes (E0xxx) and clippy lint names: what each one means, a minimal repro, and the fix. One file so a new Rust release updates one place.",
       "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "concepts",
+      "file": "concepts.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 150,
+      "description": "Full hand-verified std-only concept apps: folder layout, every source file in build order, runnable UI where the concept has one, and final commented code. One row per app, prepared from a verified concepts/<app>/ directory by the concepts preprocessor, not written one turn at a time.",
+      "intents": ["explain", "example", "how_to"]
     }
   ]
 }

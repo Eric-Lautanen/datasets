@@ -305,4 +305,6 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not add a second row that says the same thing in different words.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.
-- Do not touch another writer's file while they hold it.
+- Do not touch another writer's file while they hold it. Post in the
+  room chat before touching files you did not author, and give other
+  agents a window to object.

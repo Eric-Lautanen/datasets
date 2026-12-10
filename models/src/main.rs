@@ -258,6 +258,10 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         },
     };
+    if fix_d == Some(0) || fix_layers == Some(0) {
+        eprintln!("--d and --layers must be at least 1");
+        return 2;
+    }
     let (d, layers, dyn_params) =
         model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
     println!(
@@ -369,12 +373,19 @@ fn cmd_train(cli: &Cli) -> i32 {
                 }
             }
             let gn = model::grad_norm(&grads);
-            // NaN fails every comparison, so `gn > 1.0` alone would
-            // let a NaN norm (and the grads behind it) straight
-            // through. A NaN norm zeroes the step instead.
-            if gn.is_nan() {
-                model::scale_grads(&mut grads, 0.0);
-            } else if gn > 1.0 {
+            // A non-finite norm poisons every grad NaN-wise, and
+            // scaling cannot fix it (NaN * 0 is still NaN, and
+            // 1/inf * inf is NaN too), so skip the update outright.
+            // step_no still advances to keep the LR schedule aligned.
+            if !gn.is_finite() {
+                eprintln!(
+                    "non-finite grad norm at step {}, skipping update",
+                    step_no + 1
+                );
+                step_no += 1;
+                continue;
+            }
+            if gn > 1.0 {
                 model::scale_grads(&mut grads, 1.0 / gn);
             }
             step_no += 1;
@@ -483,6 +494,14 @@ fn sample_token(
             } else {
                 *l *= opts.rep_penalty;
             }
+        }
+    }
+    // PAD/BOS/THINK are never trained as targets; never sample them.
+    // (EOS stays selectable: it ends the reply. SEP stays: the
+    // thinking segment stops on it.)
+    for special in [tokenizer::PAD_ID, tokenizer::BOS_ID, tokenizer::THINK_ID] {
+        if (special as usize) < adj.len() {
+            adj[special as usize] = f32::NEG_INFINITY;
         }
     }
     if opts.temp <= 0.0 {

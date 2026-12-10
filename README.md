@@ -12,9 +12,9 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus: 22,569 rows (6,353 Rust, 16,216 English); 2.76M tokens at the last prepare (v10).
-- Model v10: d48 L3, 132,726 params, vocab 1024, 20 epochs.
-- Best heldout 1.6524; probe: Rust-shaped replies, not coherent yet.
+- Corpus: 28,015 rows (8,020 Rust, 19,995 English); 3.30M tokens at the last prepare (v11).
+- Model v11: d48 L4, 160,568 params, vocab 1024, 20 epochs.
+- Best heldout 1.5983; probe: not coherent yet, but Rust prompts now open plausible code.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

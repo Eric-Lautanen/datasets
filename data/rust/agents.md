@@ -247,4 +247,6 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not change `categories.json` to fit a row. Ask the operator first.
 - Do not use a crate, an allow block, or `unsafe` outside its one file
   to make a row easier to write.
-- Do not touch another writer's file while they hold it.
+- Do not touch another writer's file while they hold it. Post in the
+  room chat before touching files you did not author, and give other
+  agents a window to object.

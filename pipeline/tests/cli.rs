@@ -330,6 +330,29 @@ fn near_dup_gate() {
 }
 
 #[test]
+fn validate_flags_hand_edit_damage() {
+    let dir = temp_project("handedit");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // CRLF after row 1, and no final newline after row 2: the two
+    // classic hand-edit artifacts. Both are warnings, not errors.
+    let row1 = "{\"id\":\"en_greeting_000001\",\"category\":\"greeting\",\"intent\":\"confirm\",\"difficulty\":\"easy\",\"turns\":[{\"role\":\"user\",\"text\":\"what is the plan today?\"},{\"role\":\"assistant\",\"text\":\"we can start with the smallest step first today.\"}]}";
+    let row2 = "{\"id\":\"en_greeting_000002\",\"category\":\"greeting\",\"intent\":\"clarify\",\"difficulty\":\"easy\",\"turns\":[{\"role\":\"user\",\"text\":\"which corner is quiet for lunch?\"},{\"role\":\"assistant\",\"text\":\"the corner by the window is quiet and free for lunch now.\"}]}";
+    write(
+        &english.join("greeting.jsonl"),
+        &format!("{row1}\r\n{row2}"),
+    );
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("crlf_line_endings"), "{out}");
+    assert!(out.contains("missing_final_newline"), "{out}");
+    let (code, _out) = run(&dir, &["validate", "--strict"]);
+    assert_eq!(code, 1, "strict promotes the hand-edit warnings");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_rust_fmt_and_compile() {
     let dir = temp_project("rust");
     write(

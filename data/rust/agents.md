@@ -202,7 +202,12 @@ cargo run --manifest-path pipeline/Cargo.toml -- status --english data/rust
 ```
 
 Rule of the loop: run `validate` before you write, and after every
-append. Run `check-rust` on every batch before appending. A warn is a
+append. Run `check-rust` on every batch before appending. After a
+hand edit (curation patch), run `validate` and
+`check-rust --clippy` on the touched files and read every line of
+output before you commit: CRLF endings, a missing final newline,
+blank lines, and duplicate ids are the damage hand edits leave
+behind, and `validate` names all of them. A warn is a
 finder, not a verdict: hand-read the hit against its rule before you
 change a row. An error blocks the append, so fix the row, never the
 check. Never edit around a check, never pad a file with near-copies to

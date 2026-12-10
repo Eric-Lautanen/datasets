@@ -117,6 +117,13 @@ House gate in every crate after any change: `cargo fmt -- --check`,
 check is not a fix: assert the real artifact (packed files, checkpoint,
 generated text) before reporting a number.
 
+**Vocabulary reports.** `reports/vocab_<lane>.csv` holds word
+frequencies and repeated n-grams for a corpus. It is gitignored and
+regenerated on demand:
+`pipeline vocab --english data/<lane> --out reports/vocab_<lane>.csv --top 500 --ngram 5`.
+Read it before writing rows: the ngram rows show saturated frames to
+avoid, the word rows show what is already common.
+
 ## Method (from DBllm synth1 + synth2, measured there)
 
 - `synth1`: campaign values live in data (`categories.json` here), the

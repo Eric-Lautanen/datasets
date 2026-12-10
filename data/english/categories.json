@@ -1375,6 +1375,42 @@
       "target_rows": 500,
       "description": "Everyday math: arithmetic, percentages, unit conversion, averages, simple probability, and word problems worked in plain words.",
       "intents": ["calculate", "explain", "check"]
+    },
+    {
+      "name": "dates_and_times",
+      "file": "dates_and_times.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Everyday date and time reasoning: adding days, weekdays, durations, deadlines, and time zones in plain words.",
+      "intents": ["calculate", "explain", "check"]
+    },
+    {
+      "name": "units_and_measurement",
+      "file": "units_and_measurement.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Converting and sanity-checking units: length, weight, temperature, speed, and money, with the reason for the answer.",
+      "intents": ["calculate", "explain", "check"]
+    },
+    {
+      "name": "grammar_and_usage",
+      "file": "grammar_and_usage.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Spelling, grammar, punctuation and word choice: what is wrong in a sentence and how to say it plainly.",
+      "intents": ["explain", "correct", "opinion"]
+    },
+    {
+      "name": "drafting_text",
+      "file": "drafting_text.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Writing short real things: emails, messages, notes, and one-paragraph docs in a plain voice.",
+      "intents": ["write", "explain", "recommend"]
     }
   ]
 }

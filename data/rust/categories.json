@@ -1403,6 +1403,42 @@
         "example",
         "how_to"
       ]
+    },
+    {
+      "name": "json_parsing",
+      "file": "json_parsing.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Reading and writing JSON by hand in std only: a small parser, string escapes, numbers, and a serializer with clear errors.",
+      "intents": ["explain", "example", "how_to", "debug"]
+    },
+    {
+      "name": "csv_parsing",
+      "file": "csv_parsing.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Reading and writing CSV by hand: quoting, embedded commas and newlines, headers, and malformed rows.",
+      "intents": ["explain", "example", "how_to", "debug"]
+    },
+    {
+      "name": "bit_manipulation",
+      "file": "bit_manipulation.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Masks, shifts, bit flags, popcount, and packing several values into one integer without overflow.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "hashing_and_checksums",
+      "file": "hashing_and_checksums.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "The Hash trait, hashers, and simple checksums like FNV and a rolling sum, with why order and bytes matter.",
+      "intents": ["explain", "example", "compare"]
     }
   ]
 }

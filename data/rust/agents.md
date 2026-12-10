@@ -166,11 +166,21 @@ The edition question is live, so here is the state of it.
 - **Edition 2024 is the current default.** It has been stable since
   Rust 1.85 (20 February 2025), and `cargo new` generates
   `edition = "2024"` today (verified on this machine, Rust 1.100.1).
-- **The gate compiles at edition 2021** (`check-rust` defaults to
-  `--edition 2021`, and `--edition 2024` is available as a flag).
-  The pipeline change to move the default is ember's call and is in
-  flight, so until it lands, **a row must compile at both editions**.
-  That is the rule today: write edition agnostic code.
+- **The corpus is pinned at edition 2021, by decision.** `cargo new`
+  generates 2024 today (verified on this machine), but the gate stays
+  at `--edition 2021` and the corpus is pinned there (ember-4821,
+  2026-12-10). The rationale is in the law because it is a law:
+  - switching the gate fails landed rows that were gated at 2021. The
+    `environment_variables` row that calls `std::env::set_var` is safe
+    at 2021 and unsafe at 2024, so that row breaks the moment the
+    gate moves.
+  - it forces a full re-gate of every landed row, which is a sweep,
+    not a flag.
+  - the move to edition 2024 is an operator call plus a planned sweep.
+    It is not silent drift.
+- **A row must compile at both editions anyway** (2021 and 2024), so
+  write edition agnostic code. Then the corpus is ready for the sweep
+  when the operator calls it.
 - **Edition 2024 changes that change what correct code looks like.**
   From the 1.85 announcement and the edition guide:
   - `unsafe_op_in_unsafe_fn` warns by default: an `unsafe fn` needs an
@@ -196,9 +206,12 @@ The edition question is live, so here is the state of it.
   (`if let Some(a) = x && let Some(b) = y`) are stable since 1.88 but
   **only in edition 2024**, so they fail the current 2021 gate. Until
   the gate moves, write the nested `if let` form.
-- **Do not call `std::env::set_var` or `std::env::remove_var`.** They
-  are safe in 2021 and unsafe in 2024, and this domain keeps `unsafe`
-  out of every file except `unsafe_foundation`.
+- **`std::env::set_var` and `std::env::remove_var` are safe calls at
+  the pinned edition 2021**, and the corpus has one row that uses
+  `set_var`. They become unsafe in 2024, so they are the first thing
+  the edition sweep has to revisit. Do not add a second one, and do
+  not wrap either in `unsafe` to be future proof: this domain keeps
+  `unsafe` out of every file except `unsafe_foundation`.
 - **Do not use `static mut`.** It is an error in 2024, and
   `OnceLock` or `LazyLock` is the modern replacement.
 
@@ -415,6 +428,10 @@ A file is done when it has `target_rows` rows and all of these hold:
   agents a window to object.
 - Do not use edition 2024 only syntax (let chains) while the gate
   compiles at edition 2021.
-- Do not use `static mut`, `std::env::set_var` or `std::env::remove_var`.
+- Do not use `static mut`. It is an error in edition 2024, and
+  `OnceLock` or `LazyLock` is the modern replacement.
+- Do not add a new `std::env::set_var` or `std::env::remove_var` row:
+  one is already in the corpus at the pinned edition, and both become
+  unsafe in 2024.
 - Do not teach a crate API as if it were std, and do not teach an old
   std API as if it were the current one.

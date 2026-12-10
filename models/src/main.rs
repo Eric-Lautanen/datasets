@@ -420,6 +420,15 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         }
     }
+    if held.is_empty() {
+        // No heldout signal to select on: _best mirrors _final so
+        // downstream tooling always finds a best checkpoint.
+        let best_path = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
+        if let Err(e) = params.save(&cfg, &tok, &best_path) {
+            eprintln!("save best (empty held) failed: {e}");
+            return 1;
+        }
+    }
     let final_path = PathBuf::from(format!("{}_final.bin", out_prefix.display()));
     match params.save(&cfg, &tok, &final_path) {
         Ok(()) => {
@@ -674,21 +683,21 @@ fn run_generation(
     }
 }
 
-fn gen_opts(cli: &Cli) -> GenOpts {
+fn gen_opts(cli: &Cli) -> Result<GenOpts, String> {
     let temp = if cli.get("greedy").is_some() {
         0.0
     } else {
-        cli.num("temp", 0.0f32).unwrap_or(0.0)
+        cli.num("temp", 0.0f32)?
     };
-    GenOpts {
-        max_tokens: cli.num("tokens", 48).unwrap_or(48),
+    Ok(GenOpts {
+        max_tokens: cli.num("tokens", 48)?,
         temp,
-        top_k: cli.num("top-k", 0usize).unwrap_or(0),
-        rep_penalty: cli.num("rep-penalty", 1.15f32).unwrap_or(1.15),
+        top_k: cli.num("top-k", 0usize)?,
+        rep_penalty: cli.num("rep-penalty", 1.15f32)?,
         raw: cli.get("raw").is_some(),
         think: cli.get("think").is_some(),
-        think_tokens: cli.num("think-tokens", 24).unwrap_or(24),
-    }
+        think_tokens: cli.num("think-tokens", 24)?,
+    })
 }
 
 fn cmd_gen(cli: &Cli) -> i32 {
@@ -700,7 +709,13 @@ fn cmd_gen(cli: &Cli) -> i32 {
         }
     };
     let prompt = cli.get("prompt").unwrap_or("").to_string();
-    let seed: u64 = cli.num("seed", 7u64).unwrap_or(7);
+    let seed: u64 = match cli.num("seed", 7u64) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let (cfg, params, tok) = match Params::load(Path::new(&ckpt)) {
         Ok(v) => v,
         Err(e) => {
@@ -708,7 +723,13 @@ fn cmd_gen(cli: &Cli) -> i32 {
             return 1;
         }
     };
-    let opts = gen_opts(cli);
+    let opts = match gen_opts(cli) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let mut rng = Rng::new(seed);
     let (thinking, answer, _stats) = run_generation(&params, &cfg, &tok, &prompt, &opts, &mut rng);
     if let Some(th) = thinking {
@@ -741,7 +762,13 @@ fn cmd_probe(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let seed: u64 = cli.num("seed", 11u64).unwrap_or(11);
+    let seed: u64 = match cli.num("seed", 11u64) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let (cfg, params, tok) = match Params::load(Path::new(&ckpt)) {
         Ok(v) => v,
         Err(e) => {
@@ -749,7 +776,13 @@ fn cmd_probe(cli: &Cli) -> i32 {
             return 1;
         }
     };
-    let opts = gen_opts(cli);
+    let opts = match gen_opts(cli) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     // Prompt suite: --file overrides the built-in set (one prompt per
     // line, blank lines and #-comments skipped).
     let prompts: Vec<String> = match cli.get("file") {

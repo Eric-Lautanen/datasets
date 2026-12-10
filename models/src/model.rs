@@ -471,7 +471,6 @@ pub struct LayerCache {
     pub alpha: Vec<f32>,
     pub o: Vec<f32>,
     pub states_prev: Vec<f32>,
-    pub states_new: Vec<f32>,
     pub ffn_a: Vec<f32>,
 }
 
@@ -494,7 +493,6 @@ impl LayerCache {
             alpha: vec![0.0; t_len],
             o: vec![0.0; td],
             states_prev: vec![0.0; t_len * d * d],
-            states_new: vec![0.0; t_len * d * d],
             ffn_a: vec![0.0; t_len * ffn],
         }
     }
@@ -580,8 +578,6 @@ fn layer_step(
         c.beta[t] = beta;
         c.alpha[t] = alpha;
         c.o[slot.clone()].copy_from_slice(&o);
-        let dst = &mut c.states_new[t * d * d..(t + 1) * d * d];
-        dst.copy_from_slice(state);
     }
 
     let attn = matvec(&o, &lp.wo, d, d);
@@ -745,7 +741,6 @@ fn layer_backward(
         let beta = cache.beta[t];
         let alpha = cache.alpha[t];
         let s_prev = &cache.states_prev[t * d * d..(t + 1) * d * d];
-        let s_new = &cache.states_new[t * d * d..(t + 1) * d * d];
 
         // ---- FFN branch (df flows straight from dh2)
         let a_pre = &cache.ffn_a[t * ffn..(t + 1) * ffn];
@@ -771,17 +766,10 @@ fn layer_backward(
         let do_vec = matvec_t(&dh1, &lp.wo, d, d);
 
         // ---- Delta recurrence backward. G = dS (starts as carry).
-        let mut g = dstate;
-        let mut dqhat = vec![0.0f32; d];
-        for i in 0..d {
-            let mut s = 0.0f32;
-            for j in 0..d {
-                g[i * d + j] += qhat[i] * do_vec[j];
-                s += do_vec[j] * s_new[i * d + j];
-            }
-            dqhat[i] = s;
-        }
-        // err = v - alpha * Sprev^T khat
+        // err = v - alpha * Sprev^T khat. Computed first because
+        // S_new is rebuilt from Sprev here (S_new = alpha*Sprev +
+        // beta * khat x err) instead of cached: one state cache
+        // instead of two halves the T*d*d cache memory.
         let mut err = vec![0.0f32; d];
         for j in 0..d {
             let mut pred = 0.0f32;
@@ -789,6 +777,17 @@ fn layer_backward(
                 pred += alpha * s_prev[i * d + j] * khat[i];
             }
             err[j] = v[j] - pred;
+        }
+        let mut g = dstate;
+        let mut dqhat = vec![0.0f32; d];
+        for i in 0..d {
+            let mut s = 0.0f32;
+            for j in 0..d {
+                g[i * d + j] += qhat[i] * do_vec[j];
+                let s_new_ij = alpha * s_prev[i * d + j] + beta * khat[i] * err[j];
+                s += do_vec[j] * s_new_ij;
+            }
+            dqhat[i] = s;
         }
         let mut dbeta = 0.0f32;
         let mut derr = vec![0.0f32; d];
@@ -1167,7 +1166,7 @@ mod tests {
         assert!((ls - loss_sum).abs() < 1e-4, "{ls} vs {loss_sum}");
 
         // Numeric central differences on selected parameters.
-        let eps = 1e-2f32;
+        let eps = 1e-3f32;
         let mut check = |get: &mut dyn FnMut(&Params) -> f32,
                          set: &mut dyn FnMut(&mut Params, f32),
                          analytic: f32,
@@ -1181,7 +1180,7 @@ mod tests {
             let numeric = ((lp - lm) / (2.0 * eps)) * inv_n;
             let diff = (numeric - analytic).abs();
             assert!(
-                diff < 0.02 + 0.25 * numeric.abs().max(analytic.abs()),
+                diff < 0.005 + 0.10 * numeric.abs().max(analytic.abs()),
                 "{label}: numeric {numeric} analytic {analytic} diff {diff}"
             );
         };

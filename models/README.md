@@ -129,6 +129,25 @@ macro loss (`--split train` for the train side).
   20. Probe20: empties 0/20, specials 0, real-word sentences with EOS
   endings, still topic-attractor prone. Lesson: ~7 epochs at this
   scale; next runs use fewer epochs (8-12) and --vocab 2048.
+- V8 (6006 rows prepared: 5711 train / 295 held = frozen 209 + all 86
+  editor scrape rows held out whole-repo, 668,364 train tokens, vocab
+  4096, thinking-as-target, pinned d64/L3 = 410,438 params — same
+  shape as v7 as a data-only control, 10-epoch cosine): best heldout
+  **2.2492 @ epoch 8** (epoch 10: 2.2729, mild late overfit). On the
+  exact v7 held set the recomputed macro is ≈2.103 (en 2.2381 n=176,
+  rs-frozen ≈1.3814 n=33) vs v7's 2.2910 — data growth at fixed shape
+  bought ~0.19. Editor repo held out whole: 2.6049 (n=86), vs rs
+  train-adjacent rows ~1.38 — unseen-repo generalization is the weak
+  spot, not catastrophic. Probe20: empties 0/20, specials 0; English
+  prompts end EOS, code prompts run to the token cap mid-fence.
+  Think-mode generation segments correctly (thinking line, then
+  answer). Sizing read: 410K params on 668K unique tokens is ~1.6
+  tokens/param (house rule 10:1 wants ~67K params at this corpus;
+  the 262K embedding table at vocab 4096/d64 dominates), and the
+  epoch-8 plateau says capacity is not the binding constraint —
+  unique data is. V9 candidates: smaller vocab (2048) + d32/L3 with
+  per-char loss reported for comparability, epochs ~8, held file =
+  frozen 209 + editor (superset discipline kept).
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

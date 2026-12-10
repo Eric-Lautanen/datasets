@@ -255,6 +255,15 @@ pub fn content_words(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// True when a user turn asks for a definition: `what is ...`,
+/// `what does ... mean ...`, or a bare `define ...` request.
+fn is_define_question(user: &str) -> bool {
+    let u = user.trim().to_ascii_lowercase();
+    u.starts_with("what is")
+        || u.starts_with("define ")
+        || (u.starts_with("what does") && u.contains(" mean"))
+}
+
 fn is_frame_sentence(text: &str) -> bool {
     let first = text.split(['.', '?', '!']).next().unwrap_or(text);
     let words: Vec<String> = first.split_whitespace().map(normalize_word).collect();
@@ -1030,7 +1039,16 @@ pub fn validate_row(
                     ),
                 ));
             }
-            if is_frame_sentence(text) {
+            // Definition exemption: when the user asked what something
+            // is, a copula definition ("a lint is a static check...")
+            // is the plain statement the voice law wants, not a riddle
+            // frame. Only for warning-level datasets; an explicit
+            // ban_is_frame_default still refuses every frame.
+            let define_exempt = !rules.ban_is_frame_default
+                && i > 0
+                && row.turns[i - 1].0 == "user"
+                && is_define_question(&row.turns[i - 1].1);
+            if is_frame_sentence(text) && !define_exempt {
                 let detail = format!(
                     "turn {i} opens with an X is Y frame: {}",
                     truncate(text, 80)
@@ -1284,6 +1302,19 @@ mod tests {
         r.turns[1].1 = "how long is the session token set to live?".into();
         let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
         assert!(!w.iter().any(|i| i.code == "zero_overlap"), "{w:?}");
+    }
+
+    #[test]
+    fn definition_exempts_is_frame() {
+        let mut r = good_row();
+        r.turns[0].1 = "what is a lint in rust?".into();
+        r.turns[1].1 = "a lint is a static check for likely mistakes in code.".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(!w.iter().any(|i| i.code == "is_frame"), "{w:?}");
+        // Same sentence answering a non-define question still warns.
+        r.turns[0].1 = "my lint flagged this line, what now?".into();
+        let (_e2, w2) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(w2.iter().any(|i| i.code == "is_frame"), "{w2:?}");
     }
 
     #[test]

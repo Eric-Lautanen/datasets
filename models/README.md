@@ -67,7 +67,9 @@ cargo test --manifest-path models/Cargo.toml
   FNV-1a of its smallest fingerprint lands in the bottom 7% — a pure
   function of content, so additions never move an existing row (the
   DBllm seal). Packed form: `train.ids/.mask/.exids`, `held.*`,
-  `meta.txt`.
+  `meta.txt`. Each packed file splits into `.partNNN` siblings at 49 MiB
+  so no artifact exceeds git's 50 MB file cap; a single-part file keeps
+  the old name, and `load_packed` reads both forms.
 
 ## Generation
 

@@ -299,6 +299,91 @@ pub struct Prepared {
     pub meta: Vec<(String, String)>,
 }
 
+/// Git refuses blobs over 50 MB. Keep each packed file under 49 MiB by
+/// splitting it into `.partNNN` files; a single-part file keeps the
+/// historical `<name>.<ext>` path so existing runs load unchanged.
+const MAX_PACK_PART_BYTES: usize = 49 * 1024 * 1024;
+
+fn pack_part_path(path: &Path, index: usize) -> PathBuf {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    path.with_extension(format!("{ext}.part{index:03}"))
+}
+
+fn pack_parts(path: &Path) -> Vec<PathBuf> {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.part");
+    let mut parts: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap_or(Path::new(".")))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && !n.ends_with(".tmp"))
+        })
+        .collect();
+    parts.sort();
+    parts
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let tmp = path.with_extension(format!("{ext}.tmp"));
+    std::fs::write(&tmp, data).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("cannot rename {} to {}: {e}", tmp.display(), path.display()))
+}
+
+fn write_pack_file(path: &Path, lines: &[String], max_bytes: usize) -> Result<(), String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in lines {
+        if !current.is_empty() && current.len() + line.len() + 1 > max_bytes {
+            parts.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    parts.push(current);
+    let stale = pack_parts(path);
+    if parts.len() == 1 {
+        atomic_write(path, parts[0].as_bytes())?;
+    } else {
+        for (i, part) in parts.iter().enumerate() {
+            atomic_write(&pack_part_path(path, i), part.as_bytes())?;
+        }
+        if path.exists() {
+            std::fs::remove_file(path)
+                .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        }
+    }
+    for p in stale {
+        std::fs::remove_file(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+fn read_pack_lines(path: &Path) -> Result<Vec<String>, String> {
+    let paths = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        pack_parts(path)
+    };
+    if paths.is_empty() {
+        return Err(format!("cannot read {}: no file or parts", path.display()));
+    }
+    let mut lines = Vec::new();
+    for p in paths {
+        let text =
+            std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        lines.extend(text.lines().map(|l| l.trim_end_matches('\r').to_string()));
+    }
+    Ok(lines)
+}
+
 pub fn prepare(
     data_dirs: &[PathBuf],
     out: &Path,
@@ -401,35 +486,41 @@ pub fn prepare(
     }
     tokenizer.save_text(&out.join("tokenizer.txt"))?;
     let write_split = |name: &str, exs: &[PackedExample]| -> Result<(), String> {
-        let mut ids_buf = String::new();
-        let mut mask_buf = String::new();
-        let mut ex_buf = String::new();
+        let mut ids_lines = Vec::new();
+        let mut mask_lines = Vec::new();
+        let mut ex_lines = Vec::new();
         for ex in exs {
-            ids_buf.push_str(
-                &ex.ids
+            ids_lines.push(
+                ex.ids
                     .iter()
                     .map(|v| v.to_string())
                     .collect::<Vec<_>>()
                     .join(" "),
             );
-            ids_buf.push('\n');
-            mask_buf.push_str(
-                &ex.mask
+            mask_lines.push(
+                ex.mask
                     .iter()
                     .map(|v| v.to_string())
                     .collect::<Vec<_>>()
                     .join(" "),
             );
-            mask_buf.push('\n');
-            ex_buf.push_str(&ex.exid);
-            ex_buf.push('\n');
+            ex_lines.push(ex.exid.clone());
         }
-        std::fs::write(out.join(format!("{name}.ids")), ids_buf)
-            .map_err(|e| format!("cannot write {name}.ids: {e}"))?;
-        std::fs::write(out.join(format!("{name}.mask")), mask_buf)
-            .map_err(|e| format!("cannot write {name}.mask: {e}"))?;
-        std::fs::write(out.join(format!("{name}.exids")), ex_buf)
-            .map_err(|e| format!("cannot write {name}.exids: {e}"))?;
+        write_pack_file(
+            &out.join(format!("{name}.ids")),
+            &ids_lines,
+            MAX_PACK_PART_BYTES,
+        )?;
+        write_pack_file(
+            &out.join(format!("{name}.mask")),
+            &mask_lines,
+            MAX_PACK_PART_BYTES,
+        )?;
+        write_pack_file(
+            &out.join(format!("{name}.exids")),
+            &ex_lines,
+            MAX_PACK_PART_BYTES,
+        )?;
         Ok(())
     };
     write_split("train", &train)?;
@@ -447,13 +538,7 @@ pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
     let tokenizer = Tokenizer::load_text(&dir.join("tokenizer.txt"))?;
     let load_split = |name: &str| -> Result<Vec<PackedExample>, String> {
         let read_lines = |suffix: &str| -> Result<Vec<String>, String> {
-            let p = dir.join(format!("{name}.{suffix}"));
-            let text = std::fs::read_to_string(&p)
-                .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-            Ok(text
-                .lines()
-                .map(|l| l.trim_end_matches('\r').to_string())
-                .collect())
+            read_pack_lines(&dir.join(format!("{name}.{suffix}")))
         };
         let ids_lines = read_lines("ids")?;
         let mask_lines = read_lines("mask")?;
@@ -574,5 +659,21 @@ mod tests {
             vec!["r1"]
         );
         assert_eq!(train2.len(), 1);
+    }
+
+    #[test]
+    fn pack_parts_roundtrip_and_fallback() {
+        let dir = std::env::temp_dir().join(format!("tiny-model-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("train.ids");
+        let lines: Vec<String> = (0..20).map(|i| format!("{i} {}", "x".repeat(10))).collect();
+        write_pack_file(&path, &lines, 80).expect("chunked write");
+        assert!(pack_parts(&path).len() > 1);
+        assert_eq!(read_pack_lines(&path).expect("chunked read"), lines);
+        write_pack_file(&path, &lines[..2], 80).expect("single write");
+        assert!(path.is_file());
+        assert!(pack_parts(&path).is_empty());
+        assert_eq!(read_pack_lines(&path).expect("single read"), lines[..2]);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

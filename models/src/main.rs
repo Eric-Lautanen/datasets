@@ -568,15 +568,23 @@ fn cmd_probe(cli: &Cli) -> i32 {
         opts.rep_penalty,
         prompts.len()
     );
+    let mut empty = 0usize;
     for (i, prompt) in prompts.iter().enumerate() {
         let mut rng = Rng::new(seed + i as u64);
         let (thinking, answer) = run_generation(&params, &cfg, &tok, prompt, &opts, &mut rng);
+        if answer.trim().is_empty() {
+            empty += 1;
+        }
         report.push_str(&format!("\n## {}\nprompt: {}\n", i + 1, prompt));
         if let Some(th) = thinking {
             report.push_str(&format!("thinking: {th}\n"));
         }
         report.push_str(&format!("assistant: {answer}\n"));
     }
+    report.push_str(&format!(
+        "\nempty: {empty}/{} prompts answered with silence\n",
+        prompts.len()
+    ));
     print!("{report}");
     if let Some(out) = cli.get("out") {
         if let Err(e) = std::fs::write(out, &report) {

@@ -5,12 +5,14 @@
 //! assistant [sep] ... [eos] — separators only between turns, never a
 //! trailing [sep] before [eos] (that trained SEP->EOS as often as
 //! SEP->answer and made generation coin-flip into silence). Mask is 1
-//! only on assistant tokens, code-field tokens, and the final eos;
-//! user/sep tokens are context, thinking follows the prepare flag.
+//! on assistant tokens, code-field tokens, and the final eos; with
+//! thinking-as-target the thinking slot (marker, tokens, closing
+//! SEP) joins them. Other sep tokens are context.
 //! Heldout assignment is a pure function of content: rows sharing a
 //! conversation fingerprint or an assistant sketch form one component,
 //! and the component goes heldout iff fnv1a(min fingerprint) lands in
-//! the bottom 7% — so additions never move an existing row's side.
+//! the bottom 7%. Additions can merge components and flip a side, so
+//! --freeze-held exists to pin membership by row id after the fact.
 
 use crate::json;
 use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
@@ -162,8 +164,11 @@ fn pack(row: &RawRow, tok: &Tokenizer, thinking_as_target: bool) -> PackedExampl
                         ids.push(id);
                         mask.push(if thinking_as_target { 1 } else { 0 });
                     }
+                    // The SEP closing the thinking slot is a trained
+                    // target when thinking is: think-mode generation
+                    // stops on the model emitting this SEP.
                     ids.push(SEP_ID);
-                    mask.push(0);
+                    mask.push(if thinking_as_target { 1 } else { 0 });
                 }
             }
         }
@@ -234,8 +239,16 @@ fn split_rows(
     let mut seen_fp: HashMap<String, usize> = HashMap::new();
     let mut seen_as: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
-        for key in [fingerprint(r), assistant_sketch(r)] {
-            let map = if key == fingerprint(r) {
+        // Tag each key with its map instead of re-deriving it by
+        // value comparison: an assistant sketch that happens to
+        // equal the fingerprint would otherwise land in the wrong
+        // map. Empty sketches are skipped so unrelated rows with
+        // blank text never merge into one component.
+        for (is_fingerprint, key) in [(true, fingerprint(r)), (false, assistant_sketch(r))] {
+            if key.is_empty() {
+                continue;
+            }
+            let map = if is_fingerprint {
                 &mut seen_fp
             } else {
                 &mut seen_as
@@ -453,6 +466,14 @@ pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
     };
     let train = load_split("train")?;
     let held = load_split("held")?;
+    let vocab = tokenizer.len();
+    for ex in train.iter().chain(held.iter()) {
+        if let Some(&bad) = ex.ids.iter().find(|&&id| id as usize >= vocab) {
+            return Err(format!(
+                "packed ids contain token {bad} >= vocab size {vocab}"
+            ));
+        }
+    }
     Ok((tokenizer, train, held))
 }
 

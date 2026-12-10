@@ -25,10 +25,11 @@ usage:
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
-            [--raw] [--think] [--top-k N] [--rep-penalty F]
+            [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
+            [--rep-penalty F]
   model probe --ckpt FILE [--file prompts.txt] [--tokens N] [--temp F]
               [--seed N] [--out FILE]
-  model eval --ckpt FILE --data DIR
+  model eval --ckpt FILE --data DIR [--split train|heldout] [--breakdown]
   model info --ckpt FILE
 ";
 
@@ -176,12 +177,30 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let epochs: usize = cli.num("epochs", 16).unwrap_or(16);
-    let bsz: usize = cli.num("bsz", 8).unwrap_or(8).max(1);
+    let epochs: usize = match cli.num("epochs", 16) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let bsz: usize = match cli.num("bsz", 8) {
+        Ok(v) => v.max(1),
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     // Worker threads for batch gradient accumulation: 0 (default) =
     // auto = cores-2 clamped to [1,8], leaving the machine breathing
     // room; --workers 1 forces the serial path.
-    let workers_flag: usize = cli.num("workers", 0).unwrap_or(0);
+    let workers_flag: usize = match cli.num("workers", 0) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let workers: usize = if workers_flag > 0 {
         workers_flag
     } else {
@@ -189,8 +208,20 @@ fn cmd_train(cli: &Cli) -> i32 {
             .map(|n| n.get().saturating_sub(2).clamp(1, 8))
             .unwrap_or(1)
     };
-    let lr_peak: f32 = cli.num("lr", 0.003f32).unwrap_or(0.003);
-    let seed: u64 = cli.num("seed", 1u64).unwrap_or(1);
+    let lr_peak: f32 = match cli.num("lr", 0.003f32) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let seed: u64 = match cli.num("seed", 1u64) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
 
     let (tok, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
@@ -207,8 +238,26 @@ fn cmd_train(cli: &Cli) -> i32 {
     // train-token total at train time, Chinchilla-style. Explicit
     // --d/--layers pin one or both dimensions.
     let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
-    let fix_d: Option<usize> = cli.get("d").map(|s| s.parse().unwrap_or(48));
-    let fix_layers: Option<usize> = cli.get("layers").map(|s| s.parse().unwrap_or(6));
+    let fix_d: Option<usize> = match cli.get("d") {
+        None => None,
+        Some(s) => match s.parse() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                eprintln!("--d {s:?} is not a number");
+                return 2;
+            }
+        },
+    };
+    let fix_layers: Option<usize> = match cli.get("layers") {
+        None => None,
+        Some(s) => match s.parse() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                eprintln!("--layers {s:?} is not a number");
+                return 2;
+            }
+        },
+    };
     let (d, layers, dyn_params) =
         model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
     println!(
@@ -320,7 +369,12 @@ fn cmd_train(cli: &Cli) -> i32 {
                 }
             }
             let gn = model::grad_norm(&grads);
-            if gn > 1.0 {
+            // NaN fails every comparison, so `gn > 1.0` alone would
+            // let a NaN norm (and the grads behind it) straight
+            // through. A NaN norm zeroes the step instead.
+            if gn.is_nan() {
+                model::scale_grads(&mut grads, 0.0);
+            } else if gn > 1.0 {
                 model::scale_grads(&mut grads, 1.0 / gn);
             }
             step_no += 1;
@@ -765,13 +819,21 @@ fn cmd_eval(cli: &Cli) -> i32 {
             return 1;
         }
     };
-    let (_tok2, train, held) = match prepare::load_packed(Path::new(&data_s)) {
+    let (packed_tok, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
+    if cfg.vocab != packed_tok.len() {
+        eprintln!(
+            "checkpoint vocab {} != packed tokenizer vocab {}",
+            cfg.vocab,
+            packed_tok.len()
+        );
+        return 1;
+    }
     let (split_name, examples) = if cli.get("split") == Some("train") {
         ("train", &train)
     } else {

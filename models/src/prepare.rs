@@ -14,7 +14,7 @@
 
 use crate::json;
 use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub type PackedData = (
@@ -200,7 +200,22 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
 fn split_rows(
     rows: &[RawRow],
     packed: Vec<PackedExample>,
+    held_ids: Option<&HashSet<String>>,
 ) -> (Vec<PackedExample>, Vec<PackedExample>) {
+    // Frozen membership (see prepare --freeze-held): prose edits can
+    // never move a row across the boundary, by construction.
+    if let Some(set) = held_ids {
+        let mut train = Vec::new();
+        let mut held = Vec::new();
+        for ex in packed {
+            if set.contains(&ex.exid) {
+                held.push(ex);
+            } else {
+                train.push(ex);
+            }
+        }
+        return (train, held);
+    }
     let n = rows.len();
     let mut parent: Vec<usize> = (0..n).collect();
     let fingerprint = |r: &RawRow| {
@@ -301,7 +316,28 @@ pub fn prepare(
     out: &Path,
     vocab_size: usize,
     thinking_as_target: bool,
+    held_ids_file: Option<&Path>,
+    freeze_held: bool,
 ) -> Result<Prepared, String> {
+    if freeze_held && held_ids_file.is_some() {
+        return Err("pass only one of --freeze-held / --held-ids".into());
+    }
+    let frozen: Option<HashSet<String>> = match held_ids_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let set: HashSet<String> = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
+            if set.is_empty() {
+                return Err(format!("held ids file {} is empty", path.display()));
+            }
+            Some(set)
+        }
+        None => None,
+    };
     let rows = load_rows(data_dirs)?;
     if rows.is_empty() {
         return Err("no rows found in data dirs".into());
@@ -323,10 +359,17 @@ pub fn prepare(
         .iter()
         .map(|r| pack(r, &tokenizer, thinking_as_target))
         .collect();
-    let (train, held) = split_rows(&rows, packed);
+    let (train, held) = split_rows(&rows, packed, frozen.as_ref());
     let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
     let held_tokens: usize = held.iter().map(|e| e.ids.len()).sum();
     let (suggest_d, suggest_layers) = suggest_shape(train_tokens);
+    let held_source = if freeze_held {
+        "frozen-generated"
+    } else if frozen.is_some() {
+        "frozen-file"
+    } else {
+        "component-hash"
+    };
     let meta: Vec<(String, String)> = vec![
         ("vocab".into(), tokenizer.len().to_string()),
         ("train_rows".into(), train.len().to_string()),
@@ -336,9 +379,21 @@ pub fn prepare(
         ("suggest_d".into(), suggest_d.to_string()),
         ("suggest_layers".into(), suggest_layers.to_string()),
         ("thinking_as_target".into(), thinking_as_target.to_string()),
+        ("held_source".into(), held_source.to_string()),
     ];
 
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    if freeze_held {
+        let mut ids: Vec<&str> = held.iter().map(|e| e.exid.as_str()).collect();
+        ids.sort();
+        let mut buf = String::new();
+        for id in ids {
+            buf.push_str(id);
+            buf.push('\n');
+        }
+        std::fs::write(out.join("held_ids.txt"), buf)
+            .map_err(|e| format!("cannot write held_ids.txt: {e}"))?;
+    }
     tokenizer.save_text(&out.join("tokenizer.txt"))?;
     let write_split = |name: &str, exs: &[PackedExample]| -> Result<(), String> {
         let mut ids_buf = String::new();
@@ -460,7 +515,7 @@ mod tests {
         ];
         let tok = Tokenizer::build(&["hello there friend hello to you too friend completely different topic here nothing alike at all now".to_string()], 200);
         let packed: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
-        let (train, held) = split_rows(&rows, packed);
+        let (train, held) = split_rows(&rows, packed, None);
         let in_train: Vec<&str> = train.iter().map(|e| e.exid.as_str()).collect();
         let in_held: Vec<&str> = held.iter().map(|e| e.exid.as_str()).collect();
         // r1 and r2 are the same content: same side, always.
@@ -474,5 +529,45 @@ mod tests {
         assert_eq!(*ex.mask.last().unwrap(), 1);
         // No trailing SEP before EOS (packing-bug regression).
         assert_ne!(ex.ids[ex.ids.len() - 2], SEP_ID);
+    }
+
+    #[test]
+    fn frozen_held_ids_survive_text_edits() {
+        // A frozen held list binds by id: rewriting r1's text (what a
+        // curation echo pass does) cannot move it to train.
+        let mk = |id: &str, u: &str, a: &str| RawRow {
+            id: id.into(),
+            thinking: None,
+            code: None,
+            turns: vec![("user".into(), u.into()), ("assistant".into(), a.into())],
+        };
+        let tok = Tokenizer::build(
+            &["hello there friend hello to you too friend".to_string()],
+            200,
+        );
+        let mut rows = vec![
+            mk("r1", "hello there friend", "hello to you too friend"),
+            mk(
+                "r2",
+                "a different question here",
+                "a different answer here now",
+            ),
+        ];
+        let frozen: HashSet<String> = ["r1".to_string()].into_iter().collect();
+        let packed: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
+        let (_t, held) = split_rows(&rows, packed, Some(&frozen));
+        assert_eq!(
+            held.iter().map(|e| e.exid.as_str()).collect::<Vec<_>>(),
+            vec!["r1"]
+        );
+        // Edit r1's prose completely; membership must not move.
+        rows[0].turns[1].1 = "completely rewritten reply with new words".into();
+        let packed2: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
+        let (train2, held2) = split_rows(&rows, packed2, Some(&frozen));
+        assert_eq!(
+            held2.iter().map(|e| e.exid.as_str()).collect::<Vec<_>>(),
+            vec!["r1"]
+        );
+        assert_eq!(train2.len(), 1);
     }
 }

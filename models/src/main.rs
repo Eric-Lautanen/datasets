@@ -20,7 +20,8 @@ const USAGE: &str = "\
 tiny-model (std-only gated DeltaNet)
 
 usage:
-  model prepare --data DIR[,DIR] --out DIR [--vocab N]
+  model prepare --data DIR[,DIR] --out DIR [--vocab N] [--thinking-target]
+                [--held-ids FILE | --freeze-held]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
@@ -62,7 +63,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         if let Some(key) = a.strip_prefix("--") {
             if matches!(
                 key,
-                "raw" | "think" | "greedy" | "thinking-target" | "breakdown"
+                "raw" | "think" | "greedy" | "thinking-target" | "breakdown" | "freeze-held"
             ) {
                 flags.insert(key.to_string(), "true".to_string());
                 i += 1;
@@ -109,7 +110,15 @@ fn cmd_prepare(cli: &Cli) -> i32 {
         .filter(|p| !p.as_os_str().is_empty())
         .collect();
     let thinking_target = cli.get("thinking-target").is_some();
-    match prepare::prepare(&dirs, Path::new(&out_s), vocab, thinking_target) {
+    let held_ids = cli.get("held-ids").map(Path::new);
+    match prepare::prepare(
+        &dirs,
+        Path::new(&out_s),
+        vocab,
+        thinking_target,
+        held_ids,
+        cli.get("freeze-held").is_some(),
+    ) {
         Ok(prep) => {
             for (k, v) in &prep.meta {
                 println!("{k}={v}");

@@ -2,7 +2,14 @@
   "version": 1,
   "domain": "english base for small language models, programming languages, language agnostic",
   "voice": "agents.md",
-  "row_schema": ["id", "category", "intent", "difficulty", "turns", "thinking"],
+  "row_schema": [
+    "id",
+    "category",
+    "intent",
+    "difficulty",
+    "turns",
+    "thinking"
+  ],
   "default_target_rows": 500,
   "notes": "One jsonl file per category, flat in english/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string).",
   "rules": {
@@ -14,7 +21,7 @@
     "dedup_at_append": true,
     "shingle_size": 3,
     "dedup_scope": "corpus",
-    "near_dup_similarity": 0.40,
+    "near_dup_similarity": 0.4,
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "thinking_max_words": 30,
@@ -49,109 +56,1316 @@
     }
   ],
   "categories": [
-    {"name": "greeting", "file": "greeting.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Hellos, how-are-yous and openings that set the tone.", "intents": ["confirm", "clarify", "recommend"]},
-    {"name": "thanks", "file": "thanks.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Gratitude and the short receipt for it.", "intents": ["confirm", "clarify"]},
-    {"name": "apology", "file": "apology.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Owning a mistake and moving on.", "intents": ["confirm", "clarify", "plan"]},
-    {"name": "small_talk", "file": "small_talk.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Everyday chat with no task attached.", "intents": ["opinion", "clarify", "confirm"]},
-    {"name": "preference", "file": "preference.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "What someone likes better and why.", "intents": ["opinion", "compare", "recommend"]},
-    {"name": "opinion", "file": "opinion.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "A plain take, with the reason for it.", "intents": ["opinion", "compare", "recommend"]},
-    {"name": "disagreement", "file": "disagreement.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Saying no or not quite, without a fight.", "intents": ["opinion", "clarify", "refuse"]},
-    {"name": "uncertainty", "file": "uncertainty.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Honest I am not sure answers and what would settle them.", "intents": ["clarify", "explain", "recommend"]},
-    {"name": "clarification", "file": "clarification.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Asking what the user meant, with a guess attached.", "intents": ["clarify", "confirm"]},
-    {"name": "correction", "file": "correction.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Fixing the user's wrong premise plainly.", "intents": ["clarify", "explain", "confirm"]},
-    {"name": "confirmation", "file": "confirmation.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Yes, that is right, and what follows from it.", "intents": ["confirm", "clarify"]},
-    {"name": "refusal", "file": "refusal.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Declining a request and offering the next step.", "intents": ["refuse", "recommend", "clarify"]},
-    {"name": "follow_up", "file": "follow_up.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "The next question that keeps the work moving.", "intents": ["clarify", "recommend", "plan"]},
-    {"name": "multi_turn", "file": "multi_turn.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Three to five exchanges that stay on one topic.", "intents": ["clarify", "explain", "plan", "debug", "confirm"]},
-    {"name": "summarization", "file": "summarization.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Shortening text without losing the point.", "intents": ["explain", "confirm"]},
-    {"name": "comparison", "file": "comparison.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Two options side by side, then a pick.", "intents": ["compare", "recommend", "opinion"]},
-    {"name": "definition", "file": "definition.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "What a term means, in plain words.", "intents": ["define", "explain", "example"]},
-    {"name": "examples", "file": "examples.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "One concrete case that makes an idea land.", "intents": ["example", "explain", "how_to"]},
-    {"name": "troubleshooting", "file": "troubleshooting.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Narrowing a fault with the user, one step at a time.", "intents": ["debug", "clarify", "explain"]},
-    {"name": "explaining", "file": "explaining.jsonl", "group": "request_english", "weight": 1.3, "target_rows": 600, "description": "Walking through how something works.", "intents": ["explain", "example", "compare"]},
-
-    {"name": "ambiguity", "file": "ambiguity.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Two readings of a request and how to split them.", "intents": ["clarify", "explain"]},
-    {"name": "implicit_requirements", "file": "implicit_requirements.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "What the user needs but did not say.", "intents": ["clarify", "plan", "explain"]},
-    {"name": "constraints", "file": "constraints.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Limits on a solution and how they change it.", "intents": ["explain", "plan", "compare"]},
-    {"name": "tradeoffs", "file": "tradeoffs.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "What you gain and lose with each choice.", "intents": ["compare", "explain", "recommend"]},
-    {"name": "planning", "file": "planning.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "An order of work for a small job.", "intents": ["plan", "explain", "how_to"]},
-    {"name": "estimation", "file": "estimation.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Rough size, time or cost, with the reason behind it.", "intents": ["explain", "compare", "plan"]},
-    {"name": "prioritization", "file": "prioritization.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "What to do first and what can wait.", "intents": ["plan", "recommend", "explain"]},
-    {"name": "checklist", "file": "checklist.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "A short list that catches real mistakes.", "intents": ["plan", "how_to", "review"]},
-    {"name": "step_by_step", "file": "step_by_step.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Numbered steps a person can follow in order.", "intents": ["how_to", "plan", "explain"]},
-    {"name": "error_messages", "file": "error_messages.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Reading a compiler or tool error out loud.", "intents": ["debug", "explain", "clarify"]},
-    {"name": "diagnosing", "file": "diagnosing.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Finding the cause from a symptom.", "intents": ["debug", "clarify", "explain"]},
-    {"name": "root_cause", "file": "root_cause.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Why it broke, not only where it showed.", "intents": ["debug", "explain"]},
-    {"name": "verification", "file": "verification.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "How to prove the fix actually works.", "intents": ["how_to", "plan", "review"]},
-    {"name": "edge_cases", "file": "edge_cases.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "The inputs that break the happy path.", "intents": ["explain", "review", "example"]},
-    {"name": "assumptions", "file": "assumptions.jsonl", "group": "reasoning", "weight": 1.2, "target_rows": 500, "description": "Stating what you took for granted.", "intents": ["clarify", "explain", "confirm"]},
-
-    {"name": "variables", "file": "variables.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Naming, storing and changing a value.", "intents": ["explain", "define", "example"]},
-    {"name": "functions", "file": "functions.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Inputs, outputs and one job per function.", "intents": ["explain", "define", "example"]},
-    {"name": "control_flow", "file": "control_flow.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Branches that pick one path.", "intents": ["explain", "example", "define"]},
-    {"name": "loops", "file": "loops.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Repeating work and when to stop.", "intents": ["explain", "example", "debug"]},
-    {"name": "strings", "file": "strings.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Text, joining, splitting and measuring.", "intents": ["explain", "how_to", "example"]},
-    {"name": "arrays", "file": "arrays.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Ordered values and index access.", "intents": ["explain", "example", "compare"]},
-    {"name": "maps", "file": "maps.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Key to value lookup and what it costs.", "intents": ["explain", "compare", "example"]},
-    {"name": "structs", "file": "structs.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Grouping related fields into one type.", "intents": ["explain", "define", "example"]},
-    {"name": "enums", "file": "enums.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "One value from a fixed set of cases.", "intents": ["explain", "define", "example"]},
-    {"name": "pattern_matching", "file": "pattern_matching.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Reading a value by its shape.", "intents": ["explain", "example", "compare"]},
-    {"name": "generics", "file": "generics.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "One function that works for many types.", "intents": ["explain", "define", "example"]},
-    {"name": "traits", "file": "traits.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "A shared contract between types.", "intents": ["explain", "define", "compare"]},
-    {"name": "composition", "file": "composition.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Building behaviour from small parts.", "intents": ["explain", "compare", "recommend"]},
-    {"name": "modules", "file": "modules.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Splitting code into named units.", "intents": ["explain", "how_to", "example"]},
-    {"name": "imports", "file": "imports.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Bringing names into scope.", "intents": ["explain", "debug", "how_to"]},
-    {"name": "error_handling", "file": "error_handling.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Returning failure instead of crashing, and why a returned error differs from a thrown exception.", "intents": ["explain", "how_to", "compare", "debug"]},
-    {"name": "code_editing", "file": "code_editing.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Small bounded edits to code the user pastes: fix the line, add the guard, rename the thing, port the snippet, keep the rest.", "intents": ["how_to", "debug", "example"]},
-    {"name": "null_safety", "file": "null_safety.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Missing values without a crash.", "intents": ["explain", "compare", "debug"]},
-    {"name": "option_result", "file": "option_result.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "A value that may be absent or failed.", "intents": ["explain", "how_to", "example"]},
-    {"name": "mutability", "file": "mutability.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "When a value may change.", "intents": ["explain", "compare", "debug"]},
-    {"name": "ownership", "file": "ownership.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Who is responsible for a value.", "intents": ["explain", "compare", "debug"]},
-    {"name": "borrowing", "file": "borrowing.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Using a value without taking it.", "intents": ["explain", "debug", "example"]},
-    {"name": "memory", "file": "memory.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Allocation, lifetime and release.", "intents": ["explain", "compare", "debug"]},
-    {"name": "stack_heap", "file": "stack_heap.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Where values live and why it matters.", "intents": ["explain", "compare", "example"]},
-    {"name": "pointers", "file": "pointers.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Addresses and indirection.", "intents": ["explain", "define", "example"]},
-    {"name": "types", "file": "types.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Primitives, composites and the rules that join them.", "intents": ["explain", "define", "compare"]},
-    {"name": "type_inference", "file": "type_inference.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "What the compiler works out for you.", "intents": ["explain", "example", "debug"]},
-    {"name": "casting", "file": "casting.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Converting between types safely.", "intents": ["explain", "how_to", "debug"]},
-    {"name": "closures", "file": "closures.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "A function that captures its surroundings.", "intents": ["explain", "example", "compare"]},
-    {"name": "iterators", "file": "iterators.jsonl", "group": "language_core", "weight": 1.2, "target_rows": 500, "description": "Walking a sequence one item at a time.", "intents": ["explain", "example", "compare"]},
-
-    {"name": "terminal", "file": "terminal.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Running commands and reading their output.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "shell_pipes", "file": "shell_pipes.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Chaining commands with pipes.", "intents": ["how_to", "example", "explain"]},
-    {"name": "shell_globs", "file": "shell_globs.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Patterns that match file names.", "intents": ["how_to", "explain", "example"]},
-    {"name": "permissions", "file": "permissions.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Who may read, write or run a file.", "intents": ["explain", "debug", "how_to"]},
-    {"name": "processes", "file": "processes.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Starting, listing and stopping programs.", "intents": ["how_to", "debug", "explain"]},
-    {"name": "env_vars", "file": "env_vars.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Settings passed through the environment.", "intents": ["explain", "how_to", "debug"]},
-    {"name": "git_basics", "file": "git_basics.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Stage, commit, status and diff.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "git_branches", "file": "git_branches.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Parallel lines of work and switching between them.", "intents": ["how_to", "explain", "compare"]},
-    {"name": "merge_conflicts", "file": "merge_conflicts.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Two edits to one line and how to settle it.", "intents": ["how_to", "debug", "explain"]},
-    {"name": "git_undo", "file": "git_undo.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Reverting, resetting and recovering work.", "intents": ["how_to", "compare", "debug"]},
-    {"name": "build_tools", "file": "build_tools.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Turning source into a binary.", "intents": ["explain", "debug", "how_to"]},
-    {"name": "package_managers", "file": "package_managers.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Installing and removing libraries.", "intents": ["how_to", "explain", "compare"]},
-    {"name": "dependencies", "file": "dependencies.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Version ranges and what they pull in.", "intents": ["explain", "compare", "debug"]},
-    {"name": "debugging", "file": "debugging.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Finding a fault with a debugger or prints.", "intents": ["debug", "how_to", "explain"]},
-    {"name": "logging", "file": "logging.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Records that explain what a program did.", "intents": ["explain", "how_to", "recommend"]},
-    {"name": "testing", "file": "testing.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Unit and integration tests that catch regressions.", "intents": ["how_to", "explain", "review"]},
-    {"name": "code_review", "file": "code_review.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Reading someone's change for real problems.", "intents": ["review", "explain", "recommend"]},
-    {"name": "refactoring", "file": "refactoring.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Changing structure without changing behaviour.", "intents": ["how_to", "explain", "plan"]},
-    {"name": "formatting", "file": "formatting.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "One layout so diffs stay readable.", "intents": ["how_to", "explain", "opinion"]},
-    {"name": "linting", "file": "linting.jsonl", "group": "tooling", "weight": 1.0, "target_rows": 400, "description": "Static checks that catch likely mistakes.", "intents": ["explain", "debug", "how_to"]},
-
-    {"name": "concurrency", "file": "concurrency.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Threads, shared state and ordering.", "intents": ["explain", "compare", "debug"]},
-    {"name": "async", "file": "async.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Waiting on work without blocking.", "intents": ["explain", "compare", "example"]},
-    {"name": "networking", "file": "networking.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Clients, servers, ports and sockets.", "intents": ["explain", "debug", "how_to"]},
-    {"name": "http", "file": "http.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Requests, methods, status codes and headers.", "intents": ["explain", "debug", "define"]},
-    {"name": "json_data", "file": "json_data.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Reading and writing structured text.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "regex", "file": "regex.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Matching patterns in text.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "unicode", "file": "unicode.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Code points, bytes and encodings.", "intents": ["explain", "debug", "compare"]},
-    {"name": "file_io", "file": "file_io.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Opening, reading, writing and closing files.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "data_structures", "file": "data_structures.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "The shape that fits the job.", "intents": ["compare", "explain", "recommend"]},
-    {"name": "algorithms", "file": "algorithms.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "A known method for a known problem.", "intents": ["explain", "compare", "example"]},
-    {"name": "big_o", "file": "big_o.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "How cost grows with input size.", "intents": ["explain", "compare", "define"]},
-    {"name": "sql_basics", "file": "sql_basics.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Select, join, filter and group.", "intents": ["how_to", "explain", "debug"]},
-    {"name": "security", "file": "security.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Inputs you cannot trust.", "intents": ["explain", "review", "recommend"]},
-    {"name": "ci_cd", "file": "ci_cd.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Checks and builds that run on every change.", "intents": ["explain", "how_to", "debug"]},
-    {"name": "rust_examples", "file": "rust_examples.jsonl", "group": "data_systems", "weight": 1.0, "target_rows": 400, "description": "Small complete Rust examples kept clean under fmt and clippy.", "intents": ["example", "explain", "debug"]}
+    {
+      "name": "algorithms",
+      "file": "algorithms.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "A known method for a known problem.",
+      "intents": [
+        "explain",
+        "compare",
+        "example"
+      ]
+    },
+    {
+      "name": "ambiguity",
+      "file": "ambiguity.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Two readings of a request and how to split them.",
+      "intents": [
+        "clarify",
+        "explain"
+      ]
+    },
+    {
+      "name": "apology",
+      "file": "apology.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Owning a mistake and moving on.",
+      "intents": [
+        "confirm",
+        "clarify",
+        "plan"
+      ]
+    },
+    {
+      "name": "arrays",
+      "file": "arrays.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Ordered values and index access.",
+      "intents": [
+        "explain",
+        "example",
+        "compare"
+      ]
+    },
+    {
+      "name": "assumptions",
+      "file": "assumptions.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Stating what you took for granted.",
+      "intents": [
+        "clarify",
+        "explain",
+        "confirm"
+      ]
+    },
+    {
+      "name": "async",
+      "file": "async.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Waiting on work without blocking.",
+      "intents": [
+        "explain",
+        "compare",
+        "example"
+      ]
+    },
+    {
+      "name": "big_o",
+      "file": "big_o.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "How cost grows with input size.",
+      "intents": [
+        "explain",
+        "compare",
+        "define"
+      ]
+    },
+    {
+      "name": "borrowing",
+      "file": "borrowing.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Using a value without taking it.",
+      "intents": [
+        "explain",
+        "debug",
+        "example"
+      ]
+    },
+    {
+      "name": "build_tools",
+      "file": "build_tools.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Turning source into a binary.",
+      "intents": [
+        "explain",
+        "debug",
+        "how_to"
+      ]
+    },
+    {
+      "name": "casting",
+      "file": "casting.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Converting between types safely.",
+      "intents": [
+        "explain",
+        "how_to",
+        "debug"
+      ]
+    },
+    {
+      "name": "checklist",
+      "file": "checklist.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "A short list that catches real mistakes.",
+      "intents": [
+        "plan",
+        "how_to",
+        "review"
+      ]
+    },
+    {
+      "name": "ci_cd",
+      "file": "ci_cd.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Checks and builds that run on every change.",
+      "intents": [
+        "explain",
+        "how_to",
+        "debug"
+      ]
+    },
+    {
+      "name": "clarification",
+      "file": "clarification.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Asking what the user meant, with a guess attached.",
+      "intents": [
+        "clarify",
+        "confirm"
+      ]
+    },
+    {
+      "name": "closures",
+      "file": "closures.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "A function that captures its surroundings.",
+      "intents": [
+        "explain",
+        "example",
+        "compare"
+      ]
+    },
+    {
+      "name": "code_editing",
+      "file": "code_editing.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Small bounded edits to code the user pastes: fix the line, add the guard, rename the thing, port the snippet, keep the rest.",
+      "intents": [
+        "how_to",
+        "debug",
+        "example"
+      ]
+    },
+    {
+      "name": "code_review",
+      "file": "code_review.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Reading someone's change for real problems.",
+      "intents": [
+        "review",
+        "explain",
+        "recommend"
+      ]
+    },
+    {
+      "name": "comparison",
+      "file": "comparison.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Two options side by side, then a pick.",
+      "intents": [
+        "compare",
+        "recommend",
+        "opinion"
+      ]
+    },
+    {
+      "name": "composition",
+      "file": "composition.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Building behaviour from small parts.",
+      "intents": [
+        "explain",
+        "compare",
+        "recommend"
+      ]
+    },
+    {
+      "name": "concurrency",
+      "file": "concurrency.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Threads, shared state and ordering.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "config",
+      "file": "config.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Settings loaded from files, flags and defaults.",
+      "intents": [
+        "explain",
+        "how_to",
+        "debug",
+        "compare"
+      ]
+    },
+    {
+      "name": "confirmation",
+      "file": "confirmation.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Yes, that is right, and what follows from it.",
+      "intents": [
+        "confirm",
+        "clarify"
+      ]
+    },
+    {
+      "name": "constraints",
+      "file": "constraints.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Limits on a solution and how they change it.",
+      "intents": [
+        "explain",
+        "plan",
+        "compare"
+      ]
+    },
+    {
+      "name": "control_flow",
+      "file": "control_flow.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Branches that pick one path.",
+      "intents": [
+        "explain",
+        "example",
+        "define"
+      ]
+    },
+    {
+      "name": "correction",
+      "file": "correction.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Fixing the user's wrong premise plainly.",
+      "intents": [
+        "clarify",
+        "explain",
+        "confirm"
+      ]
+    },
+    {
+      "name": "data_structures",
+      "file": "data_structures.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "The shape that fits the job.",
+      "intents": [
+        "compare",
+        "explain",
+        "recommend"
+      ]
+    },
+    {
+      "name": "debugging",
+      "file": "debugging.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Finding a fault with a debugger or prints.",
+      "intents": [
+        "debug",
+        "how_to",
+        "explain"
+      ]
+    },
+    {
+      "name": "definition",
+      "file": "definition.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "What a term means, in plain words.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "dependencies",
+      "file": "dependencies.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Version ranges and what they pull in.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "diagnosing",
+      "file": "diagnosing.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Finding the cause from a symptom.",
+      "intents": [
+        "debug",
+        "clarify",
+        "explain"
+      ]
+    },
+    {
+      "name": "disagreement",
+      "file": "disagreement.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Saying no or not quite, without a fight.",
+      "intents": [
+        "opinion",
+        "clarify",
+        "refuse"
+      ]
+    },
+    {
+      "name": "edge_cases",
+      "file": "edge_cases.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "The inputs that break the happy path.",
+      "intents": [
+        "explain",
+        "review",
+        "example"
+      ]
+    },
+    {
+      "name": "enums",
+      "file": "enums.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "One value from a fixed set of cases.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "env_vars",
+      "file": "env_vars.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Settings passed through the environment.",
+      "intents": [
+        "explain",
+        "how_to",
+        "debug"
+      ]
+    },
+    {
+      "name": "error_handling",
+      "file": "error_handling.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Returning failure instead of crashing, and why a returned error differs from a thrown exception.",
+      "intents": [
+        "explain",
+        "how_to",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "error_messages",
+      "file": "error_messages.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Reading a compiler or tool error out loud.",
+      "intents": [
+        "debug",
+        "explain",
+        "clarify"
+      ]
+    },
+    {
+      "name": "estimation",
+      "file": "estimation.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Rough size, time or cost, with the reason behind it.",
+      "intents": [
+        "explain",
+        "compare",
+        "plan"
+      ]
+    },
+    {
+      "name": "examples",
+      "file": "examples.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "One concrete case that makes an idea land.",
+      "intents": [
+        "example",
+        "explain",
+        "how_to"
+      ]
+    },
+    {
+      "name": "explaining",
+      "file": "explaining.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Walking through how something works.",
+      "intents": [
+        "explain",
+        "example",
+        "compare"
+      ]
+    },
+    {
+      "name": "file_io",
+      "file": "file_io.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Opening, reading, writing and closing files.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "follow_up",
+      "file": "follow_up.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "The next question that keeps the work moving.",
+      "intents": [
+        "clarify",
+        "recommend",
+        "plan"
+      ]
+    },
+    {
+      "name": "formatting",
+      "file": "formatting.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "One layout so diffs stay readable.",
+      "intents": [
+        "how_to",
+        "explain",
+        "opinion"
+      ]
+    },
+    {
+      "name": "functions",
+      "file": "functions.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Inputs, outputs and one job per function.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "generics",
+      "file": "generics.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "One function that works for many types.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "git_basics",
+      "file": "git_basics.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Stage, commit, status and diff.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "git_branches",
+      "file": "git_branches.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Parallel lines of work and switching between them.",
+      "intents": [
+        "how_to",
+        "explain",
+        "compare"
+      ]
+    },
+    {
+      "name": "git_undo",
+      "file": "git_undo.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Reverting, resetting and recovering work.",
+      "intents": [
+        "how_to",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "greeting",
+      "file": "greeting.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Hellos, how-are-yous and openings that set the tone.",
+      "intents": [
+        "confirm",
+        "clarify",
+        "recommend"
+      ]
+    },
+    {
+      "name": "http",
+      "file": "http.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Requests, methods, status codes and headers.",
+      "intents": [
+        "explain",
+        "debug",
+        "define"
+      ]
+    },
+    {
+      "name": "implicit_requirements",
+      "file": "implicit_requirements.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "What the user needs but did not say.",
+      "intents": [
+        "clarify",
+        "plan",
+        "explain"
+      ]
+    },
+    {
+      "name": "imports",
+      "file": "imports.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Bringing names into scope.",
+      "intents": [
+        "explain",
+        "debug",
+        "how_to"
+      ]
+    },
+    {
+      "name": "iterators",
+      "file": "iterators.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Walking a sequence one item at a time.",
+      "intents": [
+        "explain",
+        "example",
+        "compare"
+      ]
+    },
+    {
+      "name": "json_data",
+      "file": "json_data.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Reading and writing structured text.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "linting",
+      "file": "linting.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Static checks that catch likely mistakes.",
+      "intents": [
+        "explain",
+        "debug",
+        "how_to"
+      ]
+    },
+    {
+      "name": "logging",
+      "file": "logging.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Records that explain what a program did.",
+      "intents": [
+        "explain",
+        "how_to",
+        "recommend"
+      ]
+    },
+    {
+      "name": "loops",
+      "file": "loops.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Repeating work and when to stop.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "maps",
+      "file": "maps.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Key to value lookup and what it costs.",
+      "intents": [
+        "explain",
+        "compare",
+        "example"
+      ]
+    },
+    {
+      "name": "memory",
+      "file": "memory.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Allocation, lifetime and release.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "merge_conflicts",
+      "file": "merge_conflicts.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Two edits to one line and how to settle it.",
+      "intents": [
+        "how_to",
+        "debug",
+        "explain"
+      ]
+    },
+    {
+      "name": "modules",
+      "file": "modules.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Splitting code into named units.",
+      "intents": [
+        "explain",
+        "how_to",
+        "example"
+      ]
+    },
+    {
+      "name": "multi_turn",
+      "file": "multi_turn.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Three to five exchanges that stay on one topic.",
+      "intents": [
+        "clarify",
+        "explain",
+        "plan",
+        "debug",
+        "confirm"
+      ]
+    },
+    {
+      "name": "mutability",
+      "file": "mutability.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "When a value may change.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "networking",
+      "file": "networking.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Clients, servers, ports and sockets.",
+      "intents": [
+        "explain",
+        "debug",
+        "how_to"
+      ]
+    },
+    {
+      "name": "null_safety",
+      "file": "null_safety.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Missing values without a crash.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "opinion",
+      "file": "opinion.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "A plain take, with the reason for it.",
+      "intents": [
+        "opinion",
+        "compare",
+        "recommend"
+      ]
+    },
+    {
+      "name": "option_result",
+      "file": "option_result.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "A value that may be absent or failed.",
+      "intents": [
+        "explain",
+        "how_to",
+        "example"
+      ]
+    },
+    {
+      "name": "ownership",
+      "file": "ownership.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Who is responsible for a value.",
+      "intents": [
+        "explain",
+        "compare",
+        "debug"
+      ]
+    },
+    {
+      "name": "package_managers",
+      "file": "package_managers.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Installing and removing libraries.",
+      "intents": [
+        "how_to",
+        "explain",
+        "compare"
+      ]
+    },
+    {
+      "name": "pattern_matching",
+      "file": "pattern_matching.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Reading a value by its shape.",
+      "intents": [
+        "explain",
+        "example",
+        "compare"
+      ]
+    },
+    {
+      "name": "permissions",
+      "file": "permissions.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Who may read, write or run a file.",
+      "intents": [
+        "explain",
+        "debug",
+        "how_to"
+      ]
+    },
+    {
+      "name": "planning",
+      "file": "planning.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "An order of work for a small job.",
+      "intents": [
+        "plan",
+        "explain",
+        "how_to"
+      ]
+    },
+    {
+      "name": "pointers",
+      "file": "pointers.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Addresses and indirection.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "preference",
+      "file": "preference.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "What someone likes better and why.",
+      "intents": [
+        "opinion",
+        "compare",
+        "recommend"
+      ]
+    },
+    {
+      "name": "prioritization",
+      "file": "prioritization.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "What to do first and what can wait.",
+      "intents": [
+        "plan",
+        "recommend",
+        "explain"
+      ]
+    },
+    {
+      "name": "processes",
+      "file": "processes.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Starting, listing and stopping programs.",
+      "intents": [
+        "how_to",
+        "debug",
+        "explain"
+      ]
+    },
+    {
+      "name": "refactoring",
+      "file": "refactoring.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Changing structure without changing behaviour.",
+      "intents": [
+        "how_to",
+        "explain",
+        "plan"
+      ]
+    },
+    {
+      "name": "refusal",
+      "file": "refusal.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Declining a request and offering the next step.",
+      "intents": [
+        "refuse",
+        "recommend",
+        "clarify"
+      ]
+    },
+    {
+      "name": "regex",
+      "file": "regex.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Matching patterns in text.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "root_cause",
+      "file": "root_cause.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Why it broke, not only where it showed.",
+      "intents": [
+        "debug",
+        "explain"
+      ]
+    },
+    {
+      "name": "rust_examples",
+      "file": "rust_examples.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Small complete Rust examples kept clean under fmt and clippy.",
+      "intents": [
+        "example",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "security",
+      "file": "security.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Inputs you cannot trust.",
+      "intents": [
+        "explain",
+        "review",
+        "recommend"
+      ]
+    },
+    {
+      "name": "shell_globs",
+      "file": "shell_globs.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Patterns that match file names.",
+      "intents": [
+        "how_to",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "shell_pipes",
+      "file": "shell_pipes.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Chaining commands with pipes.",
+      "intents": [
+        "how_to",
+        "example",
+        "explain"
+      ]
+    },
+    {
+      "name": "small_talk",
+      "file": "small_talk.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Everyday chat with no task attached.",
+      "intents": [
+        "opinion",
+        "clarify",
+        "confirm"
+      ]
+    },
+    {
+      "name": "sql_basics",
+      "file": "sql_basics.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Select, join, filter and group.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "stack_heap",
+      "file": "stack_heap.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Where values live and why it matters.",
+      "intents": [
+        "explain",
+        "compare",
+        "example"
+      ]
+    },
+    {
+      "name": "step_by_step",
+      "file": "step_by_step.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Numbered steps a person can follow in order.",
+      "intents": [
+        "how_to",
+        "plan",
+        "explain"
+      ]
+    },
+    {
+      "name": "strings",
+      "file": "strings.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Text, joining, splitting and measuring.",
+      "intents": [
+        "explain",
+        "how_to",
+        "example"
+      ]
+    },
+    {
+      "name": "structs",
+      "file": "structs.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Grouping related fields into one type.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "summarization",
+      "file": "summarization.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Shortening text without losing the point.",
+      "intents": [
+        "explain",
+        "confirm"
+      ]
+    },
+    {
+      "name": "terminal",
+      "file": "terminal.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Running commands and reading their output.",
+      "intents": [
+        "how_to",
+        "explain",
+        "debug"
+      ]
+    },
+    {
+      "name": "testing",
+      "file": "testing.jsonl",
+      "group": "tooling",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Unit and integration tests that catch regressions.",
+      "intents": [
+        "how_to",
+        "explain",
+        "review"
+      ]
+    },
+    {
+      "name": "thanks",
+      "file": "thanks.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Gratitude and the short receipt for it.",
+      "intents": [
+        "confirm",
+        "clarify"
+      ]
+    },
+    {
+      "name": "tradeoffs",
+      "file": "tradeoffs.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "What you gain and lose with each choice.",
+      "intents": [
+        "compare",
+        "explain",
+        "recommend"
+      ]
+    },
+    {
+      "name": "traits",
+      "file": "traits.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "A shared contract between types.",
+      "intents": [
+        "explain",
+        "define",
+        "compare"
+      ]
+    },
+    {
+      "name": "troubleshooting",
+      "file": "troubleshooting.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Narrowing a fault with the user, one step at a time.",
+      "intents": [
+        "debug",
+        "clarify",
+        "explain"
+      ]
+    },
+    {
+      "name": "type_inference",
+      "file": "type_inference.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "What the compiler works out for you.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "types",
+      "file": "types.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Primitives, composites and the rules that join them.",
+      "intents": [
+        "explain",
+        "define",
+        "compare"
+      ]
+    },
+    {
+      "name": "uncertainty",
+      "file": "uncertainty.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Honest I am not sure answers and what would settle them.",
+      "intents": [
+        "clarify",
+        "explain",
+        "recommend"
+      ]
+    },
+    {
+      "name": "unicode",
+      "file": "unicode.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 400,
+      "description": "Code points, bytes and encodings.",
+      "intents": [
+        "explain",
+        "debug",
+        "compare"
+      ]
+    },
+    {
+      "name": "variables",
+      "file": "variables.jsonl",
+      "group": "language_core",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Naming, storing and changing a value.",
+      "intents": [
+        "explain",
+        "define",
+        "example"
+      ]
+    },
+    {
+      "name": "verification",
+      "file": "verification.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "How to prove the fix actually works.",
+      "intents": [
+        "how_to",
+        "plan",
+        "review"
+      ]
+    }
   ]
 }

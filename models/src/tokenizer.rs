@@ -70,7 +70,6 @@ impl Tokenizer {
         }
         vocab.push("\n".to_string());
         vocab.push("\t".to_string());
-        let base = vocab.len();
 
         let mut freq: HashMap<String, usize> = HashMap::new();
         for t in texts {
@@ -91,7 +90,6 @@ impl Tokenizer {
                 vocab.push(atom);
             }
         }
-        let _ = base;
         Tokenizer::from_vocab(vocab)
     }
 
@@ -159,7 +157,7 @@ impl Tokenizer {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let vocab: Vec<String> = text.lines().map(unescape_token).collect();
-        if vocab.len() < 4 {
+        if vocab.len() < 5 {
             return Err(format!("{}: tokenizer too small", path.display()));
         }
         Ok(Tokenizer::from_vocab(vocab))

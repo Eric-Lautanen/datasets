@@ -213,7 +213,10 @@ fn normalize_code(text: &str) -> String {
     // Windows clones may carry CRLF; corpus rows are LF only and
     // rustfmt --check would flag every CRLF file. End with exactly
     // one newline: rustfmt --check also flags a missing final one.
-    format!("{}\n", text.replace("\r\n", "\n").trim_end())
+    format!(
+        "{}\n",
+        text.replace("\r\n", "\n").replace('\r', "\n").trim_end()
+    )
 }
 
 fn category_of(repo: &str, cats: &crate::categories::Categories) -> String {

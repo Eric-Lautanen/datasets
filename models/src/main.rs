@@ -435,7 +435,7 @@ fn cmd_train(cli: &Cli) -> i32 {
             println!(
                 "saved {}_final.bin{} (best heldout {:.4})",
                 out_prefix.display(),
-                if best_held.is_finite() {
+                if best_held.is_finite() || held.is_empty() {
                     format!(" and {}_best.bin", out_prefix.display())
                 } else {
                     String::new()

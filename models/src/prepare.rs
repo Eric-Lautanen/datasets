@@ -1,16 +1,19 @@
 //! Corpus preparation: pack rows into token sequences and split
 //! train/heldout by content component (DBllm prepare.rs pattern).
 //!
-//! Layout per example: [bos] user [sep] (thinking [sep]) assistant
-//! [sep] ... [eos]. Mask is 1 only on assistant tokens, code-field
-//! tokens, and the final eos; user/thinking/sep tokens are context.
+//! Layout per example: [bos] user [sep] (<think> thinking [sep])
+//! assistant [sep] ... [eos] — separators only between turns, never a
+//! trailing [sep] before [eos] (that trained SEP->EOS as often as
+//! SEP->answer and made generation coin-flip into silence). Mask is 1
+//! only on assistant tokens, code-field tokens, and the final eos;
+//! user/sep tokens are context, thinking follows the prepare flag.
 //! Heldout assignment is a pure function of content: rows sharing a
 //! conversation fingerprint or an assistant sketch form one component,
 //! and the component goes heldout iff fnv1a(min fingerprint) lands in
 //! the bottom 7% — so additions never move an existing row's side.
 
 use crate::json;
-use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID};
+use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -149,16 +152,24 @@ fn pack(row: &RawRow, tok: &Tokenizer, thinking_as_target: bool) -> PackedExampl
             ids.push(id);
             mask.push(if target { 1 } else { 0 });
         }
-        ids.push(SEP_ID);
-        mask.push(0);
-        if idx == 0 {
-            if let Some(th) = &row.thinking {
-                for id in tok.encode(th) {
-                    ids.push(id);
+        // Separators only between turns. No trailing SEP before EOS:
+        // SEP -> EOS must never be trained, or generation after a user
+        // SEP coin-flips into silence (Fable's packing-bug finding).
+        if idx + 1 < row.turns.len() {
+            ids.push(SEP_ID);
+            mask.push(0);
+            if idx == 0 {
+                if let Some(th) = &row.thinking {
+                    // Marked thinking slot: <think> thinking [sep].
+                    ids.push(THINK_ID);
                     mask.push(if thinking_as_target { 1 } else { 0 });
+                    for id in tok.encode(th) {
+                        ids.push(id);
+                        mask.push(if thinking_as_target { 1 } else { 0 });
+                    }
+                    ids.push(SEP_ID);
+                    mask.push(0);
                 }
-                ids.push(SEP_ID);
-                mask.push(0);
             }
         }
     }
@@ -461,5 +472,7 @@ mod tests {
         assert_eq!(ex.ids[0], BOS_ID);
         assert_eq!(*ex.ids.last().unwrap(), EOS_ID);
         assert_eq!(*ex.mask.last().unwrap(), 1);
+        // No trailing SEP before EOS (packing-bug regression).
+        assert_ne!(ex.ids[ex.ids.len() - 2], SEP_ID);
     }
 }

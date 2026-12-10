@@ -14,10 +14,12 @@ pub const PAD: &str = "<pad>";
 pub const BOS: &str = "<bos>";
 pub const EOS: &str = "<eos>";
 pub const SEP: &str = "<sep>";
+pub const THINK: &str = "<think>";
 pub const PAD_ID: u32 = 0;
 pub const BOS_ID: u32 = 1;
 pub const EOS_ID: u32 = 2;
 pub const SEP_ID: u32 = 3;
+pub const THINK_ID: u32 = 4;
 
 #[derive(Debug, Clone)]
 pub struct Tokenizer {
@@ -60,6 +62,7 @@ impl Tokenizer {
             BOS.to_string(),
             EOS.to_string(),
             SEP.to_string(),
+            THINK.to_string(),
         ];
         // Guaranteed singletons: printable ASCII plus newline and tab.
         for c in 32u8..127 {
@@ -104,6 +107,12 @@ impl Tokenizer {
         self.vocab.len()
     }
 
+    /// Marker id for the thinking segment, when this vocab has one
+    /// (checkpoints packed before the marker existed return None).
+    pub fn think_id(&self) -> Option<u32> {
+        self.map.get(THINK).copied()
+    }
+
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         for atom in atomize(text) {
@@ -126,7 +135,9 @@ impl Tokenizer {
         let mut out = String::new();
         for &id in ids {
             match self.vocab.get(id as usize) {
-                Some(tok) if !matches!(tok.as_str(), PAD | BOS | EOS | SEP) => out.push_str(tok),
+                Some(tok) if !matches!(tok.as_str(), PAD | BOS | EOS | SEP | THINK) => {
+                    out.push_str(tok)
+                }
                 _ => {}
             }
         }

@@ -421,6 +421,11 @@ fn run_generation(
         logits = model::step_token(params, cfg, tokenizer::SEP_ID, &mut state);
     }
     if opts.think && !opts.raw {
+        // Feed the <think> marker when this vocab has one, matching
+        // the packed layout; older checkpoints fall back to bare SEP.
+        if let Some(tid) = tok.think_id() {
+            logits = model::step_token(params, cfg, tid, &mut state);
+        }
         let (think_ids, _hit_sep) = {
             let mut ctx = GenCtx {
                 params,

@@ -1249,38 +1249,12 @@
       ]
     },
     {
-      "name": "screencapture",
-      "file": "screencapture.jsonl",
-      "group": "programs_patterns",
-      "weight": 1.1,
-      "target_rows": 400,
-      "description": "Rows scraped from the screencapture repo by pipeline scrape-repos.",
-      "intents": [
-        "example",
-        "explain",
-        "how_to"
-      ]
-    },
-    {
-      "name": "editor",
-      "file": "editor.jsonl",
-      "group": "programs_patterns",
-      "weight": 1.1,
-      "target_rows": 400,
-      "description": "Rows scraped from the editor repo by pipeline scrape-repos.",
-      "intents": [
-        "example",
-        "explain",
-        "how_to"
-      ]
-    },
-    {
       "name": "taskmanager",
       "file": "taskmanager.jsonl",
       "group": "programs_patterns",
       "weight": 1.1,
       "target_rows": 400,
-      "description": "Rows scraped from the taskmanager repo by pipeline scrape-repos.",
+      "description": "Task manager style program shapes in std Rust: listing, filtering and summarizing running work.",
       "intents": [
         "example",
         "explain",

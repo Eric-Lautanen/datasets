@@ -1,0 +1,639 @@
+//! tiny-model: std-only gated DeltaNet trainer + generator.
+//!
+//!   model prepare --data english,rust --out runs/v1 [--vocab 1024]
+//!   model train   --data runs/v1 --out runs/v1/model [--epochs 16]
+//!   model gen     --ckpt runs/v1/model_best.bin --prompt "hello, how are you?"
+//!   model eval    --ckpt runs/v1/model_best.bin --data runs/v1
+//!   model info    --ckpt runs/v1/model_best.bin
+
+mod json;
+mod model;
+mod prepare;
+mod tokenizer;
+
+use model::{Adam, Config, GenState, Params, Rng};
+use prepare::PackedExample;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "\
+tiny-model (std-only gated DeltaNet)
+
+usage:
+  model prepare --data DIR[,DIR] --out DIR [--vocab N]
+  model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
+              [--lr F] [--bsz N] [--seed N]
+  model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
+            [--raw] [--think] [--top-k N] [--rep-penalty F]
+  model probe --ckpt FILE [--tokens N] [--temp F] [--seed N] [--out FILE]
+  model eval --ckpt FILE --data DIR
+  model info --ckpt FILE
+";
+
+struct Cli {
+    flags: HashMap<String, String>,
+}
+
+impl Cli {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.flags.get(key).map(|s| s.as_str())
+    }
+    fn req(&self, key: &str) -> Result<String, String> {
+        self.get(key)
+            .map(|s| s.to_string())
+            .ok_or_else(|| format!("missing --{key}"))
+    }
+    fn num<T: std::str::FromStr>(&self, key: &str, default: T) -> Result<T, String> {
+        match self.get(key) {
+            None => Ok(default),
+            Some(s) => s
+                .parse::<T>()
+                .map_err(|_| format!("--{key} {s:?} is not a number")),
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<Cli, String> {
+    let mut flags = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(key) = a.strip_prefix("--") {
+            if matches!(key, "raw" | "think" | "greedy" | "thinking-target") {
+                flags.insert(key.to_string(), "true".to_string());
+                i += 1;
+                continue;
+            }
+            let v = args
+                .get(i + 1)
+                .ok_or_else(|| format!("--{key} needs a value"))?;
+            i += 1;
+            flags.insert(key.to_string(), v.clone());
+        } else {
+            return Err(format!("unexpected argument {a:?}"));
+        }
+        i += 1;
+    }
+    Ok(Cli { flags })
+}
+
+fn cmd_prepare(cli: &Cli) -> i32 {
+    let data_s = match cli.req("data") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let out_s = match cli.req("out") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let vocab: usize = match cli.num("vocab", 1024) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dirs: Vec<PathBuf> = data_s
+        .split(',')
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    let thinking_target = cli.get("thinking-target").is_some();
+    match prepare::prepare(&dirs, Path::new(&out_s), vocab, thinking_target) {
+        Ok(prep) => {
+            for (k, v) in &prep.meta {
+                println!("{k}={v}");
+            }
+            println!(
+                "prepared {} -> {}",
+                prep.train.len() + prep.held.len(),
+                out_s
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn target_count(mask: &[u32]) -> usize {
+    mask.iter().skip(1).filter(|m| **m == 1).count()
+}
+
+fn heldout_macro(params: &Params, cfg: &Config, held: &[PackedExample]) -> f32 {
+    if held.is_empty() {
+        return f32::NAN;
+    }
+    let mut sum = 0.0f32;
+    let mut n = 0usize;
+    for ex in held {
+        let (loss, cnt) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
+        if cnt > 0 {
+            sum += loss / cnt as f32;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        f32::NAN
+    } else {
+        sum / n as f32
+    }
+}
+
+fn cmd_train(cli: &Cli) -> i32 {
+    let data_s = match cli.req("data") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let out_s = match cli.req("out") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let epochs: usize = cli.num("epochs", 16).unwrap_or(16);
+    let bsz: usize = cli.num("bsz", 8).unwrap_or(8).max(1);
+    let lr_peak: f32 = cli.num("lr", 0.003f32).unwrap_or(0.003);
+    let seed: u64 = cli.num("seed", 1u64).unwrap_or(1);
+
+    let (tok, train, held, meta) = match prepare::load_packed(Path::new(&data_s)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if train.is_empty() {
+        eprintln!("no train examples in {data_s}");
+        return 1;
+    }
+    let suggest = |k: &str, dflt: usize| -> usize {
+        meta.get(k).and_then(|v| v.parse().ok()).unwrap_or(dflt)
+    };
+    let d: usize = cli.num("d", suggest("suggest_d", 48)).unwrap_or(48);
+    let layers: usize = cli.num("layers", suggest("suggest_layers", 6)).unwrap_or(6);
+    let cfg = Config {
+        vocab: tok.len(),
+        d,
+        layers,
+        ffn: d * 4,
+    };
+    let mut rng = Rng::new(seed);
+    let mut params = Params::init(&cfg, &mut rng);
+    println!(
+        "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {}",
+        cfg.vocab,
+        cfg.d,
+        cfg.layers,
+        params.count(),
+        train.len(),
+        held.len(),
+        epochs
+    );
+    let mut adam = Adam::new(&cfg);
+    let steps_per_epoch = train.len().div_ceil(bsz).max(1);
+    let total_steps = (steps_per_epoch * epochs).max(1);
+    let warmup = (total_steps / 33).max(1);
+    let mut step_no = 0usize;
+    let mut best_held = f32::INFINITY;
+    let mut last_lr = lr_peak;
+    let out_prefix = PathBuf::from(&out_s);
+
+    for epoch in 0..epochs {
+        let mut order: Vec<usize> = (0..train.len()).collect();
+        rng.shuffle(&mut order);
+        let (mut epoch_loss, mut epoch_tokens) = (0.0f32, 0usize);
+        for chunk in order.chunks(bsz) {
+            let mut grads = model::zero_grads(&cfg);
+            for &idx in chunk {
+                let ex = &train[idx];
+                let n = target_count(&ex.mask);
+                if n == 0 {
+                    continue;
+                }
+                let inv_n = 1.0 / (n as f32 * chunk.len() as f32);
+                let (ls, cnt) =
+                    model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n);
+                epoch_loss += ls;
+                epoch_tokens += cnt;
+            }
+            let gn = model::grad_norm(&grads);
+            if gn > 1.0 {
+                model::scale_grads(&mut grads, 1.0 / gn);
+            }
+            step_no += 1;
+            let lr = if step_no <= warmup {
+                lr_peak * step_no as f32 / warmup as f32
+            } else {
+                let prog = (step_no - warmup) as f32 / (total_steps - warmup).max(1) as f32;
+                lr_peak * (0.1 + 0.9 * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos()))
+            };
+            last_lr = lr;
+            adam.step(&mut params, &grads, lr, 0.01);
+        }
+        let held_loss = heldout_macro(&params, &cfg, &held);
+        let train_loss = if epoch_tokens > 0 {
+            epoch_loss / epoch_tokens as f32
+        } else {
+            f32::NAN
+        };
+        println!(
+            "epoch {} train_loss {:.4} heldout_macro {:.4} lr {:.6}",
+            epoch + 1,
+            train_loss,
+            held_loss,
+            last_lr
+        );
+        if held_loss.is_finite() && held_loss < best_held {
+            best_held = held_loss;
+            let p = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
+            if let Err(e) = params.save(&cfg, &tok, &p) {
+                eprintln!("save best failed: {e}");
+                return 1;
+            }
+        }
+    }
+    let final_path = PathBuf::from(format!("{}_final.bin", out_prefix.display()));
+    match params.save(&cfg, &tok, &final_path) {
+        Ok(()) => {
+            println!(
+                "saved {}_final.bin{} (best heldout {:.4})",
+                out_prefix.display(),
+                if best_held.is_finite() {
+                    format!(" and {}_best.bin", out_prefix.display())
+                } else {
+                    String::new()
+                },
+                best_held
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct GenOpts {
+    max_tokens: usize,
+    temp: f32,
+    top_k: usize,
+    rep_penalty: f32,
+    raw: bool,
+    think: bool,
+    think_tokens: usize,
+}
+
+fn sample_token(logits: &[f32], opts: &GenOpts, generated: &[u32], rng: &mut Rng) -> u32 {
+    // Repetition penalty (CTRL-style): shrink logits of tokens already
+    // generated in this segment.
+    let mut adj: Vec<f32> = logits.to_vec();
+    if opts.rep_penalty != 1.0 && opts.rep_penalty > 0.0 {
+        let mut seen: Vec<u32> = Vec::new();
+        for &g in generated {
+            if !seen.contains(&g) {
+                seen.push(g);
+            }
+        }
+        for id in seen {
+            let l = &mut adj[id as usize];
+            if *l > 0.0 {
+                *l /= opts.rep_penalty;
+            } else {
+                *l *= opts.rep_penalty;
+            }
+        }
+    }
+    if opts.temp <= 0.0 {
+        let mut best = 0usize;
+        for i in 1..adj.len() {
+            if adj[i] > adj[best] {
+                best = i;
+            }
+        }
+        return best as u32;
+    }
+    let scaled: Vec<f32> = adj.iter().map(|x| x / opts.temp).collect();
+    // Top-k cutoff on scaled logits (0 = off).
+    let cutoff = if opts.top_k > 0 && opts.top_k < scaled.len() {
+        let mut sorted = scaled.clone();
+        sorted.sort_by(|a, b| b.total_cmp(a));
+        sorted[opts.top_k - 1]
+    } else {
+        f32::NEG_INFINITY
+    };
+    let m = scaled.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let weights: Vec<f32> = scaled
+        .iter()
+        .map(|x| if *x >= cutoff { (x - m).exp() } else { 0.0 })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let mut r = rng.next_f32() * total;
+    for (i, w) in weights.iter().enumerate() {
+        r -= w;
+        if r <= 0.0 {
+            return i as u32;
+        }
+    }
+    (logits.len() - 1) as u32
+}
+
+struct GenCtx<'a> {
+    params: &'a Params,
+    cfg: &'a Config,
+    state: &'a mut GenState,
+    logits: &'a mut Vec<f32>,
+    rng: &'a mut Rng,
+}
+
+/// Generate one segment. Returns (tokens, stopped_by_sep).
+/// EOS stops without being included; SEP stops (not included) only
+/// when stop_at_sep, for the thinking segment boundary.
+fn generate_segment(
+    ctx: &mut GenCtx<'_>,
+    opts: &GenOpts,
+    budget: usize,
+    stop_at_sep: bool,
+) -> (Vec<u32>, bool) {
+    let mut generated: Vec<u32> = Vec::new();
+    let mut stopped_by_sep = false;
+    for _ in 0..budget {
+        let next = sample_token(ctx.logits, opts, &generated, ctx.rng);
+        if next == tokenizer::EOS_ID {
+            break;
+        }
+        if stop_at_sep && next == tokenizer::SEP_ID {
+            stopped_by_sep = true;
+            break;
+        }
+        generated.push(next);
+        *ctx.logits = model::step_token(ctx.params, ctx.cfg, next, ctx.state);
+    }
+    (generated, stopped_by_sep)
+}
+
+/// Full generation for one prompt. Chat mode (default) feeds
+/// [bos] prompt [sep] exactly as packed training sequences do.
+/// Think mode generates a thinking segment up to the [sep] boundary,
+/// feeds that [sep], then generates the answer segment.
+fn run_generation(
+    params: &Params,
+    cfg: &Config,
+    tok: &tokenizer::Tokenizer,
+    prompt: &str,
+    opts: &GenOpts,
+    rng: &mut Rng,
+) -> (Option<String>, String) {
+    let mut state = GenState::new(cfg);
+    let mut logits = model::step_token(params, cfg, tokenizer::BOS_ID, &mut state);
+    for id in tok.encode(prompt) {
+        logits = model::step_token(params, cfg, id, &mut state);
+    }
+    if !opts.raw {
+        logits = model::step_token(params, cfg, tokenizer::SEP_ID, &mut state);
+    }
+    if opts.think && !opts.raw {
+        let (think_ids, _hit_sep) = {
+            let mut ctx = GenCtx {
+                params,
+                cfg,
+                state: &mut state,
+                logits: &mut logits,
+                rng,
+            };
+            generate_segment(&mut ctx, opts, opts.think_tokens, true)
+        };
+        let thinking = tok.decode(&think_ids);
+        // Answer phase begins after a [sep] boundary token.
+        logits = model::step_token(params, cfg, tokenizer::SEP_ID, &mut state);
+        let (answer_ids, _) = {
+            let mut ctx = GenCtx {
+                params,
+                cfg,
+                state: &mut state,
+                logits: &mut logits,
+                rng,
+            };
+            generate_segment(&mut ctx, opts, opts.max_tokens, false)
+        };
+        (Some(thinking), tok.decode(&answer_ids))
+    } else {
+        let (ids, _) = {
+            let mut ctx = GenCtx {
+                params,
+                cfg,
+                state: &mut state,
+                logits: &mut logits,
+                rng,
+            };
+            generate_segment(&mut ctx, opts, opts.max_tokens, false)
+        };
+        (None, tok.decode(&ids))
+    }
+}
+
+fn gen_opts(cli: &Cli) -> GenOpts {
+    let temp = if cli.get("greedy").is_some() {
+        0.0
+    } else {
+        cli.num("temp", 0.0f32).unwrap_or(0.0)
+    };
+    GenOpts {
+        max_tokens: cli.num("tokens", 48).unwrap_or(48),
+        temp,
+        top_k: cli.num("top-k", 0usize).unwrap_or(0),
+        rep_penalty: cli.num("rep-penalty", 1.15f32).unwrap_or(1.15),
+        raw: cli.get("raw").is_some(),
+        think: cli.get("think").is_some(),
+        think_tokens: cli.num("think-tokens", 24).unwrap_or(24),
+    }
+}
+
+fn cmd_gen(cli: &Cli) -> i32 {
+    let ckpt = match cli.req("ckpt") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let prompt = cli.get("prompt").unwrap_or("").to_string();
+    let seed: u64 = cli.num("seed", 7u64).unwrap_or(7);
+    let (cfg, params, tok) = match Params::load(Path::new(&ckpt)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let opts = gen_opts(cli);
+    let mut rng = Rng::new(seed);
+    let (thinking, answer) = run_generation(&params, &cfg, &tok, &prompt, &opts, &mut rng);
+    if let Some(th) = thinking {
+        println!("thinking: {th}");
+    }
+    println!("{answer}");
+    0
+}
+
+const PROBES: &[&str] = &[
+    "hello, how are you today?",
+    "thanks, that fixed it.",
+    "what is a borrow in rust?",
+    "how do I count words with a hash map in std rust?",
+    "why does the compiler say cannot assign twice to immutable variable?",
+    "show me shadowing a variable.",
+    "how do I add two u32 values without wrapping silently on overflow?",
+    "what does mut mean in rust?",
+    "my program exits with no message. what do I check first?",
+    "how do I run two counts at once and collect both answers in threads?",
+    "what is a closure in rust?",
+    "show parsing a bool and a number from text.",
+];
+
+fn cmd_probe(cli: &Cli) -> i32 {
+    let ckpt = match cli.req("ckpt") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let seed: u64 = cli.num("seed", 11u64).unwrap_or(11);
+    let (cfg, params, tok) = match Params::load(Path::new(&ckpt)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let opts = gen_opts(cli);
+    let mut report = format!(
+        "# probe {} tokens={} temp={} rep_penalty={}\n",
+        Path::new(&ckpt).display(),
+        opts.max_tokens,
+        opts.temp,
+        opts.rep_penalty
+    );
+    for (i, prompt) in PROBES.iter().enumerate() {
+        let mut rng = Rng::new(seed + i as u64);
+        let (thinking, answer) = run_generation(&params, &cfg, &tok, prompt, &opts, &mut rng);
+        report.push_str(&format!("\n## {}\nprompt: {}\n", i + 1, prompt));
+        if let Some(th) = thinking {
+            report.push_str(&format!("thinking: {th}\n"));
+        }
+        report.push_str(&format!("assistant: {answer}\n"));
+    }
+    print!("{report}");
+    if let Some(out) = cli.get("out") {
+        if let Err(e) = std::fs::write(out, &report) {
+            eprintln!("cannot write {out}: {e}");
+            return 1;
+        }
+    }
+    0
+}
+
+fn cmd_eval(cli: &Cli) -> i32 {
+    let ckpt = match cli.req("ckpt") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let data_s = match cli.req("data") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let (cfg, params, _tok) = match Params::load(Path::new(&ckpt)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let (_tok2, _train, held, _meta) = match prepare::load_packed(Path::new(&data_s)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let loss = heldout_macro(&params, &cfg, &held);
+    println!("heldout_macro_loss={loss:.4} held_rows={}", held.len());
+    0
+}
+
+fn cmd_info(cli: &Cli) -> i32 {
+    let ckpt = match cli.req("ckpt") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    match Params::load(Path::new(&ckpt)) {
+        Ok((cfg, params, tok)) => {
+            println!(
+                "vocab={} d={} layers={} ffn={} params={} tokens={}",
+                cfg.vocab,
+                cfg.d,
+                cfg.layers,
+                cfg.ffn,
+                params.count(),
+                tok.len()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        std::process::exit(if args.is_empty() { 2 } else { 0 });
+    }
+    let cli = match parse_args(&args[1..]) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let code = match args[0].as_str() {
+        "prepare" => cmd_prepare(&cli),
+        "train" => cmd_train(&cli),
+        "gen" => cmd_gen(&cli),
+        "probe" => cmd_probe(&cli),
+        "eval" => cmd_eval(&cli),
+        "info" => cmd_info(&cli),
+        other => {
+            eprintln!("unknown subcommand {other:?}\n{USAGE}");
+            2
+        }
+    };
+    std::process::exit(code);
+}

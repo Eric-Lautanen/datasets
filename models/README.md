@@ -1,0 +1,92 @@
+# models — std-only tiny language model
+
+A functioning tiny language model trained from scratch in pure std Rust:
+tokenizer → prepare → gated-DeltaNet trainer → checkpoint → generation.
+No dependencies anywhere (the gated-DeltaNet conventions follow DBllm's
+shipped engine in `train/src/deltanet.rs`, reimplemented here against
+this project's datasets).
+
+## Quickstart
+
+```bash
+# 1. pack the datasets (pipeline-validated corpora)
+cargo run --release --manifest-path models/Cargo.toml -- prepare \
+  --data english,rust --out models/runs/v1 --vocab 1024
+
+# 2. train (shape defaults come from prepare's Chinchilla-ish suggestion)
+cargo run --release --manifest-path models/Cargo.toml -- train \
+  --data models/runs/v1 --out models/runs/v1/model --epochs 16
+
+# 3. generate + evaluate
+cargo run --release --manifest-path models/Cargo.toml -- gen \
+  --ckpt models/runs/v1/model_best.bin --prompt "hello, how are you today?"
+cargo run --release --manifest-path models/Cargo.toml -- eval \
+  --ckpt models/runs/v1/model_best.bin --data models/runs/v1
+cargo run --release --manifest-path models/Cargo.toml -- info \
+  --ckpt models/runs/v1/model_best.bin
+```
+
+House gate before any change to `src/`:
+
+```bash
+cargo fmt --manifest-path models/Cargo.toml -- --check
+cargo clippy --manifest-path models/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path models/Cargo.toml
+```
+
+## Architecture (v1)
+
+- Decoder-only, tied input embedding/output head, RMSNorm residuals,
+  final RMSNorm before the head.
+- Per layer (single head, dense projections): q/k/v/o dense d×d,
+  L2-normalized q/k, scalar sigmoid gates `beta` (write strength) and
+  `alpha` (decay), fast-weight state S (d×d) updated by the delta rule
+  against the decayed state. No short convolution, no attention.
+- Dense silu FFN (d → 4d → d) per layer.
+- Config is corpus-suggested (d48/L6 at ~33k train tokens → 216k
+  params at vocab 1024); `--d`/`--layers` override. This is over the
+  Chinchilla 20:1 line for the seed corpus on purpose for v1 smoke —
+  as the corpus grows toward its 90k-row targets, retune shape from
+  heldout, not from the suggestion table.
+- Backward is hand-derived reverse-mode through the recurrence
+  (gradient-checked numerically in `model::tests::gradient_check`).
+  AdamW, global grad clip 1.0, warmup + cosine LR, checkpoint selected
+  on heldout macro loss (`_best.bin`), always also `_final.bin`.
+
+## Data packing (`prepare`)
+
+- Sources: every `*.jsonl` in `--data` dirs (english + rust), parsed
+  rows: `[bos] user [sep] (thinking [sep]) assistant [sep] … [eos]`.
+  Loss mask is 1 only on assistant tokens, code-field tokens, and the
+  final eos; user/thinking/sep are context only.
+- Tokenizer: closed vocabulary by atom frequency (word atoms plus all
+  printable-ASCII singletons, so ASCII round-trips exactly), saved in
+  the packed dir and embedded in checkpoints. BPE is the upgrade path.
+- Split: content components (shared conversation fingerprint or shared
+  assistant sketch, digits normalized). A component is heldout iff
+  FNV-1a of its smallest fingerprint lands in the bottom 7% — a pure
+  function of content, so additions never move an existing row (the
+  DBllm seal). Packed form: `train.ids/.mask/.exids`, `held.*`,
+  `meta.txt`.
+
+## Generation
+
+`gen` feeds `[bos]` + prompt atoms through per-layer recurrent states
+and samples greedily (`--temp 0` default) or with temperature. It
+generates raw continuation text, not chat-formatted replies, in v1.
+
+## Status / measured
+
+- 2026-12-09 smoke (435 rows: 412 train / 23 held, 32,640 train
+  tokens, vocab 1024, d48/L6/ffn192 = 216,252 params): 3 epochs →
+  heldout macro loss 3.05 (random ≈ 6.93), greedy output still
+  degenerate ("the the the…") as expected at 156 optimizer steps.
+  A 16-epoch run is the first real training; judge by heldout curve
+  and probe generations, then iterate shape/epochs/schedule.
+- Known v1 limits: per-example (unpaked) sequences, allocation-heavy
+  per-token step (~20 s/epoch on this corpus in release), no short
+  conv, single head, no sampling controls beyond temperature.
+  Packing, scratch-buffer steps, and multi-head are the next levers
+  once heldout says the shape earns them.
+- Checkpoints: `TMDL1` binary (dims, tokenizer vocab, all params LE).
+  Loading is strict: bad magic, truncation, or trailing bytes error.

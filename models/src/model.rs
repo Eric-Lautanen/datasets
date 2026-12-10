@@ -1,0 +1,1158 @@
+//! Gated DeltaNet dense model (std only): forward, manual backprop,
+//! AdamW, checkpoint IO. One head per layer with a d×d fast-weight
+//! state, scalar sigmoid decay/beta gates, L2-normalized q/k, tied
+//! embedding/head, RMSNorm residuals, dense silu FFN. Conventions
+//! follow DBllm's shipped gated DeltaNet (train/src/deltanet.rs):
+//! decayed state predicts, delta error updates, output reads the
+//! updated state. No short convolution in v1 (documented divergence).
+
+use crate::tokenizer::Tokenizer;
+
+// ---------------------------------------------------------------- rng
+
+#[derive(Debug, Clone)]
+pub struct Rng {
+    state: u64,
+    spare: Option<f32>,
+}
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng {
+            state: seed ^ 0x9E37_79B9_7F4A_7C15,
+            spare: None,
+        }
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        // splitmix64
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    pub fn next_f32(&mut self) -> f32 {
+        // uniform in (0,1)
+        let v = (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32;
+        v.max(f32::MIN_POSITIVE)
+    }
+    pub fn normal(&mut self) -> f32 {
+        if let Some(s) = self.spare.take() {
+            return s;
+        }
+        let u1 = self.next_f32();
+        let u2 = self.next_f32();
+        let r = (-2.0f32 * u1.ln()).sqrt();
+        let theta = 2.0 * std::f32::consts::PI * u2;
+        self.spare = Some(r * theta.sin());
+        r * theta.cos()
+    }
+    pub fn shuffle(&mut self, xs: &mut [usize]) {
+        for i in (1..xs.len()).rev() {
+            let j = (self.next_u64() % (i as u64 + 1)) as usize;
+            xs.swap(i, j);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- config/params
+
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub vocab: usize,
+    pub d: usize,
+    pub layers: usize,
+    pub ffn: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayerParams {
+    pub wq: Vec<f32>,
+    pub wk: Vec<f32>,
+    pub wv: Vec<f32>,
+    pub wo: Vec<f32>,
+    pub wb: Vec<f32>,
+    pub wa: Vec<f32>,
+    pub bb: f32,
+    pub ba: f32,
+    pub n1: Vec<f32>,
+    pub w1: Vec<f32>,
+    pub w2: Vec<f32>,
+    pub n2: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Params {
+    pub emb: Vec<f32>,
+    pub layers: Vec<LayerParams>,
+    pub final_norm: Vec<f32>,
+}
+
+fn fill(rng: &mut Rng, v: &mut [f32], sigma: f32) {
+    for x in v.iter_mut() {
+        *x = rng.normal() * sigma;
+    }
+}
+
+impl Params {
+    pub fn zeros(cfg: &Config) -> Params {
+        let d = cfg.d;
+        Params {
+            emb: vec![0.0; cfg.vocab * d],
+            layers: (0..cfg.layers)
+                .map(|_| LayerParams {
+                    wq: vec![0.0; d * d],
+                    wk: vec![0.0; d * d],
+                    wv: vec![0.0; d * d],
+                    wo: vec![0.0; d * d],
+                    wb: vec![0.0; d],
+                    wa: vec![0.0; d],
+                    bb: 0.0,
+                    ba: 0.0,
+                    n1: vec![0.0; d],
+                    w1: vec![0.0; d * cfg.ffn],
+                    w2: vec![0.0; cfg.ffn * d],
+                    n2: vec![0.0; d],
+                })
+                .collect(),
+            final_norm: vec![0.0; d],
+        }
+    }
+
+    pub fn init(cfg: &Config, rng: &mut Rng) -> Params {
+        let d = cfg.d as f32;
+        let mut p = Params::zeros(cfg);
+        fill(rng, &mut p.emb, 0.02);
+        let s_attn = 1.0 / d.sqrt();
+        let s_ffn1 = (2.0 / (cfg.d + cfg.ffn) as f32).sqrt();
+        let s_ffn2 = (2.0 / (cfg.ffn + cfg.d) as f32).sqrt();
+        for l in &mut p.layers {
+            fill(rng, &mut l.wq, s_attn);
+            fill(rng, &mut l.wk, s_attn);
+            fill(rng, &mut l.wv, s_attn);
+            fill(rng, &mut l.wo, s_attn);
+            l.bb = 0.0; // beta = 0.5
+            l.ba = 2.0; // alpha = sigmoid(2) ~ 0.88 retention at init
+            for g in l.n1.iter_mut() {
+                *g = 1.0;
+            }
+            for g in l.n2.iter_mut() {
+                *g = 1.0;
+            }
+            fill(rng, &mut l.w1, s_ffn1);
+            fill(rng, &mut l.w2, s_ffn2);
+        }
+        for g in p.final_norm.iter_mut() {
+            *g = 1.0;
+        }
+        p
+    }
+
+    pub fn count(&self) -> usize {
+        let mut n = self.emb.len() + self.final_norm.len();
+        for l in &self.layers {
+            n += l.wq.len()
+                + l.wk.len()
+                + l.wv.len()
+                + l.wo.len()
+                + l.wb.len()
+                + l.wa.len()
+                + 2
+                + l.n1.len()
+                + l.w1.len()
+                + l.w2.len()
+                + l.n2.len();
+        }
+        n
+    }
+
+    pub fn save(
+        &self,
+        cfg: &Config,
+        tok: &Tokenizer,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"TMDL1\0");
+        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn] {
+            buf.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        buf.extend_from_slice(&(tok.vocab.len() as u32).to_le_bytes());
+        for t in &tok.vocab {
+            buf.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            buf.extend_from_slice(t.as_bytes());
+        }
+        let push = |v: &[f32], buf: &mut Vec<u8>| {
+            for x in v {
+                buf.extend_from_slice(&x.to_le_bytes());
+            }
+        };
+        push(&self.emb, &mut buf);
+        for l in &self.layers {
+            push(&l.wq, &mut buf);
+            push(&l.wk, &mut buf);
+            push(&l.wv, &mut buf);
+            push(&l.wo, &mut buf);
+            push(&l.wb, &mut buf);
+            push(&l.wa, &mut buf);
+            buf.extend_from_slice(&l.bb.to_le_bytes());
+            buf.extend_from_slice(&l.ba.to_le_bytes());
+            push(&l.n1, &mut buf);
+            push(&l.w1, &mut buf);
+            push(&l.w2, &mut buf);
+            push(&l.n2, &mut buf);
+        }
+        push(&self.final_norm, &mut buf);
+        std::fs::write(path, buf).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<(Config, Params, Tokenizer), String> {
+        let data =
+            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let mut pos = 0usize;
+        let take = |pos: &mut usize, n: usize| -> Result<&[u8], String> {
+            let end = pos.checked_add(n).ok_or("checkpoint overflow")?;
+            let s = data
+                .get(*pos..end)
+                .ok_or_else(|| "checkpoint truncated".to_string())?;
+            *pos = end;
+            Ok(s)
+        };
+        if take(&mut pos, 6)? != b"TMDL1\0" {
+            return Err("checkpoint bad magic".into());
+        }
+        let mut u32s = [0usize; 4];
+        for v in u32s.iter_mut() {
+            let b = take(&mut pos, 4)?;
+            *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        }
+        let cfg = Config {
+            vocab: u32s[0],
+            d: u32s[1],
+            layers: u32s[2],
+            ffn: u32s[3],
+        };
+        let ntok = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
+        let mut vocab = Vec::with_capacity(ntok);
+        for _ in 0..ntok {
+            let len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
+            let s = std::str::from_utf8(take(&mut pos, len)?)
+                .map_err(|_| "checkpoint token not utf8".to_string())?;
+            vocab.push(s.to_string());
+        }
+        let read_f32s = |pos: &mut usize, n: usize| -> Result<Vec<f32>, String> {
+            let b = take(pos, n * 4)?;
+            let mut v = Vec::with_capacity(n);
+            for chunk in b.chunks(4) {
+                v.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            Ok(v)
+        };
+        let emb = read_f32s(&mut pos, cfg.vocab * cfg.d)?;
+        let mut layers = Vec::new();
+        for _ in 0..cfg.layers {
+            let wq = read_f32s(&mut pos, cfg.d * cfg.d)?;
+            let wk = read_f32s(&mut pos, cfg.d * cfg.d)?;
+            let wv = read_f32s(&mut pos, cfg.d * cfg.d)?;
+            let wo = read_f32s(&mut pos, cfg.d * cfg.d)?;
+            let wb = read_f32s(&mut pos, cfg.d)?;
+            let wa = read_f32s(&mut pos, cfg.d)?;
+            let bb = f32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap());
+            let ba = f32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap());
+            let n1 = read_f32s(&mut pos, cfg.d)?;
+            let w1 = read_f32s(&mut pos, cfg.d * cfg.ffn)?;
+            let w2 = read_f32s(&mut pos, cfg.ffn * cfg.d)?;
+            let n2 = read_f32s(&mut pos, cfg.d)?;
+            layers.push(LayerParams {
+                wq,
+                wk,
+                wv,
+                wo,
+                wb,
+                wa,
+                bb,
+                ba,
+                n1,
+                w1,
+                w2,
+                n2,
+            });
+        }
+        let final_norm = read_f32s(&mut pos, cfg.d)?;
+        if pos != data.len() {
+            return Err("checkpoint has trailing bytes".into());
+        }
+        Ok((
+            cfg,
+            Params {
+                emb,
+                layers,
+                final_norm,
+            },
+            Tokenizer::from_vocab(vocab),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------- math helpers
+
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+fn silu(x: f32) -> f32 {
+    x * sigmoid(x)
+}
+
+fn silu_grad(x: f32) -> f32 {
+    let s = sigmoid(x);
+    s * (1.0 + x * (1.0 - s))
+}
+
+/// y[j] = sum_i x[i] * W[i*d_out + j], W row-major [d_in][d_out].
+fn matvec(x: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
+    let mut y = vec![0.0f32; d_out];
+    for i in 0..d_in {
+        let xi = x[i];
+        if xi == 0.0 {
+            continue;
+        }
+        let row = &w[i * d_out..(i + 1) * d_out];
+        for j in 0..d_out {
+            y[j] += xi * row[j];
+        }
+    }
+    y
+}
+
+/// gradient wrt x: dx[i] = sum_j dy[j] * W[i*d_out + j]
+fn matvec_t(dy: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
+    let mut dx = vec![0.0f32; d_in];
+    for i in 0..d_in {
+        let row = &w[i * d_out..(i + 1) * d_out];
+        let mut s = 0.0f32;
+        for j in 0..d_out {
+            s += dy[j] * row[j];
+        }
+        dx[i] = s;
+    }
+    dx
+}
+
+fn outer_accum(dw: &mut [f32], x: &[f32], dy: &[f32], d_out: usize) {
+    for i in 0..x.len() {
+        let xi = x[i];
+        if xi == 0.0 {
+            continue;
+        }
+        let row = &mut dw[i * d_out..(i + 1) * d_out];
+        for j in 0..d_out {
+            row[j] += xi * dy[j];
+        }
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+const EPS: f32 = 1e-5;
+
+/// Returns (xhat, rstd) with xhat = x * rstd.
+fn rms_hat(x: &[f32]) -> (Vec<f32>, f32) {
+    let d = x.len() as f32;
+    let ms: f32 = x.iter().map(|v| v * v).sum::<f32>() / d;
+    let rstd = 1.0 / (ms + EPS).sqrt();
+    (x.iter().map(|v| v * rstd).collect(), rstd)
+}
+
+/// y = gain * xhat. Backward: dx from dxn (grad wrt y), dgain accumulates.
+fn rms_backward(dxn: &[f32], xhat: &[f32], rstd: f32, gain: &[f32], dgain: &mut [f32]) -> Vec<f32> {
+    let d = xhat.len();
+    let mut dxhat = vec![0.0f32; d];
+    for i in 0..d {
+        dxhat[i] = dxn[i] * gain[i];
+        dgain[i] += dxn[i] * xhat[i];
+    }
+    let mean: f32 = dot(&dxhat, xhat) / d as f32;
+    (0..d).map(|i| rstd * (dxhat[i] - xhat[i] * mean)).collect()
+}
+
+/// L2 normalize: returns (xhat, r) with r = sqrt(sum x^2 + eps).
+fn l2hat(x: &[f32]) -> (Vec<f32>, f32) {
+    let r = (dot(x, x) + EPS).sqrt();
+    (x.iter().map(|v| v / r).collect(), r)
+}
+
+fn l2_backward(dhat: &[f32], hat: &[f32], r: f32) -> Vec<f32> {
+    let c = dot(dhat, hat);
+    (0..hat.len()).map(|i| (dhat[i] - hat[i] * c) / r).collect()
+}
+
+// ---------------------------------------------------------------- caches
+
+#[derive(Debug, Clone)]
+pub struct LayerCache {
+    pub x1hat: Vec<f32>,
+    pub xn1: Vec<f32>,
+    pub rstd1: Vec<f32>,
+    pub x2hat: Vec<f32>,
+    pub xn2: Vec<f32>,
+    pub rstd2: Vec<f32>,
+    pub qhat: Vec<f32>,
+    pub khat: Vec<f32>,
+    pub rq: Vec<f32>,
+    pub rk: Vec<f32>,
+    pub v: Vec<f32>,
+    pub beta: Vec<f32>,
+    pub alpha: Vec<f32>,
+    pub o: Vec<f32>,
+    pub states_prev: Vec<f32>,
+    pub states_new: Vec<f32>,
+    pub ffn_a: Vec<f32>,
+}
+
+impl LayerCache {
+    fn zeros(t_len: usize, d: usize, ffn: usize) -> LayerCache {
+        let td = t_len * d;
+        LayerCache {
+            x1hat: vec![0.0; td],
+            xn1: vec![0.0; td],
+            rstd1: vec![0.0; t_len],
+            x2hat: vec![0.0; td],
+            xn2: vec![0.0; td],
+            rstd2: vec![0.0; t_len],
+            qhat: vec![0.0; td],
+            khat: vec![0.0; td],
+            rq: vec![0.0; t_len],
+            rk: vec![0.0; t_len],
+            v: vec![0.0; td],
+            beta: vec![0.0; t_len],
+            alpha: vec![0.0; t_len],
+            o: vec![0.0; td],
+            states_prev: vec![0.0; t_len * d * d],
+            states_new: vec![0.0; t_len * d * d],
+            ffn_a: vec![0.0; t_len * ffn],
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SeqCache {
+    pub layers: Vec<LayerCache>,
+    pub xhat_final: Vec<f32>,
+    pub xn_final: Vec<f32>,
+    pub rstd_final: Vec<f32>,
+}
+
+// ---------------------------------------------------------------- forward
+
+fn layer_step(
+    cfg: &Config,
+    lp: &LayerParams,
+    h: &[f32],
+    state: &mut [f32],
+    cache: Option<&mut LayerCache>,
+    t: usize,
+) -> Vec<f32> {
+    let d = cfg.d;
+    let (x1hat, rstd1) = rms_hat(h);
+    let xn1: Vec<f32> = x1hat.iter().zip(lp.n1.iter()).map(|(a, g)| a * g).collect();
+
+    let q = matvec(&xn1, &lp.wq, d, d);
+    let k = matvec(&xn1, &lp.wk, d, d);
+    let v = matvec(&xn1, &lp.wv, d, d);
+    let (qhat, rq) = l2hat(&q);
+    let (khat, rk) = l2hat(&k);
+    let beta = sigmoid(dot(&lp.wb, &xn1) + lp.bb);
+    let alpha = sigmoid(dot(&lp.wa, &xn1) + lp.ba);
+
+    // Snapshot S_prev for backward, then decay in place.
+    let mut cache = cache;
+    if let Some(c) = cache.as_mut() {
+        let dst = &mut c.states_prev[t * d * d..(t + 1) * d * d];
+        dst.copy_from_slice(state);
+    }
+    for s in state.iter_mut() {
+        *s *= alpha;
+    }
+    // pred = S_decayed^T khat ; err = v - pred ; S += beta * outer(khat, err)
+    let mut err = vec![0.0f32; d];
+    for j in 0..d {
+        let mut pred = 0.0f32;
+        for i in 0..d {
+            pred += state[i * d + j] * khat[i];
+        }
+        err[j] = v[j] - pred;
+    }
+    for i in 0..d {
+        let f = beta * khat[i];
+        if f == 0.0 {
+            continue;
+        }
+        for j in 0..d {
+            state[i * d + j] += f * err[j];
+        }
+    }
+    // o = S_new^T qhat
+    let mut o = vec![0.0f32; d];
+    for j in 0..d {
+        let mut s = 0.0f32;
+        for i in 0..d {
+            s += state[i * d + j] * qhat[i];
+        }
+        o[j] = s;
+    }
+
+    if let Some(c) = cache.as_mut() {
+        let slot = t * d..(t + 1) * d;
+        c.x1hat[slot.clone()].copy_from_slice(&x1hat);
+        c.xn1[slot.clone()].copy_from_slice(&xn1);
+        c.rstd1[t] = rstd1;
+        c.qhat[slot.clone()].copy_from_slice(&qhat);
+        c.khat[slot.clone()].copy_from_slice(&khat);
+        c.rq[t] = rq;
+        c.rk[t] = rk;
+        c.v[slot.clone()].copy_from_slice(&v);
+        c.beta[t] = beta;
+        c.alpha[t] = alpha;
+        c.o[slot.clone()].copy_from_slice(&o);
+        let dst = &mut c.states_new[t * d * d..(t + 1) * d * d];
+        dst.copy_from_slice(state);
+    }
+
+    let attn = matvec(&o, &lp.wo, d, d);
+    let h1: Vec<f32> = h.iter().zip(attn.iter()).map(|(a, b)| a + b).collect();
+
+    let (x2hat, rstd2) = rms_hat(&h1);
+    let xn2: Vec<f32> = x2hat.iter().zip(lp.n2.iter()).map(|(a, g)| a * g).collect();
+    let a = matvec(&xn2, &lp.w1, d, cfg.ffn);
+    let act: Vec<f32> = a.iter().map(|x| silu(*x)).collect();
+    let f = matvec(&act, &lp.w2, cfg.ffn, d);
+
+    if let Some(c) = cache.as_mut() {
+        let slot = t * d..(t + 1) * d;
+        c.x2hat[slot.clone()].copy_from_slice(&x2hat);
+        c.xn2[slot.clone()].copy_from_slice(&xn2);
+        c.rstd2[t] = rstd2;
+        c.ffn_a[t * cfg.ffn..(t + 1) * cfg.ffn].copy_from_slice(&a);
+    }
+
+    h1.iter().zip(f.iter()).map(|(x, y)| x + y).collect()
+}
+
+/// Forward over a token sequence. Returns full logits [T][vocab], plus
+/// a cache when `want_cache` (training). States start at zero.
+pub fn forward_sequence(
+    params: &Params,
+    cfg: &Config,
+    tokens: &[u32],
+    want_cache: bool,
+) -> (Vec<f32>, Option<SeqCache>) {
+    let t_len = tokens.len();
+    let d = cfg.d;
+    let mut states: Vec<Vec<f32>> = (0..cfg.layers).map(|_| vec![0.0; d * d]).collect();
+    let mut layer_caches: Vec<LayerCache> = if want_cache {
+        (0..cfg.layers)
+            .map(|_| LayerCache::zeros(t_len, d, cfg.ffn))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut logits = vec![0.0f32; t_len * cfg.vocab];
+    let mut xhat_final = vec![0.0f32; t_len * d];
+    let mut xn_final = vec![0.0f32; t_len * d];
+    let mut rstd_final = vec![0.0f32; t_len];
+
+    for t in 0..t_len {
+        let id = tokens[t] as usize;
+        let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
+        for l in 0..cfg.layers {
+            if want_cache {
+                let c = &mut layer_caches[l];
+                h = layer_step(cfg, &params.layers[l], &h, &mut states[l], Some(c), t);
+            } else {
+                h = layer_step(cfg, &params.layers[l], &h, &mut states[l], None, t);
+            }
+        }
+        let (xhat, rstd) = rms_hat(&h);
+        let xn: Vec<f32> = xhat
+            .iter()
+            .zip(params.final_norm.iter())
+            .map(|(a, g)| a * g)
+            .collect();
+        if want_cache {
+            xhat_final[t * d..(t + 1) * d].copy_from_slice(&xhat);
+            xn_final[t * d..(t + 1) * d].copy_from_slice(&xn);
+            rstd_final[t] = rstd;
+        }
+        // Tied head.
+        for vid in 0..cfg.vocab {
+            let row = &params.emb[vid * d..(vid + 1) * d];
+            logits[t * cfg.vocab + vid] = dot(row, &xn);
+        }
+    }
+    let cache = if want_cache {
+        Some(SeqCache {
+            layers: layer_caches,
+            xhat_final,
+            xn_final,
+            rstd_final,
+        })
+    } else {
+        None
+    };
+    (logits, cache)
+}
+
+/// Cross-entropy (sum, count) over masked target positions, no grads.
+pub fn seq_loss(params: &Params, cfg: &Config, tokens: &[u32], mask: &[u32]) -> (f32, usize) {
+    let (logits, _) = forward_sequence(params, cfg, tokens, false);
+    loss_from_logits(&logits, cfg, tokens, mask)
+}
+
+fn loss_from_logits(logits: &[f32], cfg: &Config, tokens: &[u32], mask: &[u32]) -> (f32, usize) {
+    let mut sum = 0.0f32;
+    let mut n = 0usize;
+    for t in 0..tokens.len().saturating_sub(1) {
+        if mask[t + 1] == 0 {
+            continue;
+        }
+        let row = &logits[t * cfg.vocab..(t + 1) * cfg.vocab];
+        let target = tokens[t + 1] as usize;
+        sum += -log_softmax_at(row, target);
+        n += 1;
+    }
+    (sum, n)
+}
+
+fn log_softmax_at(row: &[f32], target: usize) -> f32 {
+    let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let denom: f32 = row.iter().map(|x| (x - m).exp()).sum();
+    (row[target] - m) - denom.ln()
+}
+
+// ---------------------------------------------------------------- backward
+
+pub fn zero_grads(cfg: &Config) -> Params {
+    let mut g = Params::zeros(cfg);
+    // Gains are handled as zero-initialized accumulators (init is ones
+    // in Params::init, so a zero Params is a correct grads template
+    // apart from bb/ba which are scalars accumulated from zero).
+    for l in &mut g.layers {
+        l.bb = 0.0;
+        l.ba = 0.0;
+    }
+    g
+}
+
+fn layer_backward(
+    cfg: &Config,
+    lp: &LayerParams,
+    gp: &mut LayerParams,
+    cache: &LayerCache,
+    dh: &mut [f32],
+    t_len: usize,
+) {
+    let d = cfg.d;
+    let ffn = cfg.ffn;
+    let mut dstate = vec![0.0f32; d * d]; // grad wrt S at step t+1
+
+    for t in (0..t_len).rev() {
+        let sl = t * d..(t + 1) * d;
+        let dh2: Vec<f32> = dh[sl.clone()].to_vec();
+        let xn1 = &cache.xn1[sl.clone()];
+        let xn2 = &cache.xn2[sl.clone()];
+        let x1hat = &cache.x1hat[sl.clone()];
+        let x2hat = &cache.x2hat[sl.clone()];
+        let qhat = &cache.qhat[sl.clone()];
+        let khat = &cache.khat[sl.clone()];
+        let v = &cache.v[sl.clone()];
+        let o = &cache.o[sl.clone()];
+        let beta = cache.beta[t];
+        let alpha = cache.alpha[t];
+        let s_prev = &cache.states_prev[t * d * d..(t + 1) * d * d];
+        let s_new = &cache.states_new[t * d * d..(t + 1) * d * d];
+
+        // ---- FFN branch (df flows straight from dh2)
+        let a_pre = &cache.ffn_a[t * ffn..(t + 1) * ffn];
+        let act: Vec<f32> = a_pre.iter().map(|x| silu(*x)).collect();
+        outer_accum(&mut gp.w2, &act, &dh2, d);
+        let mut da = matvec_t(&dh2, &lp.w2, ffn, d);
+        for i in 0..ffn {
+            da[i] *= silu_grad(a_pre[i]);
+        }
+        outer_accum(&mut gp.w1, xn2, &da, ffn);
+        let dxn2 = matvec_t(&da, &lp.w1, d, ffn);
+
+        // ---- RMS2 backward -> grad wrt h1 (plus residual dh2)
+        let dh1_norm = rms_backward(&dxn2, x2hat, cache.rstd2[t], &lp.n2, &mut gp.n2);
+        let dh1: Vec<f32> = dh2
+            .iter()
+            .zip(dh1_norm.iter())
+            .map(|(a, b)| a + b)
+            .collect();
+
+        // ---- Attention output projection
+        outer_accum(&mut gp.wo, o, &dh1, d);
+        let do_vec = matvec_t(&dh1, &lp.wo, d, d);
+
+        // ---- Delta recurrence backward. G = dS (starts as carry).
+        let mut g = dstate;
+        let mut dqhat = vec![0.0f32; d];
+        for i in 0..d {
+            let mut s = 0.0f32;
+            for j in 0..d {
+                g[i * d + j] += qhat[i] * do_vec[j];
+                s += do_vec[j] * s_new[i * d + j];
+            }
+            dqhat[i] = s;
+        }
+        // err = v - alpha * Sprev^T khat
+        let mut err = vec![0.0f32; d];
+        for j in 0..d {
+            let mut pred = 0.0f32;
+            for i in 0..d {
+                pred += alpha * s_prev[i * d + j] * khat[i];
+            }
+            err[j] = v[j] - pred;
+        }
+        let mut dbeta = 0.0f32;
+        let mut derr = vec![0.0f32; d];
+        for j in 0..d {
+            let mut s = 0.0f32;
+            for i in 0..d {
+                s += g[i * d + j] * khat[i];
+            }
+            derr[j] = beta * s;
+        }
+        for i in 0..d {
+            for j in 0..d {
+                dbeta += g[i * d + j] * khat[i] * err[j];
+            }
+        }
+        let dv = derr.clone();
+        let mut dkhat = vec![0.0f32; d];
+        for i in 0..d {
+            let mut s_update = 0.0f32;
+            let mut s_pred = 0.0f32;
+            for j in 0..d {
+                s_update += g[i * d + j] * err[j];
+                s_pred += derr[j] * alpha * s_prev[i * d + j];
+            }
+            dkhat[i] = beta * s_update - s_pred;
+        }
+        // dSdec = G - outer(khat, derr); dalpha = <dSdec, Sprev>; carry = alpha*dSdec
+        let mut dalpha = 0.0f32;
+        let mut next_dstate = vec![0.0f32; d * d];
+        for i in 0..d {
+            for j in 0..d {
+                let dsdec = g[i * d + j] - khat[i] * derr[j];
+                dalpha += dsdec * s_prev[i * d + j];
+                next_dstate[i * d + j] = alpha * dsdec;
+            }
+        }
+        dstate = next_dstate;
+
+        // ---- Gates
+        let mut dxn1 = vec![0.0f32; d];
+        let dzb = dbeta * beta * (1.0 - beta);
+        gp.bb += dzb;
+        let dza = dalpha * alpha * (1.0 - alpha);
+        gp.ba += dza;
+        for i in 0..d {
+            gp.wb[i] += dzb * xn1[i];
+            gp.wa[i] += dza * xn1[i];
+            dxn1[i] += dzb * lp.wb[i] + dza * lp.wa[i];
+        }
+
+        // ---- q/k l2 backward, then projections
+        let dq = l2_backward(&dqhat, qhat, cache.rq[t]);
+        let dk = l2_backward(&dkhat, khat, cache.rk[t]);
+        outer_accum(&mut gp.wq, xn1, &dq, d);
+        outer_accum(&mut gp.wk, xn1, &dk, d);
+        outer_accum(&mut gp.wv, xn1, &dv, d);
+        let dx_q = matvec_t(&dq, &lp.wq, d, d);
+        let dx_k = matvec_t(&dk, &lp.wk, d, d);
+        let dx_v = matvec_t(&dv, &lp.wv, d, d);
+        for i in 0..d {
+            dxn1[i] += dx_q[i] + dx_k[i] + dx_v[i];
+        }
+
+        // ---- RMS1 backward + residual identity (h1 = h + attn)
+        let dh_norm = rms_backward(&dxn1, x1hat, cache.rstd1[t], &lp.n1, &mut gp.n1);
+        for i in 0..d {
+            dh[t * d + i] = dh_norm[i] + dh1[i];
+        }
+    }
+}
+
+/// Forward+backward for one sequence. Returns (loss_sum, n_targets).
+/// Gradients accumulate into `grads`, scaled by `scale` (pass
+/// 1/(n_targets * batch_weight) style scaling from the caller via the
+/// dlogits scale computed here as `inv_n`).
+pub fn loss_and_grads(
+    params: &Params,
+    cfg: &Config,
+    tokens: &[u32],
+    mask: &[u32],
+    grads: &mut Params,
+    inv_n: f32,
+) -> (f32, usize) {
+    let d = cfg.d;
+    let t_len = tokens.len();
+    let (logits, cache) = forward_sequence(params, cfg, tokens, true);
+    let cache = cache.expect("cache requested");
+    let (loss_sum, n) = loss_from_logits(&logits, cfg, tokens, mask);
+    if n == 0 {
+        return (0.0, 0);
+    }
+
+    // dlogits + head grads + final-norm input grads.
+    let mut dh = vec![0.0f32; t_len * d];
+    let mut dxn_final = vec![0.0f32; t_len * d];
+    for t in 0..t_len.saturating_sub(1) {
+        if mask[t + 1] == 0 {
+            continue;
+        }
+        let row = &logits[t * cfg.vocab..(t + 1) * cfg.vocab];
+        let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let denom: f32 = row.iter().map(|x| (x - m).exp()).sum();
+        let target = tokens[t + 1] as usize;
+        let xn = &cache.xn_final[t * d..(t + 1) * d];
+        let mut dlog = vec![0.0f32; cfg.vocab];
+        for (j, dj) in dlog.iter_mut().enumerate() {
+            let p = (row[j] - m).exp() / denom;
+            *dj = (p - if j == target { 1.0 } else { 0.0 }) * inv_n;
+        }
+        for (j, dj) in dlog.iter().enumerate() {
+            if *dj == 0.0 {
+                continue;
+            }
+            let erow = &params.emb[j * d..(j + 1) * d];
+            for i in 0..d {
+                grads.emb[j * d + i] += dj * xn[i];
+                dxn_final[t * d + i] += dj * erow[i];
+            }
+        }
+    }
+    // Final RMSNorm backward (per position).
+    for t in 0..t_len {
+        let sl = t * d..(t + 1) * d;
+        let dxn_t: Vec<f32> = dxn_final[sl.clone()].to_vec();
+        let xhat_t: Vec<f32> = cache.xhat_final[sl.clone()].to_vec();
+        let dx = rms_backward(
+            &dxn_t,
+            &xhat_t,
+            cache.rstd_final[t],
+            &params.final_norm,
+            &mut grads.final_norm,
+        );
+        dh[sl].copy_from_slice(&dx);
+    }
+    // Embedding input grads (scatter) are added after the layer stack
+    // backward has produced grads wrt the embedding output per position:
+    // dh currently holds grad wrt last layer output = embedding output
+    // of the FIRST layer input? No: dh is grad wrt residual stream
+    // entering layer 0 after backward through all layers (each layer
+    // backward consumed its block output grad). Embedding scatter below.
+    for l in (0..cfg.layers).rev() {
+        layer_backward(
+            cfg,
+            &params.layers[l],
+            &mut grads.layers[l],
+            &cache.layers[l],
+            &mut dh,
+            t_len,
+        );
+    }
+    for t in 0..t_len {
+        let id = tokens[t] as usize;
+        for i in 0..d {
+            grads.emb[id * d + i] += dh[t * d + i];
+        }
+    }
+    (loss_sum, n)
+}
+
+// ---------------------------------------------------------------- optimizer
+
+pub struct Adam {
+    pub m: Params,
+    pub v: Params,
+    pub t: usize,
+}
+
+impl Adam {
+    pub fn new(cfg: &Config) -> Adam {
+        Adam {
+            m: Params::zeros(cfg),
+            v: Params::zeros(cfg),
+            t: 0,
+        }
+    }
+
+    pub fn step(&mut self, params: &mut Params, grads: &Params, lr: f32, wd: f32) {
+        self.t += 1;
+        let b1 = 0.9f32;
+        let b2 = 0.999f32;
+        let bc1 = 1.0 - b1.powi(self.t as i32);
+        let bc2 = 1.0 - b2.powi(self.t as i32);
+        let upd = |p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], apply_wd: bool| {
+            for i in 0..p.len() {
+                m[i] = b1 * m[i] + (1.0 - b1) * g[i];
+                v[i] = b2 * v[i] + (1.0 - b2) * g[i] * g[i];
+                let mh = m[i] / bc1;
+                let vh = v[i] / bc2;
+                let decay = if apply_wd { wd * lr * p[i] } else { 0.0 };
+                p[i] -= lr * mh / (vh.sqrt() + 1e-8) + decay;
+            }
+        };
+        upd(
+            &mut params.emb,
+            &grads.emb,
+            &mut self.m.emb,
+            &mut self.v.emb,
+            true,
+        );
+        upd(
+            &mut params.final_norm,
+            &grads.final_norm,
+            &mut self.m.final_norm,
+            &mut self.v.final_norm,
+            false,
+        );
+        for l in 0..cfg_layers(params) {
+            let (lp, gp, mp, vp) = (
+                &mut params.layers[l],
+                &grads.layers[l],
+                &mut self.m.layers[l],
+                &mut self.v.layers[l],
+            );
+            upd(&mut lp.wq, &gp.wq, &mut mp.wq, &mut vp.wq, true);
+            upd(&mut lp.wk, &gp.wk, &mut mp.wk, &mut vp.wk, true);
+            upd(&mut lp.wv, &gp.wv, &mut mp.wv, &mut vp.wv, true);
+            upd(&mut lp.wo, &gp.wo, &mut mp.wo, &mut vp.wo, true);
+            upd(&mut lp.wb, &gp.wb, &mut mp.wb, &mut vp.wb, false);
+            upd(&mut lp.wa, &gp.wa, &mut mp.wa, &mut vp.wa, false);
+            upd(&mut lp.n1, &gp.n1, &mut mp.n1, &mut vp.n1, false);
+            upd(&mut lp.w1, &gp.w1, &mut mp.w1, &mut vp.w1, true);
+            upd(&mut lp.w2, &gp.w2, &mut mp.w2, &mut vp.w2, true);
+            upd(&mut lp.n2, &gp.n2, &mut mp.n2, &mut vp.n2, false);
+            // Scalar biases.
+            for (p, g, m, v) in [
+                (&mut lp.bb, gp.bb, &mut mp.bb, &mut vp.bb),
+                (&mut lp.ba, gp.ba, &mut mp.ba, &mut vp.ba),
+            ] {
+                *m = b1 * *m + (1.0 - b1) * g;
+                *v = b2 * *v + (1.0 - b2) * g * g;
+                let mh = *m / bc1;
+                let vh = *v / bc2;
+                *p -= lr * mh / (vh.sqrt() + 1e-8);
+            }
+        }
+    }
+}
+
+fn cfg_layers(p: &Params) -> usize {
+    p.layers.len()
+}
+
+fn sum_sq(v: &[f32]) -> f32 {
+    v.iter().map(|x| x * x).sum()
+}
+
+pub fn grad_norm(g: &Params) -> f32 {
+    let mut s = sum_sq(&g.emb) + sum_sq(&g.final_norm);
+    for l in &g.layers {
+        s += sum_sq(&l.wq)
+            + sum_sq(&l.wk)
+            + sum_sq(&l.wv)
+            + sum_sq(&l.wo)
+            + sum_sq(&l.wb)
+            + sum_sq(&l.wa)
+            + l.bb * l.bb
+            + l.ba * l.ba
+            + sum_sq(&l.n1)
+            + sum_sq(&l.w1)
+            + sum_sq(&l.w2)
+            + sum_sq(&l.n2);
+    }
+    s.sqrt()
+}
+
+pub fn scale_grads(g: &mut Params, factor: f32) {
+    let scale_slice = |v: &mut [f32]| {
+        for x in v.iter_mut() {
+            *x *= factor;
+        }
+    };
+    scale_slice(&mut g.emb);
+    scale_slice(&mut g.final_norm);
+    for l in &mut g.layers {
+        scale_slice(&mut l.wq);
+        scale_slice(&mut l.wk);
+        scale_slice(&mut l.wv);
+        scale_slice(&mut l.wo);
+        scale_slice(&mut l.wb);
+        scale_slice(&mut l.wa);
+        scale_slice(&mut l.n1);
+        scale_slice(&mut l.w1);
+        scale_slice(&mut l.w2);
+        scale_slice(&mut l.n2);
+        l.bb *= factor;
+        l.ba *= factor;
+    }
+}
+
+// ---------------------------------------------------------------- generation
+
+pub struct GenState {
+    pub states: Vec<Vec<f32>>,
+}
+
+impl GenState {
+    pub fn new(cfg: &Config) -> GenState {
+        GenState {
+            states: (0..cfg.layers).map(|_| vec![0.0; cfg.d * cfg.d]).collect(),
+        }
+    }
+}
+
+/// One-token forward for generation. Returns logits for the next token.
+pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenState) -> Vec<f32> {
+    let d = cfg.d;
+    let id = token as usize;
+    let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
+    for l in 0..cfg.layers {
+        h = layer_step(cfg, &params.layers[l], &h, &mut state.states[l], None, 0);
+    }
+    let (xhat, _) = rms_hat(&h);
+    let xn: Vec<f32> = xhat
+        .iter()
+        .zip(params.final_norm.iter())
+        .map(|(a, g)| a * g)
+        .collect();
+    (0..cfg.vocab)
+        .map(|vid| dot(&params.emb[vid * d..(vid + 1) * d], &xn))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_cfg() -> Config {
+        Config {
+            vocab: 13,
+            d: 8,
+            layers: 2,
+            ffn: 16,
+        }
+    }
+
+    #[test]
+    fn gradient_check() {
+        let cfg = tiny_cfg();
+        let mut rng = Rng::new(42);
+        let mut params = Params::init(&cfg, &mut rng);
+        let tokens: Vec<u32> = vec![1, 5, 7, 3, 9, 2];
+        let mask: Vec<u32> = vec![0, 1, 1, 0, 1, 1];
+        let (loss_sum, n) = seq_loss(&params, &cfg, &tokens, &mask);
+        assert!(n > 0 && loss_sum.is_finite());
+
+        let mut grads = zero_grads(&cfg);
+        let inv_n = 1.0 / n as f32;
+        let (ls, _n2) = loss_and_grads(&params, &cfg, &tokens, &mask, &mut grads, inv_n);
+        assert!((ls - loss_sum).abs() < 1e-4, "{ls} vs {loss_sum}");
+
+        // Numeric central differences on selected parameters.
+        let eps = 1e-2f32;
+        let mut check = |get: &mut dyn FnMut(&Params) -> f32,
+                         set: &mut dyn FnMut(&mut Params, f32),
+                         analytic: f32,
+                         label: &str| {
+            let orig = get(&params);
+            set(&mut params, orig + eps);
+            let (lp, _) = seq_loss(&params, &cfg, &tokens, &mask);
+            set(&mut params, orig - eps);
+            let (lm, _) = seq_loss(&params, &cfg, &tokens, &mask);
+            set(&mut params, orig);
+            let numeric = ((lp - lm) / (2.0 * eps)) * inv_n;
+            let diff = (numeric - analytic).abs();
+            assert!(
+                diff < 0.02 + 0.25 * numeric.abs().max(analytic.abs()),
+                "{label}: numeric {numeric} analytic {analytic} diff {diff}"
+            );
+        };
+        check(
+            &mut |p: &Params| p.emb[5 * 8 + 3],
+            &mut |p: &mut Params, v: f32| p.emb[5 * 8 + 3] = v,
+            grads.emb[5 * 8 + 3],
+            "emb[5,3]",
+        );
+        check(
+            &mut |p: &Params| p.layers[0].wq[3 * 8 + 2],
+            &mut |p: &mut Params, v: f32| p.layers[0].wq[3 * 8 + 2] = v,
+            grads.layers[0].wq[3 * 8 + 2],
+            "l0.wq[3,2]",
+        );
+        check(
+            &mut |p: &Params| p.layers[1].wb[4],
+            &mut |p: &mut Params, v: f32| p.layers[1].wb[4] = v,
+            grads.layers[1].wb[4],
+            "l1.wb[4]",
+        );
+        check(
+            &mut |p: &Params| p.layers[0].ba,
+            &mut |p: &mut Params, v: f32| p.layers[0].ba = v,
+            grads.layers[0].ba,
+            "l0.ba",
+        );
+        check(
+            &mut |p: &Params| p.layers[1].w1[2 * 16 + 5],
+            &mut |p: &mut Params, v: f32| p.layers[1].w1[2 * 16 + 5] = v,
+            grads.layers[1].w1[2 * 16 + 5],
+            "l1.w1[2,5]",
+        );
+        check(
+            &mut |p: &Params| p.final_norm[1],
+            &mut |p: &mut Params, v: f32| p.final_norm[1] = v,
+            grads.final_norm[1],
+            "final_norm[1]",
+        );
+        let _ = &mut params;
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        let cfg = tiny_cfg();
+        let mut rng = Rng::new(7);
+        let params = Params::init(&cfg, &mut rng);
+        let tok = Tokenizer::build(&["hello world test".to_string()], cfg.vocab);
+        let dir = std::env::temp_dir().join(format!("tiny-model-ckpt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("m.bin");
+        params.save(&cfg, &tok, &path).expect("save");
+        let (cfg2, back, tok2) = Params::load(&path).expect("load");
+        assert_eq!(cfg2.vocab, cfg.vocab);
+        assert_eq!(back.emb, params.emb);
+        assert_eq!(back.layers[0].wq, params.layers[0].wq);
+        assert_eq!(back.layers[1].ba, params.layers[1].ba);
+        assert_eq!(tok2.vocab, tok.vocab);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gen_step_runs() {
+        let cfg = tiny_cfg();
+        let mut rng = Rng::new(3);
+        let params = Params::init(&cfg, &mut rng);
+        let mut st = GenState::new(&cfg);
+        let logits = step_token(&params, &cfg, BOS_ID_FOR_TEST, &mut st);
+        assert_eq!(logits.len(), cfg.vocab);
+        assert!(logits.iter().all(|x| x.is_finite()));
+    }
+
+    const BOS_ID_FOR_TEST: u32 = 1;
+}

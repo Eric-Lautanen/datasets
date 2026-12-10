@@ -584,13 +584,17 @@ fn layer_step(
     h1.iter().zip(f.iter()).map(|(x, y)| x + y).collect()
 }
 
-/// Forward over a token sequence. Returns full logits [T][vocab], plus
-/// a cache when `want_cache` (training). States start at zero.
+/// Forward over a token sequence. Returns logits [T][vocab] (rows for
+/// non-target positions stay zero when `logit_mask` is given: only
+/// positions whose NEXT token is a training target get computed,
+/// which is most of the head cost at large vocab), plus a cache when
+/// `want_cache` (training). States start at zero.
 pub fn forward_sequence(
     params: &Params,
     cfg: &Config,
     tokens: &[u32],
     want_cache: bool,
+    logit_mask: Option<&[u32]>,
 ) -> (Vec<f32>, Option<SeqCache>) {
     let t_len = tokens.len();
     let d = cfg.d;
@@ -629,10 +633,16 @@ pub fn forward_sequence(
             xn_final[t * d..(t + 1) * d].copy_from_slice(&xn);
             rstd_final[t] = rstd;
         }
-        // Tied head.
-        for vid in 0..cfg.vocab {
-            let row = &params.emb[vid * d..(vid + 1) * d];
-            logits[t * cfg.vocab + vid] = dot(row, &xn);
+        // Tied head, only where a target follows (see doc comment).
+        let want_logits = match logit_mask {
+            None => true,
+            Some(m) => t + 1 < tokens.len() && m[t + 1] == 1,
+        };
+        if want_logits {
+            for vid in 0..cfg.vocab {
+                let row = &params.emb[vid * d..(vid + 1) * d];
+                logits[t * cfg.vocab + vid] = dot(row, &xn);
+            }
         }
     }
     let cache = if want_cache {
@@ -650,7 +660,7 @@ pub fn forward_sequence(
 
 /// Cross-entropy (sum, count) over masked target positions, no grads.
 pub fn seq_loss(params: &Params, cfg: &Config, tokens: &[u32], mask: &[u32]) -> (f32, usize) {
-    let (logits, _) = forward_sequence(params, cfg, tokens, false);
+    let (logits, _) = forward_sequence(params, cfg, tokens, false, Some(mask));
     loss_from_logits(&logits, cfg, tokens, mask)
 }
 
@@ -844,7 +854,7 @@ pub fn loss_and_grads(
 ) -> (f32, usize) {
     let d = cfg.d;
     let t_len = tokens.len();
-    let (logits, cache) = forward_sequence(params, cfg, tokens, true);
+    let (logits, cache) = forward_sequence(params, cfg, tokens, true, Some(mask));
     let cache = cache.expect("cache requested");
     let (loss_sum, n) = loss_from_logits(&logits, cfg, tokens, mask);
     if n == 0 {

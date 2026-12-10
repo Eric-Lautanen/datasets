@@ -12,7 +12,7 @@
     "thinking"
   ],
   "default_target_rows": 400,
-  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key only if row_schema gains it (same gate as english/).",
+  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key is enabled (same rule as english/).",
   "rules": {
     "assistant_words_min": 8,
     "assistant_words_max": 30,

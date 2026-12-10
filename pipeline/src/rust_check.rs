@@ -351,13 +351,23 @@ fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
         .truncate(true)
         .open(&lock)
         .map_err(|e| format!("cannot open clippy lock {}: {e}", lock.display()))?;
-    match f.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Err("clippy cache is locked by another check-rust run".into());
-        }
-        Err(std::fs::TryLockError::Error(e)) => {
-            return Err(format!("cannot lock clippy cache {}: {e}", lock.display()));
+    // Wait for the cache lock (a whole check-rust run holds it), but
+    // never steal it: the OS releases the lock when the holder dies,
+    // so polling try_lock serializes runners without the old
+    // stale-break hazard.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match f.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("clippy cache is locked by another check-rust run".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock clippy cache {}: {e}", lock.display()));
+            }
         }
     }
     let guard = ClippyGuard {

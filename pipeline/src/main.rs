@@ -153,6 +153,9 @@ fn cmd_voice(cli: &Cli) -> i32 {
         }
     };
     print_capped(&report.findings, 40, "findings");
+    for file in &report.formula_files {
+        println!("WARN {file}");
+    }
     println!(
         "{}: {} rows, slop {}, style {}, echo gaps {}, formula files {}",
         cli.english.display(),

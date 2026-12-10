@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running `models\target\release\model.exe train --data models/runs/v13 --out models/runs/v13/model --epochs 48`
+dynamic shape: train_tokens=4825518 epochs=48 target_params=241275 chosen d=64 layers=4 params=263240
+train: vocab 1024 d 64 layers 4 params 263240 train_rows 32867 held_rows 2468 epochs 48 workers 8
+epoch 1 train_loss 2.7006 heldout_macro 2.0428 lr 0.002063
+epoch 2 train_loss 1.8001 heldout_macro 1.8175 lr 0.002999
+epoch 3 train_loss 1.6258 heldout_macro 1.7084 lr 0.002993
+epoch 4 train_loss 1.5315 heldout_macro 1.6230 lr 0.002980
+epoch 5 train_loss 1.4733 heldout_macro 1.5844 lr 0.002962

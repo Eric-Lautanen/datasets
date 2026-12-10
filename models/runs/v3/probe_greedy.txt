@@ -1,0 +1,49 @@
+# probe models\runs\v3\model_best.bin tokens=24 temp=0 rep_penalty=1.15
+
+## 1
+prompt: hello, how are you today?
+assistant: a good, and the function is stored or the 
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the function is a copy, so the value stays the file, 
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a good, and the function is strow the file, 
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: the stack is not aster and the mings.
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the stack is small, so the file stays the same commit? 
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a if it is a name, and the stored 
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the stack is not ashers, so the mont
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a stack is small, so the value keeps the first of the
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: the stack is not ashers, so the mont
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: if the meaths the file, so the same commit 
+
+## 11
+prompt: what is a closure in rust?
+assistant: a good, and the function is strow the file, 
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the function is a name, and the value keeps the first of

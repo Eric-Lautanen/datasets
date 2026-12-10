@@ -1,0 +1,83 @@
+# probe models\runs\v4\model_best.bin tokens=24 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: a good time, the part is still sepling. 
+
+## 2
+prompt: thanks, that fixed it.
+assistant: good, the test is a dest. what is a c
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a stack is one character, so the compiler checks and the p
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: a name means the value and preching in a
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the file is not a ster. the code and the 
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a good time, the part is not explit. the
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: 
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a closure is a value, so the test is a ste
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: 
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: 
+
+## 11
+prompt: what is a closure in rust?
+assistant: a name means the value and the same change, so the error
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: a name in text means the value and the error into a 
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the first, then check the test is a ster. the
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: a quick question is still as the value, and the pre
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the lane is the story, and the test 
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: 
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: 
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the first is not explits, and the test is
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a good variable is not a ster. a new value 
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: a name with a value, so the test is a ste
+
+empty: 5/20 prompts answered with silence

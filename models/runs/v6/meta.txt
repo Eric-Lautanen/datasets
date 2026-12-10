@@ -1,0 +1,9 @@
+vocab=4096
+train_rows=2806
+held_rows=209
+train_tokens=216281
+held_tokens=14660
+suggest_d=96
+suggest_layers=6
+thinking_as_target=true
+held_source=frozen-generated

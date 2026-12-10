@@ -1,0 +1,71 @@
+# probe models/runs/v12/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: a missing alert is fine for me, so what is the next one?
+tokens: 31 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the failing is fixed, so what does the depth say the next one or the one?
+tokens: 43 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is the borrow of the borrow of the borrow of the borrow of the owner is contracted.
+tokens: 47 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: sort the keys by the map and the map returns the map of the map of the map and the map returns the co
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler variable is the same value in the file, so the compiler can be set.
+tokens: 35 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+assistant: ship the var and the delay is the next person for the next person together.
+tokens: 46 specials: 0 ended_eos: true
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: two visitor in the same array and the second of the same value is the same payment.
+`
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: the alignment is the value and the round one or the copy.
+```rust
+fn main
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the product first, then run the passeng for the next max and the paylo
+tokens: 48 specials: 0 ended_eos: false
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the two counts share the same count and the second of the first one of the second of the second start.
+`
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure takes the closure and the closure returns the value in the context.
+```rust
+fn main() {
+
+tokens: 48 specials: 0 ended_eos: false
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the promise gives the number and the value is the type, so the value is clean.
+```rust
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/12 prompts answered with silence

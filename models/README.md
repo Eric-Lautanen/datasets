@@ -115,6 +115,20 @@ macro loss (`--split train` for the train side).
   grew 435 → 610 → 715 rows and shape shrank; the next gains are
   data volume and longer multi-turn/thinking rows (buffy's plan),
   then a ~35k-param shape at vocab 768 (v4 candidate).
+- V4 (936 rows, d32/L2): best heldout 2.3315 on its own held set (not
+  comparable across snapshots; heldout sets differed until v6 froze ids).
+- V5 (1553 rows, vocab 4096, d16/L2): packing fix (no trailing SEP
+  before EOS) took probe empties from 5/20 to 0/20.
+- V6 (3015 rows, frozen held 209, thinking-as-target, dynamic d48/L1 =
+  224,498 params): best heldout 2.5173 (en 2.61 n=176, rs 2.01 n=33);
+  depth-1 shape was the flaw — dynamic grid now floors layers >= 3.
+- V7 (4509 rows: 4300 train / 209 frozen held, 407,349 train tokens,
+  vocab 4096, thinking-as-target, dynamic d64/L3 = 410,438 params,
+  20-epoch cosine, 8 parallel workers): best heldout **2.2910 @ epoch
+  7** (en 2.43 n=176, rs 1.55 n=33), then overfits to 2.6738 by epoch
+  20. Probe20: empties 0/20, specials 0, real-word sentences with EOS
+  endings, still topic-attractor prone. Lesson: ~7 epochs at this
+  scale; next runs use fewer epochs (8-12) and --vocab 2048.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

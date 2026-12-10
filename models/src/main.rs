@@ -1,6 +1,6 @@
 //! tiny-model: std-only gated DeltaNet trainer + generator.
 //!
-//!   model prepare --data english,rust --out runs/v1 [--vocab 1024]
+//!   model prepare --data data/english,data/rust --out runs/v1 [--vocab 1024]
 //!   model train   --data runs/v1 --out runs/v1/model [--epochs 16]
 //!   model gen     --ckpt runs/v1/model_best.bin --prompt "hello, how are you?"
 //!   model eval    --ckpt runs/v1/model_best.bin --data runs/v1

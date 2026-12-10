@@ -134,8 +134,30 @@ fn collect_paths(paths: &[PathBuf]) -> Result<Vec<Target>, String> {
     Ok(targets)
 }
 
+/// Hermetic child environment: clear everything except the vars the
+/// toolchain itself needs to be found. Without this, `cargo run`
+/// leaks CARGO_MANIFEST_DIR (and friends) into snippet compiles, so
+/// a row using env!("CARGO_MANIFEST_DIR") passes the gate only when
+/// launched via cargo and fails under the bare binary (Fable's find).
+fn hermetic(mut cmd: Command) -> Command {
+    cmd.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "RUSTUP_HOME",
+        "CARGO_HOME",
+        "SYSTEMROOT",
+    ] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd
+}
+
 fn tool_ok(tool: &str) -> bool {
-    Command::new(tool)
+    hermetic(Command::new(tool))
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
@@ -146,7 +168,7 @@ fn first_lines(s: &str, n: usize) -> String {
 }
 
 fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<(), String> {
-    let fmt = Command::new("rustfmt")
+    let fmt = hermetic(Command::new("rustfmt"))
         .args(["--edition", edition, "--check"])
         .arg(src)
         .output()
@@ -163,7 +185,7 @@ fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<
     } else {
         "lib"
     };
-    let compiled = Command::new("rustc")
+    let compiled = hermetic(Command::new("rustc"))
         .args([
             "--edition",
             edition,
@@ -314,7 +336,7 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&bin);
         vec!["--lib".to_string()]
     };
-    let out = Command::new("cargo")
+    let out = hermetic(Command::new("cargo"))
         .args(["clippy", "--manifest-path"])
         .arg(cache_dir.join("Cargo.toml"))
         .args(&target_args)
@@ -337,7 +359,7 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
 /// judges behavior (terminates, exits 0), not printed text.
 fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
     use std::time::{Duration, Instant};
-    let mut child = Command::new(exe)
+    let mut child = hermetic(Command::new(exe))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -438,6 +460,23 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].contains("pub fn one"), "{blocks:?}");
         assert!(blocks[0].contains("/// ```"), "{blocks:?}");
+    }
+
+    #[test]
+    fn child_env_is_hermetic() {
+        // Launcher env (CARGO_MANIFEST_DIR from cargo run) must not
+        // leak into snippet compiles; the toolchain whitelist stays.
+        std::env::set_var("PIPELINE_TEST_LEAK", "1");
+        let cmd = hermetic(Command::new("rustc"));
+        let kept: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        std::env::remove_var("PIPELINE_TEST_LEAK");
+        assert!(!kept.iter().any(|k| k == "PIPELINE_TEST_LEAK"), "{kept:?}");
+        assert!(!kept.iter().any(|k| k == "CARGO_MANIFEST_DIR"), "{kept:?}");
+        assert!(kept.iter().any(|k| k == "PATH"), "{kept:?}");
     }
 
     #[test]

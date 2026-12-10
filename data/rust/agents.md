@@ -25,7 +25,7 @@ you write a row that uses an API newer than 1.100, the gate will catch it.
 
 ```
 data/rust/
-  categories.json      the 100 categories, their files, weights, target sizes
+  categories.json      the categories, their files, weights, target sizes
   agents.md            this file
   <category>.jsonl     one file per category, flat, one row per line
 ```

@@ -12,9 +12,9 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus: 28,015 rows (8,020 Rust, 19,995 English); 3.30M tokens at the last prepare (v11).
-- Model v11: d48 L4, 160,568 params, vocab 1024, 20 epochs.
-- Best heldout 1.5983; probe: not coherent yet, but Rust prompts now open plausible code.
+- Corpus: 30,841 rows (8,838 Rust, 22,003 English); 3.99M tokens at the last prepare (v12).
+- Model v12: d64 L3, 213,830 params, vocab 1024; v11 best heldout 1.5983.
+- Probe: not coherent yet, Rust prompts now open plausible code.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.
@@ -22,8 +22,8 @@ This block is replaced after every training run, not appended; see `agents.md`.
 ## Layout
 
 - `pipeline/` — validation and curation engine (the only door rows enter through)
-- `data/english/` — 100 categories of plain-English programming requests
-- `data/rust/` — 100 categories of std-only Rust, every snippet compiled clean
+- `data/english/` - English categories of plain-English programming requests
+- `data/rust/` - Rust categories, every snippet compiled clean
 - `models/` — tokenizer, gated-DeltaNet trainer, checkpoints, probe bench
 
 Rules, goals, and commands live in [agents.md](agents.md). Short version:

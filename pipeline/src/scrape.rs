@@ -151,7 +151,9 @@ fn sync_all(root: &Path, only: &Option<String>, rep: &mut Report) -> Result<(), 
                         src.display()
                     ));
                 }
-                if !dest.starts_with(root) {
+                let dest_parent = dest.parent().and_then(|p| std::fs::canonicalize(p).ok());
+                let root_canon = std::fs::canonicalize(root).ok();
+                if dest_parent.is_none() || dest_parent != root_canon {
                     return Err(format!(
                         "refusing to remove {} outside repos root {}",
                         dest.display(),
@@ -481,7 +483,7 @@ fn is_item_start(t: &str) -> bool {
     false
 }
 
-fn item_name(item: &str) -> Option<String> {
+fn item_name(item: &str) -> Option<(String, String)> {
     for line in item.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let mut i = 0usize;
@@ -495,7 +497,7 @@ fn item_name(item: &str) -> Option<String> {
                 continue;
             }
             if w == "impl" {
-                return impl_name(&words[i + 1..]);
+                return impl_name(&words[i + 1..]).map(|n| ("impl".to_string(), n));
             }
             if matches!(
                 w,
@@ -504,7 +506,8 @@ fn item_name(item: &str) -> Option<String> {
                 let next = words.get(i + 1)?;
                 let name = next.split(['<', '(', ':', ';', '=']).next().unwrap_or(next);
                 if !name.is_empty() && name.chars().next().is_some_and(|c| c.is_alphabetic()) {
-                    return Some(name.to_string());
+                    let kind = if w == "fn" { "function" } else { w };
+                    return Some((kind.to_string(), name.to_string()));
                 }
             }
             break;
@@ -516,27 +519,50 @@ fn item_name(item: &str) -> Option<String> {
 /// Name for an impl item: `impl<T> Foo<T>` -> "Foo"; `impl Display for X`
 /// -> "Display for X", so trait impls do not all collide on one prompt.
 fn impl_name(rest: &[&str]) -> Option<String> {
-    let clean = |tok: &str| {
-        tok.split(['<', '(', ':', ';', '='])
-            .next()
-            .unwrap_or(tok)
-            .to_string()
+    // Rescan char-wise so a generic group with spaces (`<K, V>`)
+    // is skipped whole by bracket depth, not token by token.
+    let joined = rest.join(" ");
+    let chars: Vec<char> = joined.chars().collect();
+    let mut i = 0usize;
+    let skip_ws = |i: &mut usize| {
+        while *i < chars.len() && chars[*i].is_whitespace() {
+            *i += 1;
+        }
     };
-    let mut idx = 0usize;
-    // Skip generic parameter tokens like `<T>` or `<T, U>`.
-    while idx < rest.len() && rest[idx].starts_with('<') {
-        let tok = rest[idx];
-        idx += 1;
-        if tok.contains('>') {
-            break;
+    let read_word = |start: usize| -> (String, usize) {
+        let mut j = start;
+        while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+            j += 1;
+        }
+        (chars[start..j].iter().collect(), j)
+    };
+    skip_ws(&mut i);
+    if i < chars.len() && chars[i] == '<' {
+        let mut depth = 0i32;
+        while i < chars.len() {
+            match chars[i] {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
         }
     }
-    let first = clean(rest.get(idx)?);
+    skip_ws(&mut i);
+    let (first, after) = read_word(i);
+    i = after;
     if first.is_empty() || !first.chars().next().is_some_and(|c| c.is_alphabetic()) {
         return None;
     }
-    if let Some(for_pos) = rest.iter().position(|w| *w == "for") {
-        let ty = clean(rest.get(for_pos + 1)?);
+    skip_ws(&mut i);
+    let (word, after) = read_word(i);
+    if word == "for" {
+        let mut j = after;
+        skip_ws(&mut j);
+        let (ty, _) = read_word(j);
         if !ty.is_empty() && ty.chars().next().is_some_and(|c| c.is_alphabetic()) {
             return Some(format!("{first} for {ty}"));
         }
@@ -588,8 +614,10 @@ fn split_items(text: &str) -> Vec<(String, String)> {
         }
         if started && depth == 0 && (saw_open || t.ends_with(';')) {
             let item = current.join("\n");
-            if let Some(name) = item_name(&item) {
-                items.push((name, item));
+            if let Some((kind, name)) = item_name(&item) {
+                // Kind rides along in the display name so a struct
+                // and an impl of the same type get different prompts.
+                items.push((format!("{kind} {name}"), item));
             }
             current.clear();
             started = false;
@@ -684,7 +712,21 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             for (category, code, row, label) in cands {
                 selected += 1;
                 rep.selected += 1;
-                match rust_check::check_code_full(&code, &edition, o.clippy) {
+                // A clippy-cache lock timeout is contention, not a
+                // lint failure: retry before counting it gated out.
+                let mut attempt = 0;
+                let checked = loop {
+                    attempt += 1;
+                    match rust_check::check_code_full(&code, &edition, o.clippy) {
+                        Err(e)
+                            if e.starts_with(rust_check::CLIPPY_LOCKED_PREFIX) && attempt <= 6 =>
+                        {
+                            std::thread::sleep(std::time::Duration::from_secs(10));
+                        }
+                        other => break other,
+                    }
+                };
+                match checked {
                     Ok(()) => groups.entry(category).or_default().push(row),
                     Err(e) => rep
                         .gated_out
@@ -749,4 +791,43 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         }
     }
     Ok(rep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{impl_name, item_name};
+
+    #[test]
+    fn impl_name_handles_generics_and_traits() {
+        assert_eq!(impl_name(&["<T>", "Foo<T>"]).as_deref(), Some("Foo"));
+        assert_eq!(
+            impl_name(&["<K,", "V>", "Cache<K,", "V>"]).as_deref(),
+            Some("Cache")
+        );
+        assert_eq!(
+            impl_name(&["Display", "for", "X"]).as_deref(),
+            Some("Display for X")
+        );
+        assert_eq!(
+            impl_name(&["<T>", "Display", "for", "X<T>"]).as_deref(),
+            Some("Display for X")
+        );
+        assert_eq!(impl_name(&["Foo"]).as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn item_name_reports_kind() {
+        assert_eq!(
+            item_name("struct Foo {\n    x: u8,\n}"),
+            Some(("struct".to_string(), "Foo".to_string()))
+        );
+        assert_eq!(
+            item_name("impl Display for Foo {"),
+            Some(("impl".to_string(), "Display for Foo".to_string()))
+        );
+        assert_eq!(
+            item_name("fn helper() {"),
+            Some(("function".to_string(), "helper".to_string()))
+        );
+    }
 }

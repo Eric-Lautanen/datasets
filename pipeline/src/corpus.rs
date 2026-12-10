@@ -16,7 +16,7 @@ use crate::validate::{
     Issue, Row,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -268,20 +268,33 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
             index.entry(sh.as_str()).or_default().push(i);
         }
     }
-    let mut shared: HashMap<(usize, usize), usize> = HashMap::new();
-    for rows in index.values() {
-        if rows.len() < 2 {
-            continue;
-        }
-        for a in 0..rows.len() {
-            for b in (a + 1)..rows.len() {
-                // Index lists are in increasing row order, a < b gives i < j.
-                *shared.entry((rows[a], rows[b])).or_insert(0) += 1;
+    // Count shared shingles per pair against earlier rows only,
+    // with a reusable counter array: memory stays O(rows + touched)
+    // instead of O(pairs), which matters on templated rows whose
+    // shingles appear in thousands of posting lists.
+    let mut counts = vec![0usize; sets.len()];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
+    for (j, set_j) in sets.iter().enumerate() {
+        for sh in set_j {
+            for &i in &index[sh.as_str()] {
+                if i >= j {
+                    continue;
+                }
+                if counts[i] == 0 {
+                    touched.push(i);
+                }
+                counts[i] += 1;
             }
         }
+        for &i in &touched {
+            pairs.push((i, j, counts[i]));
+            counts[i] = 0;
+        }
+        touched.clear();
     }
     let mut out: Vec<(usize, usize, f64)> = Vec::new();
-    for ((i, j), common) in shared {
+    for (i, j, common) in pairs {
         let (la, lb) = (sets[i].len(), sets[j].len());
         let (min, max) = (la.min(lb), la.max(lb));
         if max == 0 || (min as f64) <= threshold * (max as f64) {
@@ -398,7 +411,7 @@ fn corpus_checks(
         by_cat.entry(r.row.category.as_str()).or_default().push(r);
     }
     for (slug, group) in &by_cat {
-        if (group.len() as i64) < rules.min_rows_for_frame_check {
+        if (group.len() as i64) < 10 {
             continue;
         }
         // Opener concentration: first two words of the first user turn.
@@ -568,7 +581,6 @@ pub fn serialize_row(row: &Row) -> String {
 pub const ERR_LOCKED_PREFIX: &str = "corpus locked: ";
 
 pub struct LockGuard {
-    path: PathBuf,
     file: std::fs::File,
 }
 
@@ -611,16 +623,17 @@ impl LockGuard {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let _ = writeln!(f, "{} {secs}", std::process::id());
-        Ok(LockGuard { path, file: f })
+        Ok(LockGuard { file: f })
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        // Unlock before removing so no successor can lock a fresh
-        // file while this inode is still being torn down.
+        // Unlock, but never delete the lock file: unlinking races
+        // with a successor that already opened the old inode, and
+        // two processes can then each believe they hold the lock.
+        // A stale empty file in temp is harmless.
         let _ = self.file.unlock();
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -889,8 +902,13 @@ pub fn add_rows(
         // then write the whole batch in one call so a crash
         // cannot leave half a batch behind.
         let mut buf = String::new();
-        if let Ok(bytes) = std::fs::read(&path) {
-            if matches!(bytes.last(), Some(b) if *b != b'\n') {
+        if let Ok(mut existing) = std::fs::OpenOptions::new().read(true).open(&path) {
+            // Seek to the last byte instead of reading the whole file.
+            let mut last = [0u8; 1];
+            if existing.seek(SeekFrom::End(-1)).is_ok()
+                && existing.read_exact(&mut last).is_ok()
+                && last[0] != b'\n'
+            {
                 buf.push('\n');
             }
         }
@@ -907,6 +925,8 @@ pub fn add_rows(
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         f.flush()
             .map_err(|e| format!("cannot flush {}: {e}", path.display()))?;
+        f.sync_data()
+            .map_err(|e| format!("cannot sync {}: {e}", path.display()))?;
     }
     Ok(AddReport {
         accepted,

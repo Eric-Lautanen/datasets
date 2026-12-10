@@ -460,4 +460,11 @@ mod tests {
         assert_eq!(a[1].as_i64(), Some(-12));
         assert_eq!(stringify(&v), "[0.40,-12,1e3]");
     }
+
+    #[test]
+    fn deeply_nested_input_errors_instead_of_overflowing() {
+        let deep = format!("{}{}", "[".repeat(600), "]".repeat(600));
+        assert!(parse(&deep).is_err());
+        assert!(parse("[[1,[2,[3]]]]").is_ok());
+    }
 }

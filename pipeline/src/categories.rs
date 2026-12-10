@@ -250,10 +250,19 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
         ),
     }
 
-    let default_target_rows = root
-        .get("default_target_rows")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let default_target_rows = match root.get("default_target_rows") {
+        None => 0,
+        Some(v) => match v.as_i64() {
+            Some(x) => x,
+            None => {
+                err(
+                    &mut errors,
+                    "categories.json: default_target_rows must be a whole number".into(),
+                );
+                0
+            }
+        },
+    };
 
     // Rules, with per-field defaults.
     let mut rules = Rules::default();
@@ -587,11 +596,29 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 let description = req_str(&mut errors, &at, cobj, "description")
                     .unwrap_or("")
                     .to_string();
-                let weight = item.get("weight").and_then(Value::as_f64).unwrap_or(0.0);
-                let target_rows = item
-                    .get("target_rows")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(default_target_rows);
+                let weight = match item.get("weight") {
+                    None => 0.0,
+                    Some(v) => match v.as_f64() {
+                        Some(x) => x,
+                        None => {
+                            err(&mut errors, format!("{at}: weight must be a number"));
+                            0.0
+                        }
+                    },
+                };
+                let target_rows = match item.get("target_rows") {
+                    None => default_target_rows,
+                    Some(v) => match v.as_i64() {
+                        Some(x) => x,
+                        None => {
+                            err(
+                                &mut errors,
+                                format!("{at}: target_rows must be a whole number"),
+                            );
+                            default_target_rows
+                        }
+                    },
+                };
                 let mut intents: Vec<String> = Vec::new();
                 match item.get("intents").and_then(Value::as_arr) {
                     Some(list) => {

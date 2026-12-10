@@ -178,11 +178,34 @@ fn has_main_fn(code: &str) -> bool {
         if t.starts_with("//") || t.starts_with('*') || t.starts_with("/*") {
             return false;
         }
-        t.starts_with("fn main(") || t.starts_with("async fn main(")
+        t.starts_with("fn main(")
+            || t.starts_with("pub fn main(")
+            || t.starts_with("async fn main(")
     })
 }
 
 const COMPILE_TIMEOUT_SECS: u64 = 120;
+
+/// Prefix on the clippy-cache contention error, so callers (scrape)
+/// can tell a lock timeout from a real lint failure and retry.
+pub const CLIPPY_LOCKED_PREFIX: &str = "clippy cache locked: ";
+
+/// Kill a timed-out tool and its children (cargo clippy spawns
+/// clippy-driver; killing cargo alone leaves the driver running).
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
 
 /// Run a compile tool with stdout/stderr redirected to files (so a
 /// chatty tool cannot deadlock on a full pipe while we poll), then
@@ -211,6 +234,7 @@ fn run_timed_file(
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 if start.elapsed().as_secs() >= timeout_secs.max(1) {
+                    kill_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!("{what} timed out after {timeout_secs}s"));
@@ -278,7 +302,7 @@ fn check_one(target: &Target, dir: &Path, idx: usize, edition: &str) -> Result<(
     let src = dir.join(format!("snippet_{idx}.rs"));
     std::fs::write(&src, &target.code)
         .map_err(|e| format!("cannot write {}: {e}", src.display()))?;
-    let out_name = if target.code.contains("fn main") {
+    let out_name = if has_main_fn(&target.code) {
         format!("snippet_{idx}.exe")
     } else {
         format!("snippet_{idx}.rlib")
@@ -302,7 +326,7 @@ pub fn check_code_value(code: &str, edition: &str) -> Result<(), String> {
     let result = std::fs::write(&src, code)
         .map_err(|e| format!("cannot write {}: {e}", src.display()))
         .and_then(|()| {
-            let out = if code.contains("fn main") {
+            let out = if has_main_fn(code) {
                 dir.join("snippet.exe")
             } else {
                 dir.join("snippet.rlib")
@@ -326,14 +350,14 @@ pub fn check_code_full(code: &str, edition: &str, use_clippy: bool) -> Result<()
 }
 
 struct ClippyGuard {
-    path: PathBuf,
     file: std::fs::File,
 }
 
 impl Drop for ClippyGuard {
     fn drop(&mut self) {
+        // Unlock, but never delete the lock file (unlink race: a
+        // successor may already hold the old inode open).
         let _ = self.file.unlock();
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -361,7 +385,9 @@ fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
-                    return Err("clippy cache is locked by another check-rust run".into());
+                    return Err(format!(
+                        "{CLIPPY_LOCKED_PREFIX}another check-rust run holds the cache"
+                    ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -370,10 +396,7 @@ fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
             }
         }
     }
-    let guard = ClippyGuard {
-        path: lock,
-        file: f,
-    };
+    let guard = ClippyGuard { file: f };
     let manifest = dir.join("Cargo.toml");
     if !manifest.is_file() {
         std::fs::write(
@@ -408,7 +431,7 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
     // kind are removed so the scratch crate holds one target shape.
     let bin = cache_dir.join("src/bin/snippet.rs");
     let lib = cache_dir.join("src/lib.rs");
-    let target_args: Vec<String> = if code.contains("fn main") {
+    let target_args: Vec<String> = if has_main_fn(code) {
         std::fs::write(&bin, code).map_err(|e| format!("cannot write {}: {e}", bin.display()))?;
         let _ = std::fs::remove_file(&lib);
         vec!["--bin".to_string(), "snippet".to_string()]
@@ -516,7 +539,7 @@ pub fn check_paths(
                 None => Ok(()),
             })
             .and_then(|()| {
-                if use_run && t.code.contains("fn main") {
+                if use_run && has_main_fn(&t.code) {
                     run_timed(&dir.join(format!("snippet_{i}.exe")), run_timeout)
                         .map_err(|e| format!("run: {e}"))
                 } else {
@@ -574,5 +597,16 @@ mod tests {
         let blocks = extract_fences(text);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].contains("fn main"));
+    }
+
+    #[test]
+    fn has_main_fn_ignores_comments_and_strings() {
+        assert!(has_main_fn("fn main() {"));
+        assert!(has_main_fn("pub fn main() {"));
+        assert!(has_main_fn("async fn main() {"));
+        assert!(!has_main_fn("// fn main() {"));
+        assert!(!has_main_fn("/// calls fn main() {"));
+        assert!(!has_main_fn("let s = \"fn main()\";"));
+        assert!(!has_main_fn("fn helper() {"));
     }
 }

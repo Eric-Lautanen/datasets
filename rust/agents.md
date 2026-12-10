@@ -70,6 +70,13 @@ In Rust rows the prose sentence names the mechanism, not the hope:
 "spawn a thread per count and join each handle for its answer" is good.
 "threads let your program do many things at once, fast and safe" is slop.
 
+## 3b. Handwritten only (operator law, 2026-12-10)
+
+Every row is written by a person, one at a time, prose and code both. No
+template, no generator, and no script that fills slots to make a row. A script
+may compile and check a rust row. It may not write one. See section 0 of
+`english/agents.md`.
+
 ## 4. Std-only law
 
 - **Standard library only.** Imports are `std::...` or the row's own
@@ -226,6 +233,9 @@ A file is done when it has `target_rows` rows and all of these hold:
 
 ## 9. Do not
 
+- Do not template or script-generate rows. Hand-written rows only: no
+  slot-filling or generator frames (operator ruling, 2026-12-09).
+  Scanners may report on rows; they may not author them.
 - Do not add a row that could sit in any category. Pick the file it teaches.
 - Do not add a second row that says the same thing in different code.
 - Do not add a row to fix a metric. Fix the row that broke it.

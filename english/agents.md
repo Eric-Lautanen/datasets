@@ -16,6 +16,19 @@ not taste.
 
 ---
 
+## 0. Handwritten only (operator law, 2026-12-10)
+
+Every row in this folder is written by a person, one row at a time. No
+template, no generator, no script that emits any part of a row: not the
+question, not the reply, not a frame with slots filled in. A script may read
+rows, count them and check them. It may not write them.
+
+A row that came out of a filler device is not a row, whatever the schema says.
+If the target size is far away, write more rows by hand, or bring the target
+closer. Never fill with machine made text. The evidence in DBllm is that a
+repeated frame teaches the model the frame, and the model then answers with
+the frame instead of the fact.
+
 ## 1. Layout
 
 ```
@@ -274,6 +287,9 @@ A file is done when it has `target_rows` rows and all of these hold:
 
 ## 9. Do not
 
+- Do not template or script-generate rows. Hand-written rows only: no
+  slot-filling, phrase pools, or generator frames (operator ruling,
+  2026-12-09). Scanners may report on rows; they may not author them.
 - Do not add a row that could sit in any category. Pick the file it teaches.
 - Do not add a second row that says the same thing in different words.
 - Do not add a row to fix a metric. Fix the row that broke it.

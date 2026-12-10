@@ -54,7 +54,10 @@ not the goal.
    `check-rust --clippy`. Direct jsonl writes are only for curation
    patches (id renumbering, echo-law rewrites), under a claimed file,
    and re-validated after. Never edit `categories.json` to fit a row;
-   ask the operator.
+   ask the operator. **Hand-written rows only**: no templating,
+   slot-filling, phrase pools, or script generation of dataset content
+   in any lane (operator ruling, 2026-12-09). Scripts may scan and
+   report; they may not author rows.
 4. **Voice law.** Plain, direct, everyday English. A reply answers the
    turn before it and visibly uses the user's own nouns (the echo law,
    worth more than any metric). No metaphors as statements, no

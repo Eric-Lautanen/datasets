@@ -25,7 +25,8 @@ usage:
               [--lr F] [--bsz N] [--seed N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--top-k N] [--rep-penalty F]
-  model probe --ckpt FILE [--tokens N] [--temp F] [--seed N] [--out FILE]
+  model probe --ckpt FILE [--file prompts.txt] [--tokens N] [--temp F]
+              [--seed N] [--out FILE]
   model eval --ckpt FILE --data DIR
   model info --ckpt FILE
 ";
@@ -535,14 +536,39 @@ fn cmd_probe(cli: &Cli) -> i32 {
         }
     };
     let opts = gen_opts(cli);
+    // Prompt suite: --file overrides the built-in set (one prompt per
+    // line, blank lines and #-comments skipped).
+    let prompts: Vec<String> = match cli.get("file") {
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("cannot read {path}: {e}");
+                    return 1;
+                }
+            };
+            let v: Vec<String> = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
+            if v.is_empty() {
+                eprintln!("probe file {path} has no prompts");
+                return 1;
+            }
+            v
+        }
+        None => PROBES.iter().map(|s| s.to_string()).collect(),
+    };
     let mut report = format!(
-        "# probe {} tokens={} temp={} rep_penalty={}\n",
+        "# probe {} tokens={} temp={} rep_penalty={} prompts={}\n",
         Path::new(&ckpt).display(),
         opts.max_tokens,
         opts.temp,
-        opts.rep_penalty
+        opts.rep_penalty,
+        prompts.len()
     );
-    for (i, prompt) in PROBES.iter().enumerate() {
+    for (i, prompt) in prompts.iter().enumerate() {
         let mut rng = Rng::new(seed + i as u64);
         let (thinking, answer) = run_generation(&params, &cfg, &tok, prompt, &opts, &mut rng);
         report.push_str(&format!("\n## {}\nprompt: {}\n", i + 1, prompt));

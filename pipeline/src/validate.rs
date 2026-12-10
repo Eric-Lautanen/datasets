@@ -229,25 +229,57 @@ fn normalize_word(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Word forms count as the same word: `broke` and `broken`, `retries`
-/// and `retry` echo each other. Shared with check-voice so validate
-/// and check-voice judge echo identically.
+/// Word forms count as the same word: `retries` and `retry` echo
+/// each other. Shared with check-voice so validate and check-voice
+/// judge echo identically. Exactly one suffix is stripped
+/// (`strip_suffix`, never repeated trimming), so `needed` keeps
+/// `need` and `classes` keeps `class`, matching their base forms.
 pub fn stem_word(word: &str) -> String {
-    if word.len() > 4 && word.ends_with("ies") {
-        let mut out = word[..word.len() - 3].to_string();
-        out.push('y');
-        return out;
-    }
-    for suffix in ["ing", "ed", "es", "s"] {
-        if word.len() > suffix.len() + 3 && word.ends_with(suffix) {
-            let cut = word.trim_end_matches(suffix);
-            // dropping -> dropp -> drop: a doubled last letter is one letter
-            let bytes = cut.as_bytes();
-            if cut.len() > 4 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
-                return cut[..cut.len() - 1].to_string();
-            }
-            return cut.to_string();
+    if word.len() > 4 {
+        if let Some(base) = word.strip_suffix("ies") {
+            return format!("{base}y");
         }
+    }
+    // Common verb forms whose stem needs the final e restored.
+    if matches!(word, "used" | "using" | "uses") {
+        return "use".to_string();
+    }
+    for suffix in ["ingly", "edly", "ing", "ed"] {
+        if word.len() > suffix.len() + 3 {
+            if let Some(mut cut) = word.strip_suffix(suffix) {
+                let bytes = cut.as_bytes();
+                if cut.len() > 3
+                    && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+                    && !matches!(bytes[bytes.len() - 1], b'e' | b's' | b'l' | b'u')
+                {
+                    cut = &cut[..cut.len() - 1];
+                }
+                return cut.to_string();
+            }
+        }
+    }
+    if word.ends_with("sses")
+        || word.ends_with("ches")
+        || word.ends_with("shes")
+        || word.ends_with("xes")
+        || word.ends_with("zes")
+    {
+        if let Some(base) = word.strip_suffix("es") {
+            return base.to_string();
+        }
+    }
+    if word.len() > 5 && word.ends_with("ses") {
+        if let Some(base) = word.strip_suffix("es") {
+            return base.to_string();
+        }
+    }
+    if word.len() > 3
+        && word.ends_with('s')
+        && !word.ends_with("ss")
+        && !word.ends_with("us")
+        && !word.ends_with("is")
+    {
+        return word[..word.len() - 1].to_string();
     }
     word.to_string()
 }
@@ -267,6 +299,18 @@ pub fn content_words(text: &str) -> BTreeSet<String> {
         .filter(|w| !STOPWORDS.contains(&w.as_str()))
         .map(|w| stem_word(&w))
         .collect()
+}
+
+/// One exchange echo check shared by validate, check-voice, and the
+/// corpus zero-overlap rate: a reply that is itself a question is
+/// exempt (it cannot echo a noun it has not been told yet); other
+/// replies must share a stemmed content word with the user turn.
+pub fn exchange_echo_gap(user: &str, reply: &str) -> bool {
+    if reply.trim_end().ends_with('?') {
+        return false;
+    }
+    let u = content_words(user);
+    !u.is_empty() && content_words(reply).intersection(&u).next().is_none()
 }
 
 /// True when a user turn asks for a definition: `what is ...`,
@@ -1121,18 +1165,14 @@ pub fn validate_row(
     // a noun it has not been told yet (check-voice applies the same
     // exemption, so the gates agree).
     for i in (0..row.turns.len()).step_by(2) {
-        if i + 1 < row.turns.len() && !row.turns[i + 1].1.trim_end().ends_with('?') {
-            let u = content_words(&row.turns[i].1);
-            let a = content_words(&row.turns[i + 1].1);
-            if !u.is_empty() && a.intersection(&u).next().is_none() {
-                warnings.push(Issue::new(
-                    "zero_overlap",
-                    format!(
-                        "exchange {}: reply shares no content word with the user turn",
-                        i / 2
-                    ),
-                ));
-            }
+        if i + 1 < row.turns.len() && exchange_echo_gap(&row.turns[i].1, &row.turns[i + 1].1) {
+            warnings.push(Issue::new(
+                "zero_overlap",
+                format!(
+                    "exchange {}: reply shares no content word with the user turn",
+                    i / 2
+                ),
+            ));
         }
     }
 
@@ -1352,6 +1392,26 @@ mod tests {
         late.turns[1].1 = "you can wait a while, and the delay is the thing to fix later.".into();
         let (_e4, w4) = validate_row(&late, Some("greeting"), None, &Rules::default());
         assert!(!w4.iter().any(|i| i.code == "is_frame"), "{w4:?}");
+    }
+
+    #[test]
+    fn stem_word_pairs_match() {
+        for (a, b) in [
+            ("class", "classes"),
+            ("status", "statuses"),
+            ("process", "processes"),
+            ("access", "accesses"),
+            ("need", "needed"),
+            ("use", "uses"),
+            ("use", "used"),
+            ("use", "using"),
+            ("address", "addresses"),
+            ("retry", "retries"),
+            ("drop", "dropping"),
+            ("stop", "stopped"),
+        ] {
+            assert_eq!(stem_word(a), stem_word(b), "{a} vs {b}");
+        }
     }
 
     #[test]

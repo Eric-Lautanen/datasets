@@ -60,6 +60,7 @@ pub struct Report {
     pub gated_out: Vec<String>,
     pub landed: usize,
     pub skipped: usize,
+    pub failures: usize,
     pub lines: Vec<String>,
     pub skip_reasons: Vec<String>,
 }
@@ -142,6 +143,21 @@ fn sync_all(root: &Path, only: &Option<String>, rep: &mut Report) -> Result<(), 
         let dest = root.join(LOCAL_REPO);
         if src.is_dir() {
             if dest.exists() {
+                let dest_canon = std::fs::canonicalize(&dest).ok();
+                let src_canon = std::fs::canonicalize(&src).ok();
+                if dest_canon.is_some() && dest_canon == src_canon {
+                    return Err(format!(
+                        "refusing to refresh {LOCAL_REPO}: destination equals source {}",
+                        src.display()
+                    ));
+                }
+                if !dest.starts_with(root) {
+                    return Err(format!(
+                        "refusing to remove {} outside repos root {}",
+                        dest.display(),
+                        root.display()
+                    ));
+                }
                 std::fs::remove_dir_all(&dest)
                     .map_err(|e| format!("cannot refresh {}: {e}", dest.display()))?;
             }
@@ -467,19 +483,25 @@ fn is_item_start(t: &str) -> bool {
 
 fn item_name(item: &str) -> Option<String> {
     for line in item.lines() {
-        let mut words = line.split_whitespace();
-        while let Some(w) = words.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let mut i = 0usize;
+        while i < words.len() {
+            let w = words[i];
             if matches!(
                 w,
                 "pub" | "pub(crate)" | "pub(super)" | "pub(self)" | "async" | "unsafe" | "default"
             ) {
+                i += 1;
                 continue;
+            }
+            if w == "impl" {
+                return impl_name(&words[i + 1..]);
             }
             if matches!(
                 w,
-                "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "union" | "impl"
+                "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "union"
             ) {
-                let next = words.next()?;
+                let next = words.get(i + 1)?;
                 let name = next.split(['<', '(', ':', ';', '=']).next().unwrap_or(next);
                 if !name.is_empty() && name.chars().next().is_some_and(|c| c.is_alphabetic()) {
                     return Some(name.to_string());
@@ -489,6 +511,37 @@ fn item_name(item: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Name for an impl item: `impl<T> Foo<T>` -> "Foo"; `impl Display for X`
+/// -> "Display for X", so trait impls do not all collide on one prompt.
+fn impl_name(rest: &[&str]) -> Option<String> {
+    let clean = |tok: &str| {
+        tok.split(['<', '(', ':', ';', '='])
+            .next()
+            .unwrap_or(tok)
+            .to_string()
+    };
+    let mut idx = 0usize;
+    // Skip generic parameter tokens like `<T>` or `<T, U>`.
+    while idx < rest.len() && rest[idx].starts_with('<') {
+        let tok = rest[idx];
+        idx += 1;
+        if tok.contains('>') {
+            break;
+        }
+    }
+    let first = clean(rest.get(idx)?);
+    if first.is_empty() || !first.chars().next().is_some_and(|c| c.is_alphabetic()) {
+        return None;
+    }
+    if let Some(for_pos) = rest.iter().position(|w| *w == "for") {
+        let ty = clean(rest.get(for_pos + 1)?);
+        if !ty.is_empty() && ty.chars().next().is_some_and(|c| c.is_alphabetic()) {
+            return Some(format!("{first} for {ty}"));
+        }
+    }
+    Some(first)
 }
 
 /// Split a file into top-level items (name, text). Brace counting
@@ -591,7 +644,9 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     })?;
     let edition = cats.rules.code_edition.clone();
     let mut rep = Report::default();
-    if o.sync {
+    if o.sync && o.dry_run {
+        println!("dry-run: skipping repo sync");
+    } else if o.sync {
         sync_all(&o.repos_root, &o.only_repo, &mut rep)?;
     }
     let mut groups: BTreeMap<String, Vec<InputRow>> = BTreeMap::new();
@@ -639,7 +694,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         }
         println!("{repo}: selected {selected} candidate(s)");
     }
-    if !groups.is_empty() {
+    if !o.dry_run && !groups.is_empty() {
         std::fs::create_dir_all(&o.generated_dir)
             .map_err(|e| format!("cannot create {}: {e}", o.generated_dir.display()))?;
         for (slug, rows) in &groups {
@@ -682,10 +737,11 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                     ));
                     break;
                 }
-                Err(e) if e.contains("locked") && attempt <= 40 => {
+                Err(e) if e.starts_with(corpus::ERR_LOCKED_PREFIX) && attempt <= 40 => {
                     std::thread::sleep(Duration::from_secs(10));
                 }
                 Err(e) => {
+                    rep.failures += 1;
                     rep.lines.push(format!("{slug}: ADD FAILED {e}"));
                     break;
                 }

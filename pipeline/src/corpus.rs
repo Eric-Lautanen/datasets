@@ -12,13 +12,13 @@
 use crate::categories::{Categories, Rules};
 use crate::json::{self, Value};
 use crate::validate::{
-    content_words, jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate,
-    validate_row, InputRow, Issue, Row,
+    jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate, validate_row, InputRow,
+    Issue, Row,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone)]
 pub struct CorpusRow {
@@ -367,7 +367,7 @@ fn corpus_checks(
         by_cat.entry(r.row.category.as_str()).or_default().push(r);
     }
     for (slug, group) in &by_cat {
-        if (group.len() as i64) < 10 {
+        if (group.len() as i64) < rules.min_rows_for_frame_check {
             continue;
         }
         // Opener concentration: first two words of the first user turn.
@@ -405,9 +405,8 @@ fn corpus_checks(
                 if i + 1 < r.row.turns.len() {
                     total += crate::validate::word_count_prose(&r.row.turns[i + 1].1);
                     n_turns += 1;
-                    let u = content_words(&r.row.turns[i].1);
-                    let a = content_words(&r.row.turns[i + 1].1);
-                    if !u.is_empty() && a.intersection(&u).next().is_none() {
+                    if crate::validate::exchange_echo_gap(&r.row.turns[i].1, &r.row.turns[i + 1].1)
+                    {
                         row_zero = true;
                     }
                 }
@@ -530,15 +529,20 @@ pub fn serialize_row(row: &Row) -> String {
 
 /// RAII lock file, synth2-style stale break at 120s. It lives in the
 /// temp dir, never in english/: agents.md allows no extra files there.
+pub const ERR_LOCKED_PREFIX: &str = "corpus locked: ";
+
 pub struct LockGuard {
     path: PathBuf,
+    file: std::fs::File,
 }
 
 impl LockGuard {
     pub fn acquire(dir: &Path) -> Result<LockGuard, String> {
-        // One lock per corpus directory (hashed into the temp name), so
-        // concurrent adds to the same corpus serialize while independent
-        // corpora and test fixtures never block each other.
+        // One OS advisory lock per corpus directory (hashed into the
+        // temp name), so concurrent adds serialize while independent
+        // corpora never block each other. The OS releases the lock
+        // when the holder dies, so no stale-break logic is needed
+        // and a live holder can never be stolen from.
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -548,44 +552,38 @@ impl LockGuard {
             "datasets-pipeline-add-{:016x}.lock",
             hasher.finish()
         ));
-        for _ in 0..10 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut f) => {
-                    let secs = SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    let _ = writeln!(f, "{} {secs}", std::process::id());
-                    return Ok(LockGuard { path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .unwrap_or(Duration::ZERO);
-                    if age > Duration::from_secs(120) {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    return Err(format!(
-                        "{} is locked (another pipeline add is running; lock breaks after 120s stale)",
-                        path.display()
-                    ));
-                }
-                Err(e) => return Err(format!("cannot create lock {}: {e}", path.display())),
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open lock {}: {e}", path.display()))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "{ERR_LOCKED_PREFIX}{} is locked (another pipeline add is running)",
+                    path.display()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock {}: {e}", path.display()));
             }
         }
-        Err(format!("cannot acquire lock {}", path.display()))
+        let secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "{} {secs}", std::process::id());
+        Ok(LockGuard { path, file: f })
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
+        // Unlock before removing so no successor can lock a fresh
+        // file while this inode is still being torn down.
+        let _ = self.file.unlock();
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -849,15 +847,28 @@ pub fn add_rows(
 
     if !dry_run && !accepted.is_empty() {
         let path = dir.join(&cat_def.file);
+        // A hand-edited file may lack a trailing newline (only a
+        // warning at load); appending straight onto its last row
+        // would fuse two rows into one line. Terminate it first,
+        // then write the whole batch in one call so a crash
+        // cannot leave half a batch behind.
+        let mut buf = String::new();
+        if let Ok(bytes) = std::fs::read(&path) {
+            if matches!(bytes.last(), Some(b) if *b != b'\n') {
+                buf.push('\n');
+            }
+        }
+        for row in &accepted {
+            buf.push_str(&serialize_row(row));
+            buf.push('\n');
+        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|e| format!("cannot open {} for append: {e}", path.display()))?;
-        for row in &accepted {
-            writeln!(f, "{}", serialize_row(row))
-                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        }
+        f.write_all(buf.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         f.flush()
             .map_err(|e| format!("cannot flush {}: {e}", path.display()))?;
     }

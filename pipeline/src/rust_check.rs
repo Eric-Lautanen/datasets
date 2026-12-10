@@ -167,16 +167,64 @@ fn first_lines(s: &str, n: usize) -> String {
     s.lines().take(n).collect::<Vec<_>>().join("\n")
 }
 
+const COMPILE_TIMEOUT_SECS: u64 = 120;
+
+/// Run a compile tool with stdout/stderr redirected to files (so a
+/// chatty tool cannot deadlock on a full pipe while we poll), then
+/// return its exit status. Kills the child past the timeout: a
+/// runaway macro expansion must not hang the gate (often while
+/// holding the corpus lock).
+fn run_timed_file(
+    cmd: &mut Command,
+    timeout_secs: u64,
+    what: &str,
+    out_path: &Path,
+    err_path: &Path,
+) -> Result<std::process::ExitStatus, String> {
+    let out_f = std::fs::File::create(out_path)
+        .map_err(|e| format!("cannot create {}: {e}", out_path.display()))?;
+    let err_f = std::fs::File::create(err_path)
+        .map_err(|e| format!("cannot create {}: {e}", err_path.display()))?;
+    cmd.stdout(std::process::Stdio::from(out_f))
+        .stderr(std::process::Stdio::from(err_f));
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{what} failed to run: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if start.elapsed().as_secs() >= timeout_secs.max(1) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{what} timed out after {timeout_secs}s"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("waiting on {what} failed: {e}")),
+        }
+    }
+}
+
 fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<(), String> {
-    let fmt = hermetic(Command::new("rustfmt"))
-        .args(["--edition", edition, "--check"])
-        .arg(src)
-        .output()
-        .map_err(|e| format!("rustfmt failed to run: {e}"))?;
-    if !fmt.status.success() {
+    let dir = src.parent().unwrap_or_else(|| Path::new("."));
+    let fmt_out = dir.join("rustfmt.stdout");
+    let fmt_err = dir.join("rustfmt.stderr");
+    let fmt_status = run_timed_file(
+        hermetic(Command::new("rustfmt"))
+            .args(["--edition", edition, "--check"])
+            .arg(src),
+        COMPILE_TIMEOUT_SECS,
+        "rustfmt",
+        &fmt_out,
+        &fmt_err,
+    )?;
+    if !fmt_status.success() {
+        let text = std::fs::read_to_string(&fmt_out).unwrap_or_default();
         return Err(format!(
             "rustfmt --check failed:\n{}",
-            first_lines(&String::from_utf8_lossy(&fmt.stdout), 12)
+            first_lines(&text, 12)
         ));
     }
 
@@ -185,24 +233,31 @@ fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<
     } else {
         "lib"
     };
-    let compiled = hermetic(Command::new("rustc"))
-        .args([
-            "--edition",
-            edition,
-            "--crate-type",
-            crate_type,
-            "-D",
-            "warnings",
-        ])
-        .arg(src)
-        .args(["-o"])
-        .arg(out)
-        .output()
-        .map_err(|e| format!("rustc failed to run: {e}"))?;
-    if !compiled.status.success() {
+    let rustc_out = dir.join("rustc.stdout");
+    let rustc_err = dir.join("rustc.stderr");
+    let compiled = run_timed_file(
+        hermetic(Command::new("rustc"))
+            .args([
+                "--edition",
+                edition,
+                "--crate-type",
+                crate_type,
+                "-D",
+                "warnings",
+            ])
+            .arg(src)
+            .args(["-o"])
+            .arg(out),
+        COMPILE_TIMEOUT_SECS,
+        "rustc",
+        &rustc_out,
+        &rustc_err,
+    )?;
+    if !compiled.success() {
+        let text = std::fs::read_to_string(&rustc_err).unwrap_or_default();
         return Err(format!(
             "rustc -D warnings failed:\n{}",
-            first_lines(&String::from_utf8_lossy(&compiled.stderr), 14)
+            first_lines(&text, 14)
         ));
     }
     Ok(())
@@ -260,12 +315,14 @@ pub fn check_code_full(code: &str, edition: &str, use_clippy: bool) -> Result<()
 }
 
 struct ClippyGuard {
-    lock: PathBuf,
+    path: PathBuf,
+    file: std::fs::File,
 }
 
 impl Drop for ClippyGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.lock);
+        let _ = self.file.unlock();
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -277,34 +334,25 @@ fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
     std::fs::create_dir_all(dir.join("src/bin"))
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let lock = dir.join(".clippy.lock");
-    let mut acquired = false;
-    for _ in 0..300 {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(_) => {
-                acquired = true;
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&lock)
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 120));
-                if stale {
-                    let _ = std::fs::remove_file(&lock);
-                    continue;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Err(e) => return Err(format!("cannot lock clippy cache {}: {e}", lock.display())),
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&lock)
+        .map_err(|e| format!("cannot open clippy lock {}: {e}", lock.display()))?;
+    match f.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err("clippy cache is locked by another check-rust run".into());
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(format!("cannot lock clippy cache {}: {e}", lock.display()));
         }
     }
-    if !acquired {
-        return Err("clippy cache is locked by another check-rust run".into());
-    }
-    let guard = ClippyGuard { lock };
+    let guard = ClippyGuard {
+        path: lock,
+        file: f,
+    };
     let manifest = dir.join("Cargo.toml");
     if !manifest.is_file() {
         std::fs::write(
@@ -348,19 +396,26 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&bin);
         vec!["--lib".to_string()]
     };
-    let out = hermetic(Command::new("cargo"))
-        .args(["clippy", "--manifest-path"])
-        .arg(cache_dir.join("Cargo.toml"))
-        .args(&target_args)
-        .args(["--", "-D", "warnings"])
-        .output()
-        .map_err(|e| format!("cargo clippy failed to run: {e}"))?;
-    if out.status.success() {
+    let clippy_out = cache_dir.join("clippy.stdout");
+    let clippy_err = cache_dir.join("clippy.stderr");
+    let status = run_timed_file(
+        hermetic(Command::new("cargo"))
+            .args(["clippy", "--manifest-path"])
+            .arg(cache_dir.join("Cargo.toml"))
+            .args(&target_args)
+            .args(["--", "-D", "warnings"]),
+        COMPILE_TIMEOUT_SECS,
+        "cargo clippy",
+        &clippy_out,
+        &clippy_err,
+    )?;
+    if status.success() {
         Ok(())
     } else {
+        let text = std::fs::read_to_string(&clippy_err).unwrap_or_default();
         Err(format!(
             "cargo clippy -D warnings failed:\n{}",
-            clippy_error_lines(&String::from_utf8_lossy(&out.stderr))
+            clippy_error_lines(&text)
         ))
     }
 }

@@ -5,7 +5,7 @@
 //! `pipeline check-voice` prints these findings.
 
 use crate::corpus::load_corpus;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Marketing slop and sayings that read as advice. Matched on the prose
@@ -73,16 +73,10 @@ pub const FORMULA_CEILING_PCT: usize = 15;
 /// A file needs this many rows before the opener share means anything.
 pub const FORMULA_MIN_ROWS: usize = 8;
 
-/// Words a speaker would call the subject of the sentence. Delegates
-/// to validate's shared `content_words` (same stemming, same
-/// stopwords) so check-voice and validate can never disagree on echo.
-fn words(text: &str) -> BTreeSet<String> {
-    crate::validate::content_words(text)
-}
-
 #[derive(Debug, Default)]
 pub struct Report {
     pub rows: usize,
+    pub load_errors: usize,
     pub slop: usize,
     pub style: usize,
     pub echo_gaps: usize,
@@ -92,7 +86,11 @@ pub struct Report {
 
 impl Report {
     pub fn is_clean(&self) -> bool {
-        self.slop == 0 && self.style == 0 && self.echo_gaps == 0 && self.formula_files.is_empty()
+        self.load_errors == 0
+            && self.slop == 0
+            && self.style == 0
+            && self.echo_gaps == 0
+            && self.formula_files.is_empty()
     }
 }
 
@@ -117,6 +115,13 @@ fn prose_only(text: &str) -> String {
     let mut out = String::new();
     let mut inside = false;
     for ch in strip_fences(text).chars() {
+        if ch == '\n' {
+            // Inline code does not span lines here; a stray backtick
+            // must not swallow the rest of the reply.
+            inside = false;
+            out.push(ch);
+            continue;
+        }
         if ch == '`' {
             inside = !inside;
             continue;
@@ -145,15 +150,51 @@ fn style_problem(prose: &str) -> bool {
 }
 
 /// True when the reply shares no content word with the user turn.
+/// Delegates to validate's shared exchange_echo_gap (question
+/// replies exempt), so the gates agree by construction.
 fn echo_gap(user: &str, reply: &str) -> bool {
-    let said = words(user);
-    let back = words(reply);
-    !said.is_empty() && said.is_disjoint(&back)
+    crate::validate::exchange_echo_gap(user, reply)
+}
+
+/// Slop hits in prose: substring match with a left word boundary,
+/// so "unlock" does not hit the "lock"-family entries by accident
+/// and "harness"/"realm"/"landscape" stay whole words of their own.
+/// Right boundaries stay loose on purpose: entries like
+/// "game-chang" are stems by design.
+fn slop_hits(prose: &str) -> Vec<&'static str> {
+    let low = prose.to_lowercase();
+    SLOP.iter()
+        .copied()
+        .filter(|word| has_left_boundary(&low, word))
+        .collect()
+}
+
+fn has_left_boundary(hay: &str, needle: &str) -> bool {
+    let bytes = hay.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = hay[from..].find(needle) {
+        let start = from + rel;
+        if start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
 }
 
 pub fn scan(dir: &Path) -> Result<Report, String> {
     let loaded = load_corpus(dir)?;
-    let mut report = Report::default();
+    let mut report = Report {
+        load_errors: loaded.errors.len(),
+        ..Report::default()
+    };
+    if !loaded.errors.is_empty() {
+        report.findings.push(format!(
+            "load errors: {} (first: {})",
+            loaded.errors.len(),
+            loaded.errors[0]
+        ));
+    }
     let mut rows_per_file: BTreeMap<String, usize> = BTreeMap::new();
     let mut formula_per_file: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -168,15 +209,12 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
                 continue;
             }
             let prose = prose_only(text);
-            let low = prose.to_lowercase();
-            for word in SLOP {
-                if low.contains(word) {
-                    report.slop += 1;
-                    report.findings.push(format!(
-                        "{}:{} {} slop: {word:?}",
-                        entry.file, entry.line, entry.row.id
-                    ));
-                }
+            for word in slop_hits(&prose) {
+                report.slop += 1;
+                report.findings.push(format!(
+                    "{}:{} {} slop: {word:?}",
+                    entry.file, entry.line, entry.row.id
+                ));
             }
             if style_problem(&prose) {
                 report.style += 1;
@@ -215,25 +253,27 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
         }
     }
 
+    let mut formula_rows: Vec<(String, f64, usize)> = Vec::new();
     for (file, count) in &formula_per_file {
         let rows = rows_per_file.get(file).copied().unwrap_or(0);
-        if rows == 0 {
+        if rows == 0 || rows < FORMULA_MIN_ROWS {
             continue;
         }
-        if rows < FORMULA_MIN_ROWS {
-            continue;
-        }
-        let pct = count * 100 / rows;
-        if pct > FORMULA_CEILING_PCT {
-            report
-                .formula_files
-                .push(format!("{file} formula_openers {pct}% of {rows} rows"));
+        let pct = *count as f64 * 100.0 / rows as f64;
+        if pct > FORMULA_CEILING_PCT as f64 {
+            formula_rows.push((file.clone(), pct, rows));
         }
     }
-    if let Some(worst) = report.formula_files.first() {
+    formula_rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (file, pct, rows) in &formula_rows {
         report
-            .findings
-            .push(format!("summary formula_openers: {worst}"));
+            .formula_files
+            .push(format!("{file} formula_openers {pct:.0}% of {rows} rows"));
+    }
+    if let Some((file, pct, rows)) = formula_rows.first() {
+        report.findings.push(format!(
+            "summary formula_openers: {file} formula_openers {pct:.0}% of {rows} rows"
+        ));
     }
     Ok(report)
 }
@@ -291,8 +331,8 @@ mod tests {
     #[test]
     fn words_drop_short_words_and_function_words() {
         assert_eq!(
-            words("is the pipe slow?"),
-            BTreeSet::from(["pipe".to_string(), "slow".to_string()])
+            crate::validate::content_words("is the pipe slow?"),
+            std::collections::BTreeSet::from(["pipe".to_string(), "slow".to_string()])
         );
     }
 
@@ -318,10 +358,13 @@ mod tests {
 
     #[test]
     fn slop_matches_whole_words_only() {
-        let low = "the cache is robust now".to_string();
-        assert!(SLOP.iter().any(|word| low.contains(word)));
-        let clean = "the cache holds the last answer".to_string();
-        assert!(!SLOP.iter().any(|word| clean.contains(word)));
+        // Production matcher, not a re-implementation: hits need a
+        // left word boundary, so longer words that merely contain
+        // an entry as a mid-word substring stay clean.
+        assert_eq!(slop_hits("the cache is robust now"), vec!["robust"]);
+        assert!(slop_hits("the cache holds the last answer").is_empty());
+        assert!(slop_hits("a preunlock check runs first").is_empty());
+        assert_eq!(slop_hits("a game-changer for the team"), vec!["game-chang"]);
     }
 
     #[test]

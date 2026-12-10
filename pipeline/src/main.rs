@@ -174,9 +174,10 @@ fn cmd_voice(cli: &Cli) -> i32 {
         println!("WARN {file}");
     }
     println!(
-        "{}: {} rows, slop {}, style {}, echo gaps {}, formula files {}",
+        "{}: {} rows, load errors {}, slop {}, style {}, echo gaps {}, formula files {}",
         cli.english.display(),
         report.rows,
+        report.load_errors,
         report.slop,
         report.style,
         report.echo_gaps,
@@ -425,14 +426,19 @@ fn cmd_scrape_repos(cli: &Cli) -> i32 {
                 println!("SKIPPED {s}");
             }
             println!(
-                "scrape-repos: scanned {} .rs file(s), selected {}, gated out {}, landed {}, skipped {}",
+                "scrape-repos: scanned {} .rs file(s), selected {}, gated out {}, landed {}, skipped {}, failed {}",
                 rep.scanned,
                 rep.selected,
                 rep.gated_out.len(),
                 rep.landed,
-                rep.skipped
+                rep.skipped,
+                rep.failures
             );
-            0
+            if rep.failures > 0 {
+                1
+            } else {
+                0
+            }
         }
         Err(e) => {
             eprintln!("{e}");

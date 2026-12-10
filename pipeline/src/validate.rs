@@ -264,18 +264,29 @@ fn is_define_question(user: &str) -> bool {
         || (u.starts_with("what does") && u.contains(" mean"))
 }
 
+/// Riddle-frame predicate (Fable's refinement): the copula must sit
+/// at word index 2..=5, right after a short subject, and the word
+/// before it must not be a question word. Copulas inside trailing
+/// questions ("so what is the cap?") or deep in a sentence are not
+/// the frame; "the cause is the empty field" (index 2) is.
 fn is_frame_sentence(text: &str) -> bool {
     let first = text.split(['.', '?', '!']).next().unwrap_or(text);
     let words: Vec<String> = first.split_whitespace().map(normalize_word).collect();
     if words.len() < 4 || words.len() > 14 {
         return false;
     }
-    if !matches!(words[0].as_str(), "the" | "a" | "an") {
-        return false;
+    for i in 2..=5usize {
+        if i + 1 >= words.len() {
+            break;
+        }
+        if matches!(words[i].as_str(), "is" | "are")
+            && matches!(words[i + 1].as_str(), "a" | "an" | "the")
+            && !matches!(words[i - 1].as_str(), "what" | "which" | "who" | "how")
+        {
+            return true;
+        }
     }
-    words.windows(2).any(|w| {
-        matches!(w[0].as_str(), "is" | "are") && matches!(w[1].as_str(), "a" | "an" | "the")
-    })
+    false
 }
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -1050,7 +1061,7 @@ pub fn validate_row(
                 && is_define_question(&row.turns[i - 1].1);
             if is_frame_sentence(text) && !define_exempt {
                 let detail = format!(
-                    "turn {i} opens with an X is Y frame: {}",
+                    "turn {i} has an X is Y frame near the start: {}",
                     truncate(text, 80)
                 );
                 if rules.ban_is_frame_default {
@@ -1315,6 +1326,16 @@ mod tests {
         r.turns[0].1 = "my lint flagged this line, what now?".into();
         let (_e2, w2) = validate_row(&r, Some("greeting"), None, &Rules::default());
         assert!(w2.iter().any(|i| i.code == "is_frame"), "{w2:?}");
+        // Copula inside a trailing question is not the frame.
+        let mut q = good_row();
+        q.turns[1].1 = "that sounds fine, so what is the cap for this one today?".into();
+        let (_e3, w3) = validate_row(&q, Some("greeting"), None, &Rules::default());
+        assert!(!w3.iter().any(|i| i.code == "is_frame"), "{w3:?}");
+        // Copula deep in the sentence (index > 5) is not the frame.
+        let mut late = good_row();
+        late.turns[1].1 = "you can wait a while, and the delay is the thing to fix later.".into();
+        let (_e4, w4) = validate_row(&late, Some("greeting"), None, &Rules::default());
+        assert!(!w4.iter().any(|i| i.code == "is_frame"), "{w4:?}");
     }
 
     #[test]

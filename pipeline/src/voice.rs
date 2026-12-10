@@ -22,7 +22,7 @@ pub const SLOP: &[&str] = &[
     "tapestry",
     "testament",
     "ever-evolving",
-    "game-chang",
+    "game-chang-",
     "landscape",
     "realm",
     "embark",
@@ -156,25 +156,37 @@ fn echo_gap(user: &str, reply: &str) -> bool {
     crate::validate::exchange_echo_gap(user, reply)
 }
 
-/// Slop hits in prose: substring match with a left word boundary,
-/// so "unlock" does not hit the "lock"-family entries by accident
-/// and "harness"/"realm"/"landscape" stay whole words of their own.
-/// Right boundaries stay loose on purpose: entries like
-/// "game-chang" are stems by design.
+/// Slop hits in prose: whole-word match with a word boundary on
+/// both sides, so "unlock" cannot hit mid-word and "the key is"
+/// cannot hit "the key isn't" or "the key issue". Entries ending
+/// in '-' are stems by design ("game-chang") and keep only the
+/// left boundary. Whole-word hits can still be legitimate
+/// technical uses (locking a mutex, a test harness); those are
+/// finder hits to hand-read, not verdicts.
 fn slop_hits(prose: &str) -> Vec<&'static str> {
     let low = prose.to_lowercase();
     SLOP.iter()
         .copied()
-        .filter(|word| has_left_boundary(&low, word))
+        .filter(|word| slop_match(&low, word))
         .collect()
 }
 
-fn has_left_boundary(hay: &str, needle: &str) -> bool {
+fn slop_match(hay: &str, needle: &str) -> bool {
+    // Entries carrying a trailing '-' ("game-chang-") are stems:
+    // match the part before the marker with no right boundary.
+    let (needle, stem) = match needle.strip_suffix('-') {
+        Some(base) => (base, true),
+        None => (needle, false),
+    };
     let bytes = hay.as_bytes();
+    let is_boundary = |b: u8| !(b.is_ascii_alphanumeric() || b == b'_');
     let mut from = 0usize;
     while let Some(rel) = hay[from..].find(needle) {
         let start = from + rel;
-        if start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        let left_ok = start == 0 || is_boundary(bytes[start - 1]);
+        let end = start + needle.len();
+        let right_ok = stem || end >= hay.len() || is_boundary(bytes[end]);
+        if left_ok && right_ok {
             return true;
         }
         from = start + 1;
@@ -229,11 +241,7 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
             // Question replies are exempt from echo (same rule as
             // validate): a clarifying question cannot echo a noun it
             // has not been told yet.
-            if i > 0
-                && turns[i - 1].0 == "user"
-                && !with_terms(text).trim_end().ends_with('?')
-                && echo_gap(&turns[i - 1].1, &with_terms(text))
-            {
+            if i > 0 && turns[i - 1].0 == "user" && echo_gap(&turns[i - 1].1, &with_terms(text)) {
                 report.echo_gaps += 1;
                 report.findings.push(format!(
                     "{}:{} {} echo: {}",
@@ -332,7 +340,7 @@ mod tests {
     fn words_drop_short_words_and_function_words() {
         assert_eq!(
             crate::validate::content_words("is the pipe slow?"),
-            std::collections::BTreeSet::from(["pipe".to_string(), "slow".to_string()])
+            std::collections::BTreeSet::from(["pip".to_string(), "slow".to_string()])
         );
     }
 
@@ -357,14 +365,19 @@ mod tests {
     }
 
     #[test]
-    fn slop_matches_whole_words_only() {
+    fn slop_matches_at_word_boundaries() {
         // Production matcher, not a re-implementation: hits need a
-        // left word boundary, so longer words that merely contain
-        // an entry as a mid-word substring stay clean.
+        // word boundary on both sides, so longer words that merely
+        // contain an entry as a mid-word substring stay clean.
         assert_eq!(slop_hits("the cache is robust now"), vec!["robust"]);
         assert!(slop_hits("the cache holds the last answer").is_empty());
         assert!(slop_hits("a preunlock check runs first").is_empty());
-        assert_eq!(slop_hits("a game-changer for the team"), vec!["game-chang"]);
+        assert_eq!(
+            slop_hits("a game-changer for the team"),
+            vec!["game-chang-"]
+        );
+        assert!(!slop_hits("the key isn't missing").contains(&"the key is"));
+        assert!(!slop_hits("the key issue is elsewhere").contains(&"the key is"));
     }
 
     #[test]

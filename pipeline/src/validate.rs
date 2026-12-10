@@ -235,6 +235,17 @@ fn normalize_word(raw: &str) -> String {
 /// (`strip_suffix`, never repeated trimming), so `needed` keeps
 /// `need` and `classes` keeps `class`, matching their base forms.
 pub fn stem_word(word: &str) -> String {
+    let stemmed = stem_once(word);
+    // One trailing e is silent in most verb and noun forms:
+    // create/created, move/moved, cache/caches all meet once the
+    // e is dropped from both sides.
+    if stemmed.len() > 3 && stemmed.ends_with('e') {
+        return stemmed[..stemmed.len() - 1].to_string();
+    }
+    stemmed
+}
+
+fn stem_once(word: &str) -> String {
     if word.len() > 4 {
         if let Some(base) = word.strip_suffix("ies") {
             return format!("{base}y");
@@ -245,7 +256,7 @@ pub fn stem_word(word: &str) -> String {
         return "use".to_string();
     }
     for suffix in ["ingly", "edly", "ing", "ed"] {
-        if word.len() > suffix.len() + 3 {
+        if word.len() > suffix.len() + 2 {
             if let Some(mut cut) = word.strip_suffix(suffix) {
                 let bytes = cut.as_bytes();
                 if cut.len() > 3
@@ -1409,6 +1420,19 @@ mod tests {
             ("retry", "retries"),
             ("drop", "dropping"),
             ("stop", "stopped"),
+            ("create", "created"),
+            ("update", "updated"),
+            ("handle", "handled"),
+            ("parse", "parsed"),
+            ("write", "writing"),
+            ("compile", "compiled"),
+            ("cache", "caches"),
+            ("response", "responses"),
+            ("database", "databases"),
+            ("fix", "fixed"),
+            ("add", "added"),
+            ("move", "moved"),
+            ("save", "saved"),
         ] {
             assert_eq!(stem_word(a), stem_word(b), "{a} vs {b}");
         }

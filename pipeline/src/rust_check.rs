@@ -331,11 +331,47 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Run a compiled bin snippet with a wall-clock timeout. Exit 0
+/// (including recovered panics caught inside the program) passes;
+/// nonzero exit or timeout fails. Output is discarded; the gate
+/// judges behavior (terminates, exits 0), not printed text.
+fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(exe)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("run failed to start {}: {e}", exe.display()))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("snippet exited with {status}"))
+                };
+            }
+            Ok(None) => {
+                if start.elapsed() >= Duration::from_secs(timeout_secs.max(1)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("snippet timed out after {timeout_secs}s"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("waiting on snippet failed: {e}")),
+        }
+    }
+}
+
 /// Returns (checked, failure messages).
 pub fn check_paths(
     paths: &[PathBuf],
     edition: &str,
     use_clippy: bool,
+    use_run: bool,
+    run_timeout: u64,
 ) -> Result<(usize, Vec<String>), String> {
     if !tool_ok("rustfmt") {
         return Err("rustfmt not found on PATH (rustup component rustfmt)".into());
@@ -363,14 +399,23 @@ pub fn check_paths(
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut failures = Vec::new();
     for (i, t) in targets.iter().enumerate() {
-        let result = check_one(t, &dir, i, edition).and_then(|()| match &clippy_ctx {
-            Some((cache_dir, _guard)) => clippy_check(&t.code, cache_dir),
-            None => Ok(()),
-        });
+        let result = check_one(t, &dir, i, edition)
+            .and_then(|()| match &clippy_ctx {
+                Some((cache_dir, _guard)) => clippy_check(&t.code, cache_dir),
+                None => Ok(()),
+            })
+            .and_then(|()| {
+                if use_run && t.code.contains("fn main") {
+                    run_timed(&dir.join(format!("snippet_{i}.exe")), run_timeout)
+                        .map_err(|e| format!("run: {e}"))
+                } else {
+                    Ok(())
+                }
+            });
         match (t.expect_pass, result) {
             (true, Err(e)) => failures.push(format!("{}: {e}", t.label)),
             (false, Ok(())) => failures.push(format!(
-                "{}: declared code_check=reject but snippet is fmt+rustc clean",
+                "{}: declared code_check=reject but snippet passes all enabled checks",
                 t.label
             )),
             _ => {}

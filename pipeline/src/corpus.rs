@@ -255,6 +255,47 @@ pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
     })
 }
 
+/// Near-duplicate pairs over shingle sets, via an inverted index:
+/// count shared shingles per pair (only pairs sharing at least one
+/// shingle can exceed a positive threshold), then Jaccard from the
+/// counts. The length-ratio precheck matches the old O(n^2) loop:
+/// similarity can never exceed min/max. Output sorted by (i, j) so
+/// reports are deterministic.
+fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usize, f64)> {
+    let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, set) in sets.iter().enumerate() {
+        for sh in set {
+            index.entry(sh.as_str()).or_default().push(i);
+        }
+    }
+    let mut shared: HashMap<(usize, usize), usize> = HashMap::new();
+    for rows in index.values() {
+        if rows.len() < 2 {
+            continue;
+        }
+        for a in 0..rows.len() {
+            for b in (a + 1)..rows.len() {
+                // Index lists are in increasing row order, a < b gives i < j.
+                *shared.entry((rows[a], rows[b])).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut out: Vec<(usize, usize, f64)> = Vec::new();
+    for ((i, j), common) in shared {
+        let (la, lb) = (sets[i].len(), sets[j].len());
+        let (min, max) = (la.min(lb), la.max(lb));
+        if max == 0 || (min as f64) <= threshold * (max as f64) {
+            continue; // similarity cannot exceed min/max
+        }
+        let sim = common as f64 / (la + lb - common) as f64;
+        if sim > threshold {
+            out.push((i, j, sim));
+        }
+    }
+    out.sort_by_key(|(i, j, _)| (*i, *j));
+    out
+}
+
 fn corpus_checks(
     rows: &[CorpusRow],
     rules: &Rules,
@@ -314,25 +355,15 @@ fn corpus_checks(
         .iter()
         .map(|r| shingles(&conversation_text(&r.row), rules.shingle_size))
         .collect();
-    for i in 0..valid.len() {
-        for j in (i + 1)..valid.len() {
-            let (a, b) = (&sets[i], &sets[j]);
-            let (min, max) = (a.len().min(b.len()), a.len().max(b.len()));
-            if max == 0 || (min as f64) <= rules.near_dup_similarity * (max as f64) {
-                continue; // similarity cannot exceed min/max
-            }
-            let sim = jaccard_similarity(a, b);
-            if sim > rules.near_dup_similarity {
-                near_sink.push(format!(
-                    "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
-                    valid[i].row.id,
-                    valid[i].file,
-                    valid[j].row.id,
-                    valid[j].file,
-                    rules.near_dup_similarity
-                ));
-            }
-        }
+    for (i, j, sim) in near_dup_pairs(&sets, rules.near_dup_similarity) {
+        near_sink.push(format!(
+            "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
+            valid[i].row.id,
+            valid[i].file,
+            valid[j].row.id,
+            valid[j].file,
+            rules.near_dup_similarity
+        ));
     }
 
     // Repeated assistant replies (templating finder).
@@ -899,4 +930,48 @@ pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), Str
         }
     }
     Ok((created, existing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::near_dup_pairs;
+    use crate::validate::jaccard_similarity;
+    use std::collections::BTreeSet;
+
+    fn set(words: &[&str]) -> BTreeSet<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn near_dup_pairs_match_brute_force() {
+        let sets = vec![
+            set(&["a", "b", "c", "d"]),
+            set(&["a", "b", "c", "e"]),
+            set(&["a", "b", "x", "y"]),
+            set(&[]),
+            set(&[]),
+            set(&["a", "b", "c", "d", "e", "f", "g", "h"]),
+            set(&["z"]),
+        ];
+        for threshold in [0.0, 0.3, 0.4, 0.6] {
+            let got: Vec<(usize, usize)> = near_dup_pairs(&sets, threshold)
+                .iter()
+                .map(|(i, j, _)| (*i, *j))
+                .collect();
+            let mut want = Vec::new();
+            for i in 0..sets.len() {
+                for j in (i + 1)..sets.len() {
+                    let (a, b) = (&sets[i], &sets[j]);
+                    let (min, max) = (a.len().min(b.len()), a.len().max(b.len()));
+                    if max == 0 || (min as f64) <= threshold * (max as f64) {
+                        continue;
+                    }
+                    if jaccard_similarity(a, b) > threshold {
+                        want.push((i, j));
+                    }
+                }
+            }
+            assert_eq!(got, want, "threshold {threshold}");
+        }
+    }
 }

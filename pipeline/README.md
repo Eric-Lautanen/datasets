@@ -1,9 +1,9 @@
 # pipeline — dataset validation and curation (std-only Rust, zero deps)
 
-One door into the corpus. Authors never edit `english/*.jsonl` by hand:
+One door into the corpus. Authors never edit `data/english/*.jsonl` by hand:
 rows are composed in a batch file, appended through `pipeline add`, and
 every landed row has passed the same law `pipeline validate` enforces.
-The law and limits are **data** in `english/categories.json` (the synth1
+The law and limits are **data** in `data/english/categories.json` (the synth1
 `campaign.json` pattern); this crate is the reusable engine. Methods are
 learned from DBllm `runs/synth1` (campaign engine, vocab/spec separation)
 and `runs/synth2` (row contract, voice law, `add_rows.py` door, CURATOR
@@ -29,7 +29,7 @@ Run from the repo root, e.g.:
 cargo run --manifest-path pipeline/Cargo.toml -- validate
 cargo run --manifest-path pipeline/Cargo.toml -- status
 cargo run --manifest-path pipeline/Cargo.toml -- add --category terminal --rows batch.json --by ember-4821
-cargo run --manifest-path pipeline/Cargo.toml -- check-rust english/rust_examples.jsonl
+cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_examples.jsonl
 ```
 
 ## The row contract (from categories.json `row_schema` + `rules`)
@@ -77,7 +77,7 @@ sharing a shingle; the index grows with each accepted row, and a
 rejected pair names both ids. Failing rows are skipped and reported
 with reason codes; the rest land. The intended category file is pinned
 at command start; batches are never split or rerouted. A lock file in
-the temp dir (stale after 120 s; never inside `english/`, which holds
+the temp dir (stale after 120 s; never inside `data/english/`, which holds
 no extra files) serializes writers. `add` refuses to run over a corpus
 that `validate` would fail — fix the corpus first, never dilute.
 `--dry-run` runs every gate and writes nothing.
@@ -122,7 +122,7 @@ in `rust_examples.jsonl` are held to the same strictness as crate code.
 
 `gate` is the house gate for this crate and any future crate code:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`, then corpus `validate` if `english/` sits beside it.
+`cargo test`, then corpus `validate` on `data/english` when present.
 
 ## Layout
 

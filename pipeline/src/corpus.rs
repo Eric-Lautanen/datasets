@@ -271,15 +271,16 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
     // Count shared shingles per pair against earlier rows only,
     // with a reusable counter array: memory stays O(rows + touched)
     // instead of O(pairs), which matters on templated rows whose
-    // shingles appear in thousands of posting lists.
+    // shingles appear in thousands of posting lists. Similarity is
+    // judged inline; only above-threshold pairs are kept.
     let mut counts = vec![0usize; sets.len()];
     let mut touched: Vec<usize> = Vec::new();
-    let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
+    let mut out: Vec<(usize, usize, f64)> = Vec::new();
     for (j, set_j) in sets.iter().enumerate() {
         for sh in set_j {
             for &i in &index[sh.as_str()] {
                 if i >= j {
-                    continue;
+                    break; // posting lists are in increasing row order
                 }
                 if counts[i] == 0 {
                     touched.push(i);
@@ -288,22 +289,19 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
             }
         }
         for &i in &touched {
-            pairs.push((i, j, counts[i]));
+            let common = counts[i];
             counts[i] = 0;
+            let (la, lb) = (sets[i].len(), sets[j].len());
+            let (min, max) = (la.min(lb), la.max(lb));
+            if max == 0 || (min as f64) <= threshold * (max as f64) {
+                continue; // similarity cannot exceed min/max
+            }
+            let sim = common as f64 / (la + lb - common) as f64;
+            if sim > threshold {
+                out.push((i, j, sim));
+            }
         }
         touched.clear();
-    }
-    let mut out: Vec<(usize, usize, f64)> = Vec::new();
-    for (i, j, common) in pairs {
-        let (la, lb) = (sets[i].len(), sets[j].len());
-        let (min, max) = (la.min(lb), la.max(lb));
-        if max == 0 || (min as f64) <= threshold * (max as f64) {
-            continue; // similarity cannot exceed min/max
-        }
-        let sim = common as f64 / (la + lb - common) as f64;
-        if sim > threshold {
-            out.push((i, j, sim));
-        }
     }
     out.sort_by_key(|(i, j, _)| (*i, *j));
     out
@@ -411,7 +409,7 @@ fn corpus_checks(
         by_cat.entry(r.row.category.as_str()).or_default().push(r);
     }
     for (slug, group) in &by_cat {
-        if (group.len() as i64) < 10 {
+        if (group.len() as i64) < rules.min_rows_for_frame_check {
             continue;
         }
         // Opener concentration: first two words of the first user turn.

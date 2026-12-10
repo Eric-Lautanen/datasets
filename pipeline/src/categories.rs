@@ -53,7 +53,7 @@ impl Default for Rules {
             near_dup_similarity: 0.40,
             opener_share_ceiling: 0.12,
             zero_overlap_ceiling: 0.15,
-            min_rows_for_frame_check: 50,
+            min_rows_for_frame_check: 10,
             ban_is_frame_default: false,
             thinking_enabled: false,
             thinking_max_words: 30,

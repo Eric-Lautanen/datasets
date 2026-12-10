@@ -518,56 +518,100 @@ fn item_name(item: &str) -> Option<(String, String)> {
 
 /// Name for an impl item: `impl<T> Foo<T>` -> "Foo"; `impl Display for X`
 /// -> "Display for X", so trait impls do not all collide on one prompt.
+/// The header (up to `{` or `where`) is split on a top-level ` for `,
+/// so path-qualified traits (`fmt::Display`) and generic trait args
+/// (`From<A>`) keep distinct names per target type.
 fn impl_name(rest: &[&str]) -> Option<String> {
-    // Rescan char-wise so a generic group with spaces (`<K, V>`)
-    // is skipped whole by bracket depth, not token by token.
     let joined = rest.join(" ");
-    let chars: Vec<char> = joined.chars().collect();
+    let header = joined.split('{').next().unwrap_or(&joined);
+    let header = header.split(" where ").next().unwrap_or(header);
+    let chars: Vec<char> = header.chars().collect();
+    let mut depth = 0i32;
+    let mut for_at: Option<usize> = None;
     let mut i = 0usize;
-    let skip_ws = |i: &mut usize| {
-        while *i < chars.len() && chars[*i].is_whitespace() {
-            *i += 1;
+    while i < chars.len() {
+        match chars[i] {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            _ => {}
         }
-    };
-    let read_word = |start: usize| -> (String, usize) {
-        let mut j = start;
-        while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
-            j += 1;
+        if depth == 0 && chars[i..].starts_with(&[' ', 'f', 'o', 'r', ' ']) {
+            for_at = Some(i);
+            break;
         }
-        (chars[start..j].iter().collect(), j)
+        i += 1;
+    }
+    let clean = |cs: &[char]| -> String {
+        cs.iter()
+            .filter(|c| !c.is_whitespace() && **c != '&' && **c != '*')
+            .collect()
     };
-    skip_ws(&mut i);
-    if i < chars.len() && chars[i] == '<' {
+    let skip_generics = |cs: &[char]| -> usize {
+        let mut start = 0usize;
+        while start < cs.len() && cs[start].is_whitespace() {
+            start += 1;
+        }
+        if start < cs.len() && cs[start] == '<' {
+            let mut depth = 0i32;
+            while start < cs.len() {
+                match cs[start] {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+                start += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        while start < cs.len() && cs[start].is_whitespace() {
+            start += 1;
+        }
+        start
+    };
+    let last_segment = |cs: &[char]| -> String {
         let mut depth = 0i32;
-        while i < chars.len() {
-            match chars[i] {
-                '<' => depth += 1,
-                '>' => depth -= 1,
+        let mut cut = 0usize;
+        let mut k = 0usize;
+        while k + 1 < cs.len() {
+            match cs[k] {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth -= 1,
+                ':' if depth == 0 && cs[k + 1] == ':' => {
+                    cut = k + 2;
+                    k += 1;
+                }
                 _ => {}
             }
-            i += 1;
-            if depth == 0 {
-                break;
+            k += 1;
+        }
+        clean(&cs[cut..])
+    };
+    match for_at {
+        Some(pos) => {
+            let ty = clean(&chars[pos + 5..]);
+            if ty.is_empty() || !ty.chars().next().is_some_and(|c| c.is_alphabetic()) {
+                return None;
             }
+            let trait_slice = &chars[..pos];
+            let start = skip_generics(trait_slice);
+            let tr = last_segment(&trait_slice[start..]);
+            if tr.is_empty() {
+                return None;
+            }
+            Some(format!("{tr} for {ty}"))
+        }
+        None => {
+            let start = skip_generics(&chars);
+            let seg = last_segment(&chars[start..]);
+            let name = seg.split('<').next().unwrap_or(&seg).to_string();
+            if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_alphabetic()) {
+                return None;
+            }
+            Some(name)
         }
     }
-    skip_ws(&mut i);
-    let (first, after) = read_word(i);
-    i = after;
-    if first.is_empty() || !first.chars().next().is_some_and(|c| c.is_alphabetic()) {
-        return None;
-    }
-    skip_ws(&mut i);
-    let (word, after) = read_word(i);
-    if word == "for" {
-        let mut j = after;
-        skip_ws(&mut j);
-        let (ty, _) = read_word(j);
-        if !ty.is_empty() && ty.chars().next().is_some_and(|c| c.is_alphabetic()) {
-            return Some(format!("{first} for {ty}"));
-        }
-    }
-    Some(first)
 }
 
 /// Split a file into top-level items (name, text). Brace counting
@@ -810,9 +854,31 @@ mod tests {
         );
         assert_eq!(
             impl_name(&["<T>", "Display", "for", "X<T>"]).as_deref(),
-            Some("Display for X")
+            Some("Display for X<T>")
         );
         assert_eq!(impl_name(&["Foo"]).as_deref(), Some("Foo"));
+        // Path-qualified traits: last segment differs per target type.
+        assert_eq!(
+            impl_name(&["fmt::Display", "for", "A"]).as_deref(),
+            Some("Display for A")
+        );
+        assert_eq!(
+            impl_name(&["fmt::Display", "for", "B"]).as_deref(),
+            Some("Display for B")
+        );
+        // Generic trait args stay with the trait side.
+        assert_eq!(
+            impl_name(&["From<A>", "for", "B"]).as_deref(),
+            Some("From<A> for B")
+        );
+        assert_eq!(
+            impl_name(&["From<C>", "for", "B"]).as_deref(),
+            Some("From<C> for B")
+        );
+        assert_eq!(
+            impl_name(&["Trait", "for", "&Foo"]).as_deref(),
+            Some("Trait for Foo")
+        );
     }
 
     #[test]

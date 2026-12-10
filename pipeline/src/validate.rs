@@ -258,6 +258,18 @@ fn stem_once(word: &str) -> String {
     for suffix in ["ingly", "edly", "ing", "ed"] {
         if word.len() > suffix.len() + 2 {
             if let Some(mut cut) = word.strip_suffix(suffix) {
+                // Words in -eed keep their stem (speed, proceed);
+                // stripping -ed there cuts into the root. A stem
+                // with no vowel is not an -ing form (string, spring).
+                if suffix == "ed" && word.ends_with("eed") {
+                    continue;
+                }
+                if !cut
+                    .bytes()
+                    .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u'))
+                {
+                    continue;
+                }
                 let bytes = cut.as_bytes();
                 if cut.len() > 3
                     && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
@@ -1433,6 +1445,10 @@ mod tests {
             ("add", "added"),
             ("move", "moved"),
             ("save", "saved"),
+            ("string", "strings"),
+            ("spring", "springs"),
+            ("speed", "speeds"),
+            ("proceed", "proceeds"),
         ] {
             assert_eq!(stem_word(a), stem_word(b), "{a} vs {b}");
         }

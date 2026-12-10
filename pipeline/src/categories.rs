@@ -289,38 +289,81 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 "code_forbidden_crates",
             ],
         );
-        let gi = |k: &str, cur: i64| -> i64 {
-            match root
-                .get("rules")
-                .and_then(|r| r.get(k))
-                .and_then(Value::as_i64)
-            {
-                Some(v) => v,
+        fn rule_i64(root: &Value, k: &str, cur: i64, errors: &mut Vec<String>) -> i64 {
+            match root.get("rules").and_then(|r| r.get(k)) {
                 None => cur,
+                Some(v) => match v.as_i64() {
+                    Some(x) => x,
+                    None => {
+                        errors.push(format!("rules.{k}: must be a whole number"));
+                        cur
+                    }
+                },
             }
-        };
-        let gf = |k: &str, cur: f64| -> f64 {
-            match root
-                .get("rules")
-                .and_then(|r| r.get(k))
-                .and_then(Value::as_f64)
-            {
-                Some(v) => v,
+        }
+        fn rule_f64(root: &Value, k: &str, cur: f64, errors: &mut Vec<String>) -> f64 {
+            match root.get("rules").and_then(|r| r.get(k)) {
                 None => cur,
+                Some(v) => match v.as_f64() {
+                    Some(x) => x,
+                    None => {
+                        errors.push(format!("rules.{k}: must be a number"));
+                        cur
+                    }
+                },
             }
-        };
-        rules.assistant_words_min = gi("assistant_words_min", rules.assistant_words_min);
-        rules.assistant_words_max = gi("assistant_words_max", rules.assistant_words_max);
-        rules.user_words_max = gi("user_words_max", rules.user_words_max);
-        rules.max_chars_per_turn = gi("max_chars_per_turn", rules.max_chars_per_turn);
-        rules.max_turns = gi("max_turns", rules.max_turns);
-        rules.near_dup_similarity = gf("near_dup_similarity", rules.near_dup_similarity);
-        rules.opener_share_ceiling = gf("opener_share_ceiling", rules.opener_share_ceiling);
-        rules.zero_overlap_ceiling = gf("zero_overlap_ceiling", rules.zero_overlap_ceiling);
-        rules.min_rows_for_frame_check =
-            gi("min_rows_for_frame_check", rules.min_rows_for_frame_check);
+        }
+        rules.assistant_words_min = rule_i64(
+            root,
+            "assistant_words_min",
+            rules.assistant_words_min,
+            &mut errors,
+        );
+        rules.assistant_words_max = rule_i64(
+            root,
+            "assistant_words_max",
+            rules.assistant_words_max,
+            &mut errors,
+        );
+        rules.user_words_max = rule_i64(root, "user_words_max", rules.user_words_max, &mut errors);
+        rules.max_chars_per_turn = rule_i64(
+            root,
+            "max_chars_per_turn",
+            rules.max_chars_per_turn,
+            &mut errors,
+        );
+        rules.max_turns = rule_i64(root, "max_turns", rules.max_turns, &mut errors);
+        rules.near_dup_similarity = rule_f64(
+            root,
+            "near_dup_similarity",
+            rules.near_dup_similarity,
+            &mut errors,
+        );
+        rules.opener_share_ceiling = rule_f64(
+            root,
+            "opener_share_ceiling",
+            rules.opener_share_ceiling,
+            &mut errors,
+        );
+        rules.zero_overlap_ceiling = rule_f64(
+            root,
+            "zero_overlap_ceiling",
+            rules.zero_overlap_ceiling,
+            &mut errors,
+        );
+        rules.min_rows_for_frame_check = rule_i64(
+            root,
+            "min_rows_for_frame_check",
+            rules.min_rows_for_frame_check,
+            &mut errors,
+        );
         rules.thinking_enabled = thinking_enabled_schema;
-        rules.thinking_max_words = gi("thinking_max_words", rules.thinking_max_words);
+        rules.thinking_max_words = rule_i64(
+            root,
+            "thinking_max_words",
+            rules.thinking_max_words,
+            &mut errors,
+        );
         let mut code_field_flag = false;
         let mut code_check_field_flag = false;
         for key in [
@@ -345,7 +388,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
         }
         rules.code_enabled = code_enabled_schema || code_field_flag;
         rules.code_check_enabled = code_check_enabled_schema || code_check_field_flag;
-        rules.max_code_chars = gi("max_code_chars", rules.max_code_chars);
+        rules.max_code_chars = rule_i64(root, "max_code_chars", rules.max_code_chars, &mut errors);
         if let Some(s) = root
             .get("rules")
             .and_then(|r| r.get("code_lang"))
@@ -426,7 +469,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 ),
             }
         }
-        let shingle_size = gi("shingle_size", 3);
+        let shingle_size = rule_i64(root, "shingle_size", 3, &mut errors);
         if shingle_size >= 1 {
             rules.shingle_size = shingle_size as usize;
         } else {

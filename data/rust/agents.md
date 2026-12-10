@@ -221,10 +221,16 @@ These are stable now. A row may use them (subject to 5b), and the
 corpus should show them instead of the older spelling.
 
 - **1.70**: `std::cell::OnceCell`, `std::sync::OnceLock`,
-  `std::io::IsTerminal`.
+  `std::io::IsTerminal`, `Option::is_some_and`.
+- **1.73**: the unsigned integer helpers `u32::div_ceil`,
+  `u32::next_multiple_of`, `u32::isqrt` (and the `u64` and `usize`
+  versions).
 - **1.80**: `std::cell::LazyCell`, `std::sync::LazyLock`.
 - **1.85**: `std::task::Waker::noop()` (a waker that does nothing, for
-  polling a future by hand), async closures.
+  polling a future by hand), async closures, and `midpoint` on the
+  integer and float types.
+- **1.87**: `is_multiple_of` and `checked_next_multiple_of` on the
+  unsigned integer types.
 - **1.88**: let chains, edition 2024 only.
 - **1.95**: `if let` guards on match arms.
 - **1.99**: `Box::into_parts` and `Vec::into_parts` (the current
@@ -247,6 +253,28 @@ corpus should show them instead of the older spelling.
 - **Style**: `println!("{value}")` with the value inline is the current
   clippy advice (`clippy::uninlined_format_args`), though it is not on
   by default, so both spellings pass the gate.
+
+### 5d. Traps in the modern std surface
+
+These are the places a row is most likely to be wrong. Each one was
+checked against the toolchain on this machine.
+
+- The signed `div_ceil` and `next_multiple_of` are **still nightly
+  only**. A row may teach the unsigned versions only. Saying that
+  `i32::div_ceil` is std is simply wrong today.
+- A float cast to an integer **saturates**: `9e30 as i32` is
+  `i32::MAX`, not undefined behaviour. A `numeric_casting` row should
+  say that plainly, because it is the opposite of what C does.
+- `RwLockWriteGuard::downgrade` is an **associated function that takes
+  the guard by value**, so it is `RwLockWriteGuard::downgrade(guard)`,
+  not `guard.downgrade()`.
+- `Option::is_some_and` takes the value by value and returns a bool, so
+  it replaces `map(...).unwrap_or(false)` and not `map_or`.
+- `Box::into_parts` and `Vec::into_parts` are the current spellings.
+  `into_raw_parts` is the older one.
+- `LazyLock` needs `T: Sync` for a `static`, because the initializer
+  can run on any thread. A row that puts a non `Sync` value in a
+  `LazyLock` static does not compile.
 
 ## 6. What to synth, by group
 

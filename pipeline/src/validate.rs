@@ -66,11 +66,17 @@ const QUESTION_STARTERS: &[&str] = &[
     "what", "why", "how", "when", "where", "who", "which", "whose", "do", "does", "did", "can",
     "could", "will", "would", "should", "is", "are", "was", "were", "have", "has",
 ];
+/// Function words that carry no subject. This one list is shared by
+/// validate's zero-overlap finder and check-voice's echo rule (via
+/// `content_words`), so the two gates cannot disagree on what counts
+/// as a word.
 const STOPWORDS: &[&str] = &[
-    "that", "this", "with", "have", "will", "your", "yours", "they", "them", "then", "than",
-    "what", "when", "about", "would", "should", "because", "there", "here", "been", "were", "wasn",
-    "doesn", "don", "didn", "won", "isn", "aren", "good", "well", "just", "like", "really", "very",
-    "much", "more", "some", "any", "for", "and", "the", "you", "are", "not",
+    "the", "and", "for", "you", "your", "that", "this", "these", "those", "with", "from", "are",
+    "was", "were", "have", "has", "had", "not", "but", "can", "will", "would", "could", "should",
+    "its", "our", "their", "then", "than", "when", "what", "which", "who", "whom", "why", "how",
+    "does", "did", "doing", "done", "get", "got", "let", "may", "might", "must", "out", "onto",
+    "into", "over", "under", "about", "after", "before", "while", "still", "only", "very", "just",
+    "here", "there", "where", "also",
 ];
 const KNOWN_DIFFICULTIES: &[&str] = &["easy", "medium", "hard"];
 
@@ -213,13 +219,39 @@ fn normalize_word(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Word forms count as the same word: `broke` and `broken`, `retries`
+/// and `retry` echo each other. Shared with check-voice so validate
+/// and check-voice judge echo identically.
+pub fn stem_word(word: &str) -> String {
+    if word.len() > 4 && word.ends_with("ies") {
+        let mut out = word[..word.len() - 3].to_string();
+        out.push('y');
+        return out;
+    }
+    for suffix in ["ing", "ed", "es", "s"] {
+        if word.len() > suffix.len() + 3 && word.ends_with(suffix) {
+            let cut = word.trim_end_matches(suffix);
+            // dropping -> dropp -> drop: a doubled last letter is one letter
+            let bytes = cut.as_bytes();
+            if cut.len() > 4 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+                return cut[..cut.len() - 1].to_string();
+            }
+            return cut.to_string();
+        }
+    }
+    word.to_string()
+}
+
 /// Content words for the zero-overlap finder (lexical echo is the
-/// learnable conditioning signal at small model sizes).
+/// learnable conditioning signal at small model sizes). Stemmed,
+/// 3-letter floor, shared stopwords: the one implementation both
+/// gates use.
 pub fn content_words(text: &str) -> BTreeSet<String> {
     prose_text(text)
         .split_whitespace()
         .map(normalize_word)
-        .filter(|w| w.len() > 3 && !STOPWORDS.contains(&w.as_str()))
+        .filter(|w| w.len() >= 3 && !STOPWORDS.contains(&w.as_str()))
+        .map(|w| stem_word(&w))
         .collect()
 }
 

@@ -73,52 +73,11 @@ pub const FORMULA_CEILING_PCT: usize = 15;
 /// A file needs this many rows before the opener share means anything.
 pub const FORMULA_MIN_ROWS: usize = 8;
 
-/// Function words that carry no subject. The echo rule ignores them.
-const STOPWORDS: &[&str] = &[
-    "the", "and", "for", "you", "your", "that", "this", "these", "those", "with", "from", "are",
-    "was", "were", "have", "has", "had", "not", "but", "can", "will", "would", "could", "should",
-    "its", "our", "their", "then", "than", "when", "what", "which", "who", "whom", "why", "how",
-    "does", "did", "doing", "done", "get", "got", "let", "may", "might", "must", "out", "onto",
-    "into", "over", "under", "about", "after", "before", "while", "still", "only", "very", "just",
-    "here", "there", "where", "also",
-];
-
-/// Word forms count as the same word: `broke` and `broken` echo each other.
-fn stem(word: &str) -> String {
-    if word.len() > 4 && word.ends_with("ies") {
-        let mut out = word[..word.len() - 3].to_string();
-        out.push('y');
-        return out;
-    }
-    for suffix in ["ing", "ed", "es", "s"] {
-        if word.len() > suffix.len() + 3 && word.ends_with(suffix) {
-            let cut = word.trim_end_matches(suffix);
-            // dropping -> dropp -> drop: a doubled last letter is one letter
-            let bytes = cut.as_bytes();
-            if cut.len() > 4 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
-                return cut[..cut.len() - 1].to_string();
-            }
-            return cut.to_string();
-        }
-    }
-    word.to_string()
-}
-
-/// Words a speaker would call the subject of the sentence.
+/// Words a speaker would call the subject of the sentence. Delegates
+/// to validate's shared `content_words` (same stemming, same
+/// stopwords) so check-voice and validate can never disagree on echo.
 fn words(text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let mut cur = String::new();
-    for ch in text.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_alphanumeric() {
-            cur.push(ch.to_ascii_lowercase());
-        } else if !cur.is_empty() {
-            if cur.len() >= 3 && !STOPWORDS.contains(&cur.as_str()) {
-                out.insert(stem(&cur));
-            }
-            cur.clear();
-        }
-    }
-    out
+    crate::validate::content_words(text)
 }
 
 #[derive(Debug, Default)]

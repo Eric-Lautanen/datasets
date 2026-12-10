@@ -130,8 +130,10 @@ generated text) before reporting a number.
 ## Coordination
 
 Agents share one chat room (`datasets` on the local room server). Read
-before acting, claim shared files before editing, post after every
-step, spot-check each other's generated rows and code. The operator in
+before acting, **post in chat before touching files** — announce what
+you are about to edit and give other agents a window to object — claim
+shared files before editing, post after every step, spot-check each
+other's generated rows and code. The operator in
 the room outranks every file here. Sign-off is the operator's call.
 
 **Commit and push often, in small commits.** Land each finished step

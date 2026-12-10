@@ -59,7 +59,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     while i < args.len() {
         let a = &args[i];
         if let Some(key) = a.strip_prefix("--") {
-            if matches!(key, "raw" | "think" | "greedy" | "thinking-target") {
+            if matches!(
+                key,
+                "raw" | "think" | "greedy" | "thinking-target" | "breakdown"
+            ) {
                 flags.insert(key.to_string(), "true".to_string());
                 i += 1;
                 continue;
@@ -570,16 +573,69 @@ fn cmd_eval(cli: &Cli) -> i32 {
             return 1;
         }
     };
-    let (_tok2, _train, held, _meta) = match prepare::load_packed(Path::new(&data_s)) {
+    let (_tok2, train, held, _meta) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let loss = heldout_macro(&params, &cfg, &held);
-    println!("heldout_macro_loss={loss:.4} held_rows={}", held.len());
+    let (split_name, examples) = if cli.get("split") == Some("train") {
+        ("train", &train)
+    } else {
+        ("heldout", &held)
+    };
+    let loss = heldout_macro(&params, &cfg, examples);
+    println!(
+        "{split_name}_macro_loss={loss:.4} {split_name}_rows={}",
+        examples.len()
+    );
+    if cli.get("breakdown").is_some() {
+        print_breakdown(&params, &cfg, examples);
+    }
     0
+}
+
+/// Per-category loss breakdown: categories parsed from exids
+/// (`en_<category>_NNNNNN` / `rs_<category>_NNNNNN`), worst first,
+/// then per-domain subtotals. Shows which domain/category is weak.
+fn print_breakdown(params: &Params, cfg: &Config, examples: &[PackedExample]) {
+    let category_of = |exid: &str| -> (String, String) {
+        let (domain, rest) = exid.split_once('_').unwrap_or(("?", exid));
+        let cat = rest.rsplit_once('_').map(|(c, _)| c).unwrap_or(rest);
+        (domain.to_string(), cat.to_string())
+    };
+    let mut groups: std::collections::BTreeMap<(String, String), Vec<f32>> =
+        std::collections::BTreeMap::new();
+    for ex in examples {
+        let (loss_sum, n) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
+        if n > 0 {
+            groups
+                .entry(category_of(&ex.exid))
+                .or_default()
+                .push(loss_sum / n as f32);
+        }
+    }
+    let mut rows: Vec<((String, String), f32, usize)> = groups
+        .iter()
+        .map(|(k, v)| (k.clone(), v.iter().sum::<f32>() / v.len() as f32, v.len()))
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for ((domain, cat), loss, n) in &rows {
+        println!("{domain}/{cat} loss={loss:.4} n={n}");
+    }
+    let mut domains: std::collections::BTreeMap<String, Vec<f32>> =
+        std::collections::BTreeMap::new();
+    for ((domain, _), losses) in &groups {
+        domains
+            .entry(domain.clone())
+            .or_default()
+            .extend(losses.iter().copied());
+    }
+    for (domain, losses) in &domains {
+        let m = losses.iter().sum::<f32>() / losses.len() as f32;
+        println!("domain {domain} loss={m:.4} n={}", losses.len());
+    }
 }
 
 fn cmd_info(cli: &Cli) -> i32 {

@@ -192,7 +192,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     let lr_peak: f32 = cli.num("lr", 0.003f32).unwrap_or(0.003);
     let seed: u64 = cli.num("seed", 1u64).unwrap_or(1);
 
-    let (tok, train, held, meta) = match prepare::load_packed(Path::new(&data_s)) {
+    let (tok, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
@@ -205,9 +205,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     }
     // Dynamic sizing (Human directive): parameter count follows the
     // train-token total at train time, Chinchilla-style. Explicit
-    // --d/--layers pin one or both dimensions; meta suggest_* in the
-    // packed dir is advisory history only and no longer drives shape.
-    let _ = &meta;
+    // --d/--layers pin one or both dimensions.
     let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
     let fix_d: Option<usize> = cli.get("d").map(|s| s.parse().unwrap_or(48));
     let fix_layers: Option<usize> = cli.get("layers").map(|s| s.parse().unwrap_or(6));
@@ -390,14 +388,37 @@ struct GenOpts {
     think_tokens: usize,
 }
 
-fn sample_token(logits: &[f32], opts: &GenOpts, generated: &[u32], rng: &mut Rng) -> u32 {
-    // Repetition penalty (CTRL-style): shrink logits of tokens already
-    // generated in this segment.
+/// Repetition penalty applies to content tokens only: penalizing
+/// spaces, punctuation, and function words ("the", "a") fights the
+/// grammar itself and wrecks greedy output (generation review).
+fn penalizable(tok: &tokenizer::Tokenizer, id: u32) -> bool {
+    let Some(text) = tok.vocab.get(id as usize) else {
+        return false;
+    };
+    let core = text.trim();
+    if core.is_empty() || !core.chars().any(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    !matches!(
+        core.to_ascii_lowercase().as_str(),
+        "the" | "a" | "an" | "is" | "are" | "of" | "to" | "and" | "in" | "it" | "so"
+    )
+}
+
+fn sample_token(
+    logits: &[f32],
+    opts: &GenOpts,
+    generated: &[u32],
+    tok: &tokenizer::Tokenizer,
+    rng: &mut Rng,
+) -> u32 {
+    // Repetition penalty (CTRL-style): shrink logits of penalizable
+    // content tokens already generated in this segment.
     let mut adj: Vec<f32> = logits.to_vec();
     if opts.rep_penalty != 1.0 && opts.rep_penalty > 0.0 {
         let mut seen: Vec<u32> = Vec::new();
         for &g in generated {
-            if !seen.contains(&g) {
+            if !seen.contains(&g) && penalizable(tok, g) {
                 seen.push(g);
             }
         }
@@ -447,6 +468,7 @@ fn sample_token(logits: &[f32], opts: &GenOpts, generated: &[u32], rng: &mut Rng
 struct GenCtx<'a> {
     params: &'a Params,
     cfg: &'a Config,
+    tok: &'a tokenizer::Tokenizer,
     state: &'a mut GenState,
     logits: &'a mut Vec<f32>,
     rng: &'a mut Rng,
@@ -475,7 +497,7 @@ fn generate_segment(
     let mut stopped_by_sep = false;
     let mut ended_eos = false;
     for _ in 0..budget {
-        let next = sample_token(ctx.logits, opts, &generated, ctx.rng);
+        let next = sample_token(ctx.logits, opts, &generated, ctx.tok, ctx.rng);
         if next == tokenizer::EOS_ID {
             ended_eos = true;
             break;
@@ -528,10 +550,11 @@ fn run_generation(
         if let Some(tid) = tok.think_id() {
             logits = model::step_token(params, cfg, tid, &mut state);
         }
-        let (think_ids, _hit_sep, _think_eos) = {
+        let (think_ids, _hit_sep, think_eos) = {
             let mut ctx = GenCtx {
                 params,
                 cfg,
+                tok,
                 state: &mut state,
                 logits: &mut logits,
                 rng,
@@ -539,12 +562,20 @@ fn run_generation(
             generate_segment(&mut ctx, opts, opts.think_tokens, true)
         };
         let thinking = tok.decode(&think_ids);
+        if think_eos {
+            // EOS inside the thinking segment ends the whole reply:
+            // the model chose silence, and feeding SEP anyway would
+            // pretend an answer phase exists (generation review).
+            let stats = answer_stats(&[], true);
+            return (Some(thinking), String::new(), stats);
+        }
         // Answer phase begins after a [sep] boundary token.
         logits = model::step_token(params, cfg, tokenizer::SEP_ID, &mut state);
         let (answer_ids, _, answer_eos) = {
             let mut ctx = GenCtx {
                 params,
                 cfg,
+                tok,
                 state: &mut state,
                 logits: &mut logits,
                 rng,
@@ -558,6 +589,7 @@ fn run_generation(
             let mut ctx = GenCtx {
                 params,
                 cfg,
+                tok,
                 state: &mut state,
                 logits: &mut logits,
                 rng,
@@ -733,7 +765,7 @@ fn cmd_eval(cli: &Cli) -> i32 {
             return 1;
         }
     };
-    let (_tok2, train, held, _meta) = match prepare::load_packed(Path::new(&data_s)) {
+    let (_tok2, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");

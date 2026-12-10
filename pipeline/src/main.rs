@@ -13,6 +13,7 @@ mod categories;
 mod corpus;
 mod json;
 mod rust_check;
+mod scrape;
 mod validate;
 mod voice;
 
@@ -30,6 +31,8 @@ usage:
   pipeline next [--english DIR] [--top N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
   pipeline check-voice [--english DIR]
+  pipeline scrape-repos [--english DIR] [--repos-root DIR] [--repo NAME]
+                        [--max-lines N] [--no-sync] [--dry-run]
   pipeline gate
 
 exit codes: 0 ok, 1 validation/add/check failures, 2 usage or config errors
@@ -40,6 +43,7 @@ struct Cli {
     english: PathBuf,
     strict: bool,
     dry_run: bool,
+    no_sync: bool,
     clippy: bool,
     run: bool,
     run_timeout: u64,
@@ -54,6 +58,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         english: PathBuf::from("data/english"),
         strict: false,
         dry_run: false,
+        no_sync: false,
         clippy: false,
         run: false,
         run_timeout: 10,
@@ -67,10 +72,12 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         match a.as_str() {
             "--strict" => cli.strict = true,
             "--dry-run" => cli.dry_run = true,
+            "--no-sync" => cli.no_sync = true,
             "--clippy" => cli.clippy = true,
             "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
-            | "--edition" | "--run-timeout" => {
+            | "--edition" | "--run-timeout" | "--repos-root" | "--repo" | "--max-lines"
+            | "--generated-dir" => {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} needs a value"))?;
@@ -373,6 +380,67 @@ fn cmd_add(cli: &Cli) -> i32 {
     }
 }
 
+fn cmd_scrape_repos(cli: &Cli) -> i32 {
+    let repos_root = cli
+        .flags
+        .get("repos-root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("tmp/repos"));
+    let max_lines: usize = match cli.flags.get("max-lines") {
+        None => 80,
+        Some(s) => match s.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("--max-lines {s:?} is not a number");
+                return 2;
+            }
+        },
+    };
+    let opts = scrape::Opts {
+        repos_root,
+        generated_dir: cli
+            .flags
+            .get("generated-dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("data/rust/repos")),
+        data_dir: cli.english.clone(),
+        sync: !cli.no_sync,
+        dry_run: cli.dry_run,
+        clippy: cli.clippy,
+        max_lines,
+        only_repo: cli.flags.get("repo").cloned(),
+    };
+    match scrape::run(&opts) {
+        Ok(rep) => {
+            for line in &rep.lines {
+                println!("{line}");
+            }
+            for g in rep.gated_out.iter().take(20) {
+                println!("GATED-OUT {g}");
+            }
+            if rep.gated_out.len() > 20 {
+                println!("... and {} more gated out", rep.gated_out.len() - 20);
+            }
+            for s in &rep.skip_reasons {
+                println!("SKIPPED {s}");
+            }
+            println!(
+                "scrape-repos: scanned {} .rs file(s), selected {}, gated out {}, landed {}, skipped {}",
+                rep.scanned,
+                rep.selected,
+                rep.gated_out.len(),
+                rep.landed,
+                rep.skipped
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 fn cmd_check_rust(cli: &Cli) -> i32 {
     if cli.positionals.is_empty() {
         eprintln!("check-rust needs at least one path (.rs, .jsonl, or directory)");
@@ -502,6 +570,7 @@ fn run() -> i32 {
         "next" => cmd_status(&cli, true),
         "check-rust" => cmd_check_rust(&cli),
         "check-voice" => cmd_voice(&cli),
+        "scrape-repos" => cmd_scrape_repos(&cli),
         "gate" => cmd_gate(),
         other => {
             eprintln!("unknown subcommand {other:?}\n{USAGE}");

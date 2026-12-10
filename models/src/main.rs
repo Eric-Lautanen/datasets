@@ -267,7 +267,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     println!(
         "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
         epochs.clamp(4, 64),
-        (train_tokens.saturating_mul(epochs.clamp(4, 64)) / 20).max(4096)
+        (train_tokens / 20).max(4096)
     );
     let cfg = Config {
         vocab: tok.len(),

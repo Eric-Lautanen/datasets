@@ -322,19 +322,19 @@ pub fn param_count_for(vocab: usize, d: usize, layers: usize) -> usize {
 }
 
 /// Dynamic shape sizing (DBllm `shape_for_corpus` pattern): pick
-/// width/depth so params ≈ tokens_seen/20 at the planned epochs
-/// (clamped 4..64 for sizing), searching a small deterministic grid.
+/// width/depth so params ≈ one-pass tokens / 20 (Chinchilla), searching a
+/// small deterministic grid. Epochs are repeats of the same tokens, so
+/// they buy fitting, not capacity, and are deliberately not counted here.
 /// `fix_d`/`fix_layers` pin one dimension when the user supplied it.
 /// Returns (d, layers, params).
 pub fn dynamic_shape(
     vocab: usize,
     train_tokens: usize,
-    epochs_requested: usize,
+    _epochs_requested: usize,
     fix_d: Option<usize>,
     fix_layers: Option<usize>,
 ) -> (usize, usize, usize) {
-    let epochs = epochs_requested.clamp(4, 64);
-    let target = (train_tokens.saturating_mul(epochs) / 20).max(4096);
+    let target = (train_tokens / 20).max(4096);
     let ds: Vec<usize> = match fix_d {
         Some(f) => vec![f],
         None => vec![16, 24, 32, 48, 64, 96, 128, 192, 256],
@@ -1228,6 +1228,11 @@ mod tests {
         let (_d1, _l1, p_small) = dynamic_shape(1024, 20_000, 16, None, None);
         let (_d2, _l2, p_big) = dynamic_shape(1024, 2_000_000, 20, None, None);
         assert!(p_big > p_small, "{p_big} vs {p_small}");
+        // Epochs repeat the same tokens, so they must not inflate the shape.
+        assert_eq!(
+            dynamic_shape(1024, 50_000, 4, None, None),
+            dynamic_shape(1024, 50_000, 64, None, None)
+        );
         // Fixed dimension is honoured even off-grid.
         let (d, _l, _p) = dynamic_shape(1024, 50_000, 16, Some(40), None);
         assert_eq!(d, 40);

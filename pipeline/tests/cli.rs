@@ -412,6 +412,40 @@ fn validate_and_voice_agree_on_echo() {
 }
 
 #[test]
+fn check_rust_run_flag() {
+    let dir = temp_project("runflag");
+    write(
+        &dir.join("good.rs"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    );
+    write(
+        &dir.join("panicky.rs"),
+        "fn main() {\n    panic!(\"boom\");\n}\n",
+    );
+    write(
+        &dir.join("hang.rs"),
+        "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(60));\n}\n",
+    );
+    // Compile-only: all three pass.
+    let (code, out) = run(&dir, &["check-rust", "panicky.rs"]);
+    assert_eq!(code, 0, "{out}");
+    // With --run: good passes, panic fails (nonzero exit).
+    let (code, out) = run(&dir, &["check-rust", "--run", "good.rs"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&dir, &["check-rust", "--run", "panicky.rs"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("run:"), "{out}");
+    // Hang fails by timeout (short timeout keeps the test fast).
+    let (code, out) = run(
+        &dir,
+        &["check-rust", "--run", "--run-timeout", "1", "hang.rs"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("timed out"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_rust_fmt_and_compile() {
     let dir = temp_project("rust");
     write(

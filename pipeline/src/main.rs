@@ -28,7 +28,7 @@ usage:
   pipeline init [--english DIR]
   pipeline status [--english DIR]
   pipeline next [--english DIR] [--top N]
-  pipeline check-rust PATH... [--edition 2021] [--clippy]
+  pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
   pipeline check-voice [--english DIR]
   pipeline gate
 
@@ -41,6 +41,8 @@ struct Cli {
     strict: bool,
     dry_run: bool,
     clippy: bool,
+    run: bool,
+    run_timeout: u64,
     top: usize,
     edition: String,
     flags: std::collections::HashMap<String, String>,
@@ -53,6 +55,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         strict: false,
         dry_run: false,
         clippy: false,
+        run: false,
+        run_timeout: 10,
         top: 10,
         edition: "2021".to_string(),
         flags: std::collections::HashMap::new(),
@@ -64,8 +68,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--strict" => cli.strict = true,
             "--dry-run" => cli.dry_run = true,
             "--clippy" => cli.clippy = true,
+            "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
-            | "--edition" => {
+            | "--edition" | "--run-timeout" => {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} needs a value"))?;
@@ -78,6 +83,11 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                             .map_err(|_| format!("--top {v:?} is not a number"))?;
                     }
                     "--edition" => cli.edition = v.clone(),
+                    "--run-timeout" => {
+                        cli.run_timeout = v
+                            .parse()
+                            .map_err(|_| format!("--run-timeout {v:?} is not a number"))?;
+                    }
                     _ => {
                         cli.flags
                             .insert(a.trim_start_matches('-').to_string(), v.clone());
@@ -369,7 +379,7 @@ fn cmd_check_rust(cli: &Cli) -> i32 {
         return 2;
     }
     let paths: Vec<PathBuf> = cli.positionals.iter().map(PathBuf::from).collect();
-    match rust_check::check_paths(&paths, &cli.edition, cli.clippy) {
+    match rust_check::check_paths(&paths, &cli.edition, cli.clippy, cli.run, cli.run_timeout) {
         Ok((checked, failures)) => {
             for f in &failures {
                 println!("FAIL {f}");

@@ -76,7 +76,7 @@ const BATCH: &str = r#"[
 #[test]
 fn init_add_validate_cycle() {
     let dir = temp_project("cycle");
-    let english = dir.join("english");
+    let english = dir.join("data/english");
     write(&english.join("categories.json"), CATEGORIES);
 
     let (code, out) = run(&dir, &["init"]);
@@ -155,7 +155,7 @@ fn init_add_validate_cycle() {
 #[test]
 fn dry_run_writes_nothing() {
     let dir = temp_project("dryrun");
-    let english = dir.join("english");
+    let english = dir.join("data/english");
     write(&english.join("categories.json"), CATEGORIES);
     assert_eq!(run(&dir, &["init"]).0, 0);
     write(&dir.join("batch.json"), BATCH);
@@ -180,7 +180,7 @@ fn dry_run_writes_nothing() {
 #[test]
 fn validate_catches_corrupt_row() {
     let dir = temp_project("corrupt");
-    let english = dir.join("english");
+    let english = dir.join("data/english");
     write(&english.join("categories.json"), CATEGORIES);
     assert_eq!(run(&dir, &["init"]).0, 0);
     // Wrong category inside greeting.jsonl + a question missing its '?'.
@@ -238,7 +238,7 @@ const BATCH_CODE: &str = r#"[
 #[test]
 fn code_field_cycle() {
     let dir = temp_project("codecycle");
-    let english = dir.join("english");
+    let english = dir.join("data/english");
     write(&english.join("categories.json"), CATEGORIES_CODE);
     assert_eq!(run(&dir, &["init"]).0, 0);
     write(&dir.join("batch.json"), BATCH_CODE);
@@ -262,7 +262,7 @@ fn code_field_cycle() {
     assert!(saved.contains("\"code_check\":\"reject\""), "{saved}");
     let (code, out) = run(&dir, &["validate"]);
     assert_eq!(code, 0, "{out}");
-    let (code, out) = run(&dir, &["check-rust", "english/greeting.jsonl"]);
+    let (code, out) = run(&dir, &["check-rust", "data/english/greeting.jsonl"]);
     assert_eq!(code, 0, "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -287,7 +287,7 @@ fn check_rust_clippy_flag() {
 #[test]
 fn near_dup_gate() {
     let dir = temp_project("neardup");
-    let english = dir.join("english");
+    let english = dir.join("data/english");
     write(&english.join("categories.json"), CATEGORIES);
     assert_eq!(run(&dir, &["init"]).0, 0);
     // Row A and a near-copy B (same word stream, one word changed):

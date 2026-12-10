@@ -311,8 +311,23 @@ fn cmd_train(cli: &Cli) -> i32 {
     for epoch in 0..epochs {
         let mut order: Vec<usize> = (0..train.len()).collect();
         rng.shuffle(&mut order);
+        // Length bucketing for the parallel batch path. Sequence lengths
+        // are very skewed (median ~105, p99 ~577 tokens), so a batch of
+        // 8 split one example per worker waits for its longest member
+        // and leaves roughly half the workers idle. Sorting within
+        // modest blocks of the shuffled order makes batches
+        // length-homogeneous; shuffling the batches afterwards keeps
+        // step order random. Step count, batch size, gradient scaling,
+        // merge order and LR schedule are unchanged.
+        let bucket = bsz.saturating_mul(64);
+        for block in order.chunks_mut(bucket) {
+            block.sort_by_key(|&idx| train[idx].ids.len());
+        }
+        let mut starts: Vec<usize> = (0..order.len()).step_by(bsz).collect();
+        rng.shuffle(&mut starts);
         let (mut epoch_loss, mut epoch_tokens) = (0.0f32, 0usize);
-        for chunk in order.chunks(bsz) {
+        for &start in &starts {
+            let chunk = &order[start..(start + bsz).min(order.len())];
             let mut grads = model::zero_grads(&cfg);
             if workers <= 1 {
                 for &idx in chunk {

@@ -18,27 +18,32 @@ struct Target {
     expect_pass: bool,
 }
 
+/// Line-based extraction: only a line that is exactly ``` closes a
+/// block, so doc-comment example fences (`/// ``` `) inside a block
+/// do not truncate it.
 fn extract_fences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut rest = text;
-    loop {
-        let open = ["```rust", "```rs"]
-            .iter()
-            .filter_map(|m| rest.find(m))
-            .min();
-        let Some(start) = open else { break };
-        let after = &rest[start..];
-        let nl = after.find('\n');
-        let Some(nl) = nl else { break };
-        let body_start = start + nl + 1;
-        let Some(end_rel) = rest[body_start..].find("```") else {
-            break;
-        };
-        let code = &rest[body_start..body_start + end_rel];
-        if !code.trim().is_empty() {
-            out.push(code.to_string());
+    let mut cur: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        match cur.as_mut() {
+            None => {
+                if t.starts_with("```rust") || t.starts_with("```rs") {
+                    cur = Some(String::new());
+                }
+            }
+            Some(buf) => {
+                if t == "```" {
+                    let code = cur.take().expect("inside fence");
+                    if !code.trim().is_empty() {
+                        out.push(code);
+                    }
+                } else {
+                    buf.push_str(line);
+                    buf.push('\n');
+                }
+            }
         }
-        rest = &rest[body_start + end_rel + 3..];
     }
     out
 }
@@ -378,6 +383,17 @@ pub fn check_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_nested_doc_fences() {
+        // A doc-comment example fence inside the block must not
+        // truncate extraction (regression: doc_and_integration_tests).
+        let text = "intro words here now.\n```rust\n/// # Examples\n///\n/// ```\n/// let x = 1;\n/// ```\npub fn one() -> u32 {\n    1\n}\n```\noutro words follow here.";
+        let blocks = extract_fences(text);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].contains("pub fn one"), "{blocks:?}");
+        assert!(blocks[0].contains("/// ```"), "{blocks:?}");
+    }
 
     #[test]
     fn extracts_rust_fences_only() {

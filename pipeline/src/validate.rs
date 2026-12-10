@@ -87,26 +87,27 @@ pub fn word_count(text: &str) -> usize {
 /// Text with fenced code blocks removed. Word bands in agents.md cover
 /// prose only: a fenced block is not prose.
 pub fn prose_text(text: &str) -> String {
+    // Line-based like the extractor: only a line that is exactly ```
+    // closes a block, so doc-comment example fences inside a block
+    // stay code and never leak into the prose word count.
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    loop {
-        match rest.find("```") {
-            None => {
-                out.push_str(rest);
-                return out;
-            }
-            Some(start) => {
-                out.push_str(&rest[..start]);
-                let after_open = &rest[start + 3..];
-                match after_open.find("```") {
-                    Some(end) => {
-                        rest = &after_open[end + 3..];
-                    }
-                    None => return out, // unterminated fence: rest is code
-                }
-            }
+    let mut inside = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if !inside && t.starts_with("```") {
+            inside = true;
+            continue;
+        }
+        if inside && t == "```" {
+            inside = false;
+            continue;
+        }
+        if !inside {
+            out.push_str(line);
+            out.push('\n');
         }
     }
+    out
 }
 
 pub fn word_count_prose(text: &str) -> usize {
@@ -121,21 +122,30 @@ pub fn has_rust_fence(text: &str) -> bool {
 /// Byte ranges covered by fenced blocks (``` .. ```), opening fence to
 /// closing fence inclusive; an unterminated fence runs to end of text.
 fn fence_spans(text: &str) -> Vec<(usize, usize)> {
+    // Line-based for the same reason as prose_text: nested doc-comment
+    // fences (`/// ``` `) must not close a span early.
     let mut spans = Vec::new();
-    let mut idx = 0usize;
-    while let Some(rel) = text[idx..].find("```") {
-        let open = idx + rel;
-        match text[open + 3..].find("```") {
-            Some(end_rel) => {
-                let close_end = open + 3 + end_rel + 3;
-                spans.push((open, close_end));
-                idx = close_end;
-            }
+    let mut open: Option<usize> = None;
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        match open {
             None => {
-                spans.push((open, text.len()));
-                break;
+                if t.starts_with("```") {
+                    open = Some(offset);
+                }
+            }
+            Some(s) => {
+                if t == "```" {
+                    spans.push((s, offset + line.len()));
+                    open = None;
+                }
             }
         }
+        offset += line.len();
+    }
+    if let Some(s) = open {
+        spans.push((s, text.len()));
     }
     spans
 }
@@ -1343,6 +1353,9 @@ mod tests {
         let t = "one two three.\n```rust\nfn many_code_words_here() {}\n```";
         assert_eq!(word_count_prose(t), 3);
         assert!(has_rust_fence(t));
+        // Nested doc-comment fences stay code, never prose.
+        let nested = "one two three.\n```rust\n/// ```\n/// let many_words_here = 1;\n/// ```\npub fn f() {}\n```\nfour five.";
+        assert_eq!(word_count_prose(nested), 5);
     }
 
     #[test]

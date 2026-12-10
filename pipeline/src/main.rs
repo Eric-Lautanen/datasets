@@ -1,7 +1,7 @@
-//! datasets pipeline: the one door into the english/ corpus.
+//! datasets pipeline: the one door into the `data/english/` corpus.
 //!
 //! std-only, zero dependencies. Subcommands:
-//!   validate  check english/ against categories.json + the row law
+//!   validate  check data/english against categories.json + the row law
 //!   add       append a batch through the door (validate, dedup, lock)
 //!   init      create empty <category>.jsonl files from categories.json
 //!   status    row counts vs targets

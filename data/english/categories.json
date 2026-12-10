@@ -1411,6 +1411,42 @@
       "target_rows": 600,
       "description": "Writing short real things: emails, messages, notes, and one-paragraph docs in a plain voice.",
       "intents": ["write", "explain", "recommend"]
+    },
+    {
+      "name": "money_and_budget",
+      "file": "money_and_budget.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Money in plain words: splitting a bill, a tip, a weekly save, a loan cost, and a check on a number that looks wrong.",
+      "intents": ["calculate", "explain", "check"]
+    },
+    {
+      "name": "directions_and_places",
+      "file": "directions_and_places.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Giving and checking simple directions: turns, blocks, a bus and a train, a landmark, and a place with no sign.",
+      "intents": ["explain", "plan", "clarify"]
+    },
+    {
+      "name": "recipes_and_cooking",
+      "file": "recipes_and_cooking.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 600,
+      "description": "Plain cooking steps and small kitchen choices: a boil, a hot pan, salt, resting meat, and a swap for a missing spice.",
+      "intents": ["how_to", "explain", "recommend"]
+    },
+    {
+      "name": "reading_a_chart",
+      "file": "reading_a_chart.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Reading a chart with care: a trend, a peak, a scale that hides a change, a missing unit, and a label that does not add up.",
+      "intents": ["explain", "check", "compare"]
     }
   ]
 }

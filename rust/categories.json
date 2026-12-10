@@ -1,0 +1,1368 @@
+{
+  "version": 1,
+  "domain": "rust domain for small language models, std only, no dependencies",
+  "voice": "agents.md",
+  "id_prefix": "rs",
+  "row_schema": [
+    "id",
+    "category",
+    "intent",
+    "difficulty",
+    "turns"
+  ],
+  "default_target_rows": 400,
+  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key only if row_schema gains it (same gate as english/).",
+  "rules": {
+    "assistant_words_min": 8,
+    "assistant_words_max": 30,
+    "user_words_max": 40,
+    "max_chars_per_turn": 2400,
+    "max_turns": 10,
+    "dedup_at_append": true,
+    "shingle_size": 3,
+    "dedup_scope": "corpus",
+    "near_dup_similarity": 0.4,
+    "opener_share_ceiling": 0.12,
+    "zero_overlap_ceiling": 0.15,
+    "min_rows_for_frame_check": 50,
+    "ban_is_frame_default": false,
+    "thinking_max_words": 30,
+    "fence_required": true,
+    "allow_blocks_banned": true,
+    "std_only": true
+  },
+  "groups": [
+    {
+      "name": "core_language",
+      "weight": 1.3,
+      "description": "The language itself: bindings, types, ownership, control flow, and the strategies that make Rust Rust."
+    },
+    {
+      "name": "std_library",
+      "weight": 1.2,
+      "description": "The standard library a day of std-only work actually touches: text, files, env, time, formatting, processes."
+    },
+    {
+      "name": "data_structures",
+      "weight": 1.1,
+      "description": "Std collections and smart pointers: the containers and ownership tools behind most programs."
+    },
+    {
+      "name": "concurrency_systems",
+      "weight": 1.0,
+      "description": "Threads, synchronization, channels, networking, and the async foundation, all std only."
+    },
+    {
+      "name": "testing_toolchain",
+      "weight": 1.0,
+      "description": "Cargo, rustfmt, clippy, tests, timings, build scripts, and workspaces: the tooling around the code."
+    },
+    {
+      "name": "programs_patterns",
+      "weight": 1.1,
+      "description": "Whole small programs and reusable shapes built from the rest: parsers, pools, caches, CLI skeletons."
+    }
+  ],
+  "categories": [
+    {
+      "name": "variables",
+      "file": "variables.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Binding a name to a value, and how the type is set at the binding.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "mutability",
+      "file": "mutability.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "let mut, assignment, and why Rust defaults to immutable.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "shadowing",
+      "file": "shadowing.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Rebinding a name, changing type or value in a new scope.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "scalar_types",
+      "file": "scalar_types.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Integers, floats, booleans, and chars as first-class values. Common float methods (abs, min, max, clamp, sqrt, rounding) live here.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "type_inference",
+      "file": "type_inference.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "How the compiler fills in types, and where it needs help.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "numeric_casting",
+      "file": "numeric_casting.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "as casts between numeric types and what they silently drop.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "checked_arithmetic",
+      "file": "checked_arithmetic.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "checked, saturating, and wrapping integer arithmetic.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "tuples",
+      "file": "tuples.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Fixed-size groups of values and destructuring them.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "arrays",
+      "file": "arrays.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Fixed-length arrays, repetition syntax, and stack placement.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "slices",
+      "file": "slices.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Borrowed windows over arrays and vectors, with ranges.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "strings_and_str",
+      "file": "strings_and_str.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "String owns text, str borrows it, and the methods between.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "chars_and_bytes",
+      "file": "chars_and_bytes.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Walking text as chars and as bytes without splitting UTF-8.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "control_flow",
+      "file": "control_flow.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "if, match, loops, loop labels, and values from blocks.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "functions",
+      "file": "functions.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Function signatures, arguments, returns, and diverging calls.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "closures",
+      "file": "closures.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Anonymous functions, captures, and Fn traits.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "ownership",
+      "file": "ownership.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Move, copy, and drop: who owns a value and when it ends.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "borrowing",
+      "file": "borrowing.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Shared and mutable borrows, and the rules that keep memory safe.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "lifetimes",
+      "file": "lifetimes.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Elision and explicit lifetimes on references in signatures.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "structs",
+      "file": "structs.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Named fields, tuple structs, unit structs, and methods.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "enums",
+      "file": "enums.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Variants carrying data, and enums with payload methods.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "pattern_matching",
+      "file": "pattern_matching.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Matching literals, ranges, bindings, and nested shapes.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "match_guards",
+      "file": "match_guards.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Extra conditions on match arms and irrefutable patterns.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "option",
+      "file": "option.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Option values, and working with maybe instead of null.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "result",
+      "file": "result.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Result values and the ? operator for early return.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "error_types",
+      "file": "error_types.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Custom error types with Display, Error, and From.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "generics",
+      "file": "generics.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Generic parameters on functions, structs, and enums. Const generics in brief.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "traits",
+      "file": "traits.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Defining traits, implementing them, and trait objects. Operator traits from std::ops live here too.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "trait_bounds",
+      "file": "trait_bounds.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Where clauses and bounds that keep generics usable.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "iterators_core",
+      "file": "iterators_core.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "The Iterator trait, next, and lazy evaluation.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "unsafe_foundation",
+      "file": "unsafe_foundation.jsonl",
+      "group": "core_language",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "What unsafe adds: raw pointers and invariants, with a safety comment.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "formatted_output",
+      "file": "formatted_output.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "println!, print!, and format! with placeholders and width.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "debug_formatting",
+      "file": "debug_formatting.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Debug output, pretty printing, and derived Debug.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "reading_input",
+      "file": "reading_input.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Reading stdin lines and whole input without a crate.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "parsing_numbers",
+      "file": "parsing_numbers.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Parsing text into integers and floats, and handling bad input.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "splitting_and_searching_text",
+      "file": "splitting_and_searching_text.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "split, find, contains, trim, and lines over text.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "replacing_text",
+      "file": "replacing_text.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "replace and replacen for plain text edits.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "encoding_utf8",
+      "file": "encoding_utf8.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Bytes and str conversions that respect UTF-8 boundaries.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "paths_and_filesystem",
+      "file": "paths_and_filesystem.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "PathBuf, joins, components, and metadata checks.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "reading_and_writing_files",
+      "file": "reading_and_writing_files.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "fs::read_to_string, write, and BufReader patterns.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "environment_variables",
+      "file": "environment_variables.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "std::env::var, args_os, and missing-variable handling.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "command_line_args",
+      "file": "command_line_args.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Parsing std::env::args by hand into a small options struct.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "time_and_duration",
+      "file": "time_and_duration.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Instant, Duration, and SystemTime from std only.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "ranges",
+      "file": "ranges.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Range types, inclusive ends, and iterating ranges.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "sorting_sequences",
+      "file": "sorting_sequences.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "sort, sort_by, and sort_unstable on vectors and slices.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "searching_sequences",
+      "file": "searching_sequences.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "contains, position, and binary_search on sorted data.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "io_errors",
+      "file": "io_errors.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "io::Error kinds and matching on failure kinds.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "writing_with_fmt",
+      "file": "writing_with_fmt.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "fmt::Write into a String and building text in pieces.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "default_from_into",
+      "file": "default_from_into.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Default, From, Into, and TryFrom conversions.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "clone_copy_drop",
+      "file": "clone_copy_drop.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Clone, Copy, and Drop side effects and costs.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "builtin_macros",
+      "file": "builtin_macros.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "vec!, format!, assert!, dbg!, and macro_rules basics.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "derived_traits",
+      "file": "derived_traits.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Deriving Debug, Clone, Copy, PartialEq, Eq, Hash, and Ord, and writing the manual impls when derive is not enough.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "memory_layout_and_repr",
+      "file": "memory_layout_and_repr.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "size_of and align_of, repr(C) and repr(transparent), niche optimization, and the layout guarantees Rust does not make.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "manual_pattern_searching",
+      "file": "manual_pattern_searching.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Substring search by hand where no regex crate exists.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "commands_and_processes",
+      "file": "commands_and_processes.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Running a child process and reading its output.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "debugging_and_backtraces",
+      "file": "debugging_and_backtraces.jsonl",
+      "group": "std_library",
+      "weight": 1.2,
+      "target_rows": 450,
+      "description": "Backtraces, debug assertions, panic locations, and reading a crash: RUST_BACKTRACE, debug builds, and diagnosis without prints.",
+      "intents": [
+        "debug",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "vec_basics",
+      "file": "vec_basics.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Vec growth, indexing, push, pop, and iteration.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "string_building",
+      "file": "string_building.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Building String with push_str, +, and with_capacity.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "hashmap_basics",
+      "file": "hashmap_basics.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "HashMap insert, get, entry API, and keys. Custom Hash and Eq keys in brief.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "hashset_basics",
+      "file": "hashset_basics.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "HashSet membership, insert checks, and set operations.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "btree_map_and_set",
+      "file": "btree_map_and_set.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Ordered maps and sets from std::collections.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "vecdeque_basics",
+      "file": "vecdeque_basics.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "VecDeque front and back queues and window work.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "binary_heap",
+      "file": "binary_heap.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "BinaryHeap as a max heap, and reversing with Reverse.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "box_pointer",
+      "file": "box_pointer.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Box for heap allocation, recursion, and trait objects. Deref coercion through Box lives here.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "rc_and_arc",
+      "file": "rc_and_arc.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Rc and Arc shared ownership and their costs. Weak pointers for back edges live here.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "cow_borrowed_owned",
+      "file": "cow_borrowed_owned.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Cow for borrow-or-own text values.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "cell_and_refcell",
+      "file": "cell_and_refcell.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Cell and RefCell interior mutability and borrow checks.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "iterator_adapters",
+      "file": "iterator_adapters.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "map, filter, zip, enumerate, fold, collect, and chained adapters.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "associated_types",
+      "file": "associated_types.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Associated types on traits: Iterator::Item, FromIterator, and choosing an associated type over a generic parameter.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "custom_wrapper_types",
+      "file": "custom_wrapper_types.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Newtype wrappers around Vec and maps with methods.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "linked_list",
+      "file": "linked_list.jsonl",
+      "group": "data_structures",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "LinkedList reality check against Vec and VecDeque.",
+      "intents": [
+        "compare",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "threads_spawn_join",
+      "file": "threads_spawn_join.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Spawning threads and joining them for results.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "scoped_threads",
+      "file": "scoped_threads.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Scoped threads borrowing stack data safely.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "channels_mpsc",
+      "file": "channels_mpsc.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "std::sync::mpsc channels between threads.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "mutex_and_rwlock",
+      "file": "mutex_and_rwlock.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Mutex and RwLock guards, poisoning, and scope length.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "atomics_and_ordering",
+      "file": "atomics_and_ordering.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Atomic integers, load/store, and ordering choices.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "condvar_and_barrier",
+      "file": "condvar_and_barrier.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Condvar waiting and Barrier rendezvous.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "send_and_sync",
+      "file": "send_and_sync.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Send and Sync markers and why messages move.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "tcp_basics",
+      "file": "tcp_basics.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "TcpListener and TcpStream client and server lines.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "udp_basics",
+      "file": "udp_basics.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "UdpSocket send_to and recv_from datagrams.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "async_foundation",
+      "file": "async_foundation.jsonl",
+      "group": "concurrency_systems",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Future, Poll, and a hand-written block_on with std only.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "cargo_project_layout",
+      "file": "cargo_project_layout.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Cargo project files, src layout, and the manifest. Profiles and feature flags in brief.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "modules_and_files",
+      "file": "modules_and_files.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "mod declarations, file modules, pub, and crate paths. Doc comments and intra-doc links live here.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "rustfmt_and_clippy",
+      "file": "rustfmt_and_clippy.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Formatting and linting code clean with no suppressions.",
+      "intents": [
+        "review",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "unit_testing",
+      "file": "unit_testing.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "#[test] functions inside the crate and cfg(test).",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "doc_and_integration_tests",
+      "file": "doc_and_integration_tests.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Doc tests and tests/ integration files.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "panics_and_assertions",
+      "file": "panics_and_assertions.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "panic!, assert!, should_panic, and catching unwinds.",
+      "intents": [
+        "explain",
+        "example",
+        "debug"
+      ]
+    },
+    {
+      "name": "timing_with_instant",
+      "file": "timing_with_instant.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Measuring durations with Instant in std only.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "build_scripts",
+      "file": "build_scripts.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "build.rs with std only and rerun hints.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "workspace_basics",
+      "file": "workspace_basics.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "Cargo workspaces with several std-only crates.",
+      "intents": [
+        "define",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "rustc_flags_and_lints",
+      "file": "rustc_flags_and_lints.jsonl",
+      "group": "testing_toolchain",
+      "weight": 1.0,
+      "target_rows": 350,
+      "description": "rustc editions, crate types, and -D warnings on the command line.",
+      "intents": [
+        "review",
+        "explain",
+        "example"
+      ]
+    },
+    {
+      "name": "cli_tool_skeleton",
+      "file": "cli_tool_skeleton.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "A small command line tool shape: args, errors, exit codes.",
+      "intents": [
+        "plan",
+        "how_to",
+        "example"
+      ]
+    },
+    {
+      "name": "config_file_reading",
+      "file": "config_file_reading.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Reading a tiny config format by hand with clear errors.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "tiny_lexer",
+      "file": "tiny_lexer.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Scanning text into tokens with a small state machine.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "tiny_parser",
+      "file": "tiny_parser.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Recursive descent parsing over a token slice.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "logger_by_hand",
+      "file": "logger_by_hand.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "A tiny leveled logger to stderr with std::io::Write.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "lru_cache_by_hand",
+      "file": "lru_cache_by_hand.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "A small LRU cache from HashMap plus ordering.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "graph_traversal",
+      "file": "graph_traversal.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Breadth and depth search over an adjacency map.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "state_machine",
+      "file": "state_machine.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Explicit enum state machines with transitions.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "recursion_and_memoization",
+      "file": "recursion_and_memoization.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "Recursion made safe with memo tables in HashMap.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    },
+    {
+      "name": "thread_pool_by_hand",
+      "file": "thread_pool_by_hand.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 400,
+      "description": "A fixed thread pool with an mpsc work queue.",
+      "intents": [
+        "explain",
+        "example",
+        "how_to"
+      ]
+    }
+  ]
+}

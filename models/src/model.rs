@@ -239,12 +239,24 @@ impl Params {
             ffn: u32s[3],
         };
         let ntok = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
+        // Bound the header count before trusting it for allocation:
+        // a corrupt ntok must fail here, not try to reserve gigabytes.
+        if ntok > 1_000_000 {
+            return Err(format!("checkpoint vocab count {ntok} is implausible"));
+        }
         let mut vocab = Vec::with_capacity(ntok);
         for _ in 0..ntok {
             let len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
             let s = std::str::from_utf8(take(&mut pos, len)?)
                 .map_err(|_| "checkpoint token not utf8".to_string())?;
             vocab.push(s.to_string());
+        }
+        if cfg.vocab != vocab.len() {
+            return Err(format!(
+                "checkpoint header vocab {} != tokenizer size {}",
+                cfg.vocab,
+                vocab.len()
+            ));
         }
         let read_f32s = |pos: &mut usize, n: usize| -> Result<Vec<f32>, String> {
             let b = take(pos, n * 4)?;
@@ -1235,10 +1247,14 @@ mod tests {
 
     #[test]
     fn save_load_roundtrip() {
-        let cfg = tiny_cfg();
+        let mut cfg = tiny_cfg();
         let mut rng = Rng::new(7);
-        let params = Params::init(&cfg, &mut rng);
+        // The checkpoint header vocab must equal the tokenizer size
+        // (load enforces it), so size the config from the built
+        // tokenizer instead of the requested build size.
         let tok = Tokenizer::build(&["hello world test".to_string()], cfg.vocab);
+        cfg.vocab = tok.len();
+        let params = Params::init(&cfg, &mut rng);
         let dir = std::env::temp_dir().join(format!("tiny-model-ckpt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("m.bin");

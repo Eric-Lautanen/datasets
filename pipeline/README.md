@@ -149,6 +149,46 @@ pipeline/
 Aliases accepted for the agents.md loop spelling: `append` for `add`
 (with `--file` for `--rows`), `stats` for `status`, `--n` for `--top`.
 
+## scrape-repos: operator repos -> rust rows
+
+Operator-directed exception to the hand-written rule (room #482):
+code from the operator's own zero-dependency repos is real
+hand-written code; the script only selects, gates, and lands it.
+
+  pipeline scrape-repos --english data/rust [--repos-root DIR]
+                        [--generated-dir DIR] [--repo NAME]
+                        [--max-lines N] [--clippy] [--no-sync] [--dry-run]
+
+- Sync (skip with --no-sync): `screencapture` and `editor` are
+  cloned from GitHub into `tmp/repos/` (gitignored scratch) and
+  fast-forward pulled; `taskmanager` is copied fresh from the
+  sibling local checkout at `C:/github/taskmanager` on every run.
+- Scan: self-contained whole files (4..=--max-lines lines, default
+  80, at most 2000 chars, no sibling `mod x;`, no `crate::` or
+  `super::` paths, no `#[allow]`/`#[expect]`, no `unsafe`, no
+  embedded fences) become whole-file rows; other files contribute
+  top-level items (fn/struct/enum/impl up to 40 lines) instead.
+- Gate: every candidate runs rustfmt + rustc `-D warnings` (plus
+  clippy under --clippy); scraped code is never executed.
+  Non-ASCII rows are rejected by the append door, so PAD-target
+  rows cannot land.
+- Land: staged rows are written to `data/rust/repos/<repo>.jsonl`
+  (generated files only; clones stay in tmp/), then appended
+  through the one door into per-repo categories
+  (`rs_screencapture_*`, `rs_editor_*`, `rs_taskmanager_*`), so
+  eval --breakdown separates sources. Re-runs are idempotent:
+  unchanged candidates come back as duplicates and are skipped.
+  Lock failures retry inside the run instead of aborting it.
+- Heldout hygiene: chunks of one file must stay on one side of
+  the split. Before a prepare, build the held-ids file from the
+  frozen ids plus whole files/repos from these categories and
+  pass --held-ids; never regenerate via --freeze-held.
+
+First real land (2026-12-09): 204 rows (editor 86, screencapture
+91, taskmanager 27) from 210 scanned files at --max-lines 400.
+Extraction is occasional by design: rerun when a repo moves,
+not per model run.
+
 ## Status
 
 v1 done: validate/add/init/status/next/check-rust/check-voice/gate,

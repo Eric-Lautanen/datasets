@@ -1034,6 +1034,33 @@ pub fn grad_norm(g: &Params) -> f32 {
     s.sqrt()
 }
 
+/// Accumulate one worker's gradients into the batch gradients
+/// (fieldwise +=). Merge order is fixed by the caller, so parallel
+/// accumulation is deterministic for a fixed worker count.
+pub fn add_grads(dst: &mut Params, src: &Params) {
+    fn add_into(d: &mut [f32], s: &[f32]) {
+        for (a, b) in d.iter_mut().zip(s.iter()) {
+            *a += b;
+        }
+    }
+    add_into(&mut dst.emb, &src.emb);
+    add_into(&mut dst.final_norm, &src.final_norm);
+    for (dl, sl) in dst.layers.iter_mut().zip(src.layers.iter()) {
+        add_into(&mut dl.wq, &sl.wq);
+        add_into(&mut dl.wk, &sl.wk);
+        add_into(&mut dl.wv, &sl.wv);
+        add_into(&mut dl.wo, &sl.wo);
+        add_into(&mut dl.wb, &sl.wb);
+        add_into(&mut dl.wa, &sl.wa);
+        add_into(&mut dl.n1, &sl.n1);
+        add_into(&mut dl.w1, &sl.w1);
+        add_into(&mut dl.w2, &sl.w2);
+        add_into(&mut dl.n2, &sl.n2);
+        dl.bb += sl.bb;
+        dl.ba += sl.ba;
+    }
+}
+
 pub fn scale_grads(g: &mut Params, factor: f32) {
     let scale_slice = |v: &mut [f32]| {
         for x in v.iter_mut() {

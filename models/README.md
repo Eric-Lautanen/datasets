@@ -71,9 +71,18 @@ cargo test --manifest-path models/Cargo.toml
 
 ## Generation
 
-`gen` feeds `[bos]` + prompt atoms through per-layer recurrent states
-and samples greedily (`--temp 0` default) or with temperature. It
-generates raw continuation text, not chat-formatted replies, in v1.
+`gen` defaults to chat format matching packing: `[bos]` prompt `[sep]`
+then sample until `[eos]` (greedy at `--temp 0`, or temperature with
+`--top-k` sampling and a CTRL-style `--rep-penalty`, default 1.15).
+`--raw` restores plain continuation. `--think` generates a thinking
+segment up to the `[sep]` boundary, feeds `[sep]`, then the answer;
+the current checkpoints were trained with thinking as masked context,
+so think-mode output is mechanical until a thinking-as-target run
+(`prepare --thinking-target`) trains it. `probe` runs a fixed
+12-prompt suite (chat format, per-prompt seeds) and prints or writes
+(`--out`) the full report — the granular generation bench for
+iteration. `eval --breakdown` shows per-category and per-domain
+macro loss (`--split train` for the train side).
 
 ## Status / measured
 
@@ -81,8 +90,22 @@ generates raw continuation text, not chat-formatted replies, in v1.
   tokens, vocab 1024, d48/L6/ffn192 = 216,252 params): 3 epochs →
   heldout macro loss 3.05 (random ≈ 6.93), greedy output still
   degenerate ("the the the…") as expected at 156 optimizer steps.
-  A 16-epoch run is the first real training; judge by heldout curve
-  and probe generations, then iterate shape/epochs/schedule.
+- V1 full (16 epochs, same snapshot): best heldout 2.7586 @ epoch
+  11, final 2.81; probes still degenerate.
+- V2 (610 rows: 580 train / 30 held, 55,158 train tokens, d32/L3 =
+  ~61k params, 48-epoch cosine): best heldout **2.5711 @ epoch 13**,
+  then overfits steadily to 3.32 by epoch 48 while train loss falls
+  to 1.31. Best checkpoint is retained automatically. Probe bench
+  (12 fixed prompts, chat-format generation, rep penalty 1.15):
+  mechanically sound, still degenerate — outputs collapse into an
+  "X is a value" frame across prompts, some answers empty. Heldout
+  breakdown (`eval --breakdown`): english 2.60 (n=28), rust 2.22
+  (n=2, too small to judge).
+- Reading: the trainer and data path work; at ~600 rows the model is
+  data-bound, exactly the DBllm run-13 diagnosis. Next levers in
+  order: hand-written data volume, schedule length matched to the
+  early-stop point (~16 epochs, not 48), thinking-as-target packing
+  once thinking rows reach share, then packing/scratch speed.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

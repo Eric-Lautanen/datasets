@@ -377,12 +377,9 @@ fn matvec(x: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
     let mut y = vec![0.0f32; d_out];
     for i in 0..d_in {
         let xi = x[i];
-        if xi == 0.0 {
-            continue;
-        }
         let row = &w[i * d_out..(i + 1) * d_out];
-        for j in 0..d_out {
-            y[j] += xi * row[j];
+        for (yj, rj) in y.iter_mut().zip(row.iter()) {
+            *yj += xi * rj;
         }
     }
     y
@@ -390,34 +387,34 @@ fn matvec(x: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
 
 /// gradient wrt x: dx[i] = sum_j dy[j] * W[i*d_out + j]
 fn matvec_t(dy: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
-    let mut dx = vec![0.0f32; d_in];
-    for i in 0..d_in {
-        let row = &w[i * d_out..(i + 1) * d_out];
-        let mut s = 0.0f32;
-        for j in 0..d_out {
-            s += dy[j] * row[j];
-        }
-        dx[i] = s;
-    }
-    dx
+    (0..d_in)
+        .map(|i| dot(dy, &w[i * d_out..(i + 1) * d_out]))
+        .collect()
 }
 
 fn outer_accum(dw: &mut [f32], x: &[f32], dy: &[f32], d_out: usize) {
-    for i in 0..x.len() {
-        let xi = x[i];
-        if xi == 0.0 {
-            continue;
-        }
+    for (i, &xi) in x.iter().enumerate() {
         let row = &mut dw[i * d_out..(i + 1) * d_out];
-        for j in 0..d_out {
-            row[j] += xi * dy[j];
+        for (rj, dj) in row.iter_mut().zip(dy.iter()) {
+            *rj += xi * dj;
         }
     }
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut s = 0.0f32;
-    for (x, y) in a.iter().zip(b.iter()) {
+    const L: usize = 16;
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0.0f32; L];
+    let (ca, ra) = a.as_chunks::<L>();
+    let (cb, rb) = b.as_chunks::<L>();
+    for (x, y) in ca.iter().zip(cb.iter()) {
+        for k in 0..L {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut s: f32 = acc.iter().sum();
+    for (x, y) in ra.iter().zip(rb.iter()) {
         s += x * y;
     }
     s
@@ -479,10 +476,41 @@ pub struct LayerCache {
     pub alpha: Vec<f32>,
     pub o: Vec<f32>,
     pub states_prev: Vec<f32>,
+    pub err: Vec<f32>,
     pub ffn_a: Vec<f32>,
 }
 
+thread_local! {
+    static CACHE_POOL: std::cell::RefCell<Vec<LayerCache>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl LayerCache {
+    /// Reuse a worker's buffers: every slot is overwritten by the
+    /// forward pass, so no re-zeroing (and no mmap/page-fault churn).
+    fn resize_for(&mut self, t_len: usize, d: usize, ffn: usize) {
+        let td = t_len * d;
+        for (v, n) in [
+            (&mut self.x1hat, td),
+            (&mut self.xn1, td),
+            (&mut self.rstd1, t_len),
+            (&mut self.x2hat, td),
+            (&mut self.xn2, td),
+            (&mut self.rstd2, t_len),
+            (&mut self.qhat, td),
+            (&mut self.khat, td),
+            (&mut self.rq, t_len),
+            (&mut self.rk, t_len),
+            (&mut self.v, td),
+            (&mut self.beta, t_len),
+            (&mut self.alpha, t_len),
+            (&mut self.o, td),
+            (&mut self.states_prev, t_len * d * d),
+            (&mut self.err, td),
+            (&mut self.ffn_a, t_len * ffn),
+        ] {
+            v.resize(n, 0.0);
+        }
+    }
     fn zeros(t_len: usize, d: usize, ffn: usize) -> LayerCache {
         let td = t_len * d;
         LayerCache {
@@ -501,6 +529,7 @@ impl LayerCache {
             alpha: vec![0.0; t_len],
             o: vec![0.0; td],
             states_prev: vec![0.0; t_len * d * d],
+            err: vec![0.0; td],
             ffn_a: vec![0.0; t_len * ffn],
         }
     }
@@ -542,47 +571,34 @@ fn layer_step(
         let dst = &mut c.states_prev[t * d * d..(t + 1) * d * d];
         dst.copy_from_slice(state);
     }
-    for s in state.iter_mut() {
-        *s *= alpha;
-    }
-    // pred = S_decayed^T khat ; err = v - pred ; S += beta * outer(khat, err)
-    // Loop i outside, j inside: contiguous reads of S and the same
-    // accumulation order per j, so results are unchanged.
+    // pass 1: pred = alpha * S_prev^T khat (no separate decay pass)
     let mut pred = vec![0.0f32; d];
     for i in 0..d {
         let ki = khat[i];
-        if ki == 0.0 {
-            continue;
-        }
         let row = &state[i * d..(i + 1) * d];
-        for j in 0..d {
-            pred[j] += ki * row[j];
+        for (p, r) in pred.iter_mut().zip(row.iter()) {
+            *p += ki * r;
         }
     }
-    let mut err = vec![0.0f32; d];
-    for j in 0..d {
-        err[j] = v[j] - pred[j];
-    }
-    for i in 0..d {
-        let f = beta * khat[i];
-        if f == 0.0 {
-            continue;
-        }
-        for j in 0..d {
-            state[i * d + j] += f * err[j];
-        }
-    }
-    // o = S_new^T qhat, same loop order for contiguous reads.
+    let err: Vec<f32> = v
+        .iter()
+        .zip(pred.iter())
+        .map(|(vj, pj)| vj - alpha * pj)
+        .collect();
+    // pass 2: S = alpha*S + beta*khat x err, and o = S^T qhat, fused.
     let mut o = vec![0.0f32; d];
     for i in 0..d {
+        let f = beta * khat[i];
         let qi = qhat[i];
-        if qi == 0.0 {
-            continue;
+        let row = &mut state[i * d..(i + 1) * d];
+        for ((r, e), oj) in row.iter_mut().zip(err.iter()).zip(o.iter_mut()) {
+            let sn = alpha * *r + f * e;
+            *r = sn;
+            *oj += qi * sn;
         }
-        let row = &state[i * d..(i + 1) * d];
-        for j in 0..d {
-            o[j] += qi * row[j];
-        }
+    }
+    if let Some(c) = cache.as_mut() {
+        c.err[t * d..(t + 1) * d].copy_from_slice(&err);
     }
 
     if let Some(c) = cache.as_mut() {
@@ -636,9 +652,15 @@ pub fn forward_sequence(
     let d = cfg.d;
     let mut states: Vec<Vec<f32>> = (0..cfg.layers).map(|_| vec![0.0; d * d]).collect();
     let mut layer_caches: Vec<LayerCache> = if want_cache {
-        (0..cfg.layers)
-            .map(|_| LayerCache::zeros(t_len, d, cfg.ffn))
-            .collect()
+        let mut pooled = CACHE_POOL.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        pooled.truncate(cfg.layers);
+        while pooled.len() < cfg.layers {
+            pooled.push(LayerCache::zeros(0, d, cfg.ffn));
+        }
+        for c in pooled.iter_mut() {
+            c.resize_for(t_len, d, cfg.ffn);
+        }
+        pooled
     } else {
         Vec::new()
     };
@@ -745,7 +767,7 @@ fn layer_backward(
 ) {
     let d = cfg.d;
     let ffn = cfg.ffn;
-    let mut dstate = vec![0.0f32; d * d]; // grad wrt S at step t+1
+    let mut dstate = vec![0.0f32; d * d]; // grad wrt S at step t+1 (updated in place)
 
     for t in (0..t_len).rev() {
         let sl = t * d..(t + 1) * d;
@@ -756,7 +778,6 @@ fn layer_backward(
         let x2hat = &cache.x2hat[sl.clone()];
         let qhat = &cache.qhat[sl.clone()];
         let khat = &cache.khat[sl.clone()];
-        let v = &cache.v[sl.clone()];
         let o = &cache.o[sl.clone()];
         let beta = cache.beta[t];
         let alpha = cache.alpha[t];
@@ -785,66 +806,45 @@ fn layer_backward(
         outer_accum(&mut gp.wo, o, &dh1, d);
         let do_vec = matvec_t(&dh1, &lp.wo, d, d);
 
-        // ---- Delta recurrence backward. G = dS (starts as carry).
-        // err = v - alpha * Sprev^T khat. Computed first because
-        // S_new is rebuilt from Sprev here (S_new = alpha*Sprev +
-        // beta * khat x err) instead of cached: one state cache
-        // instead of two halves the T*d*d cache memory.
-        let mut err = vec![0.0f32; d];
-        for j in 0..d {
-            let mut pred = 0.0f32;
-            for i in 0..d {
-                pred += alpha * s_prev[i * d + j] * khat[i];
-            }
-            err[j] = v[j] - pred;
-        }
-        let mut g = dstate;
+        // ---- Delta recurrence backward (fused, row-contiguous).
+        // err is cached from the forward pass; g carries dS in place.
+        let err = &cache.err[sl.clone()];
+        let do_err = dot(&do_vec, err);
         let mut dqhat = vec![0.0f32; d];
+        let mut gk = vec![0.0f32; d];
+        let mut ge = vec![0.0f32; d];
+        let mut gsp = 0.0f32;
         for i in 0..d {
-            let mut s = 0.0f32;
-            for j in 0..d {
-                g[i * d + j] += qhat[i] * do_vec[j];
-                let s_new_ij = alpha * s_prev[i * d + j] + beta * khat[i] * err[j];
-                s += do_vec[j] * s_new_ij;
+            let srow = &s_prev[i * d..(i + 1) * d];
+            let grow = &mut dstate[i * d..(i + 1) * d];
+            let (qi, ki) = (qhat[i], khat[i]);
+            dqhat[i] = alpha * dot(&do_vec, srow) + beta * ki * do_err;
+            for (gj, dj) in grow.iter_mut().zip(do_vec.iter()) {
+                *gj += qi * dj;
             }
-            dqhat[i] = s;
-        }
-        let mut dbeta = 0.0f32;
-        let mut derr = vec![0.0f32; d];
-        for j in 0..d {
-            let mut s = 0.0f32;
-            for i in 0..d {
-                s += g[i * d + j] * khat[i];
+            for (a, gj) in gk.iter_mut().zip(grow.iter()) {
+                *a += ki * gj;
             }
-            derr[j] = beta * s;
+            ge[i] = dot(grow, err);
+            gsp += dot(grow, srow);
         }
-        for i in 0..d {
-            for j in 0..d {
-                dbeta += g[i * d + j] * khat[i] * err[j];
-            }
-        }
+        let derr: Vec<f32> = gk.iter().map(|x| beta * x).collect();
+        let dbeta = dot(&gk, err);
         let dv = derr.clone();
         let mut dkhat = vec![0.0f32; d];
+        let mut sdsum = 0.0f32;
         for i in 0..d {
-            let mut s_update = 0.0f32;
-            let mut s_pred = 0.0f32;
-            for j in 0..d {
-                s_update += g[i * d + j] * err[j];
-                s_pred += derr[j] * alpha * s_prev[i * d + j];
-            }
-            dkhat[i] = beta * s_update - s_pred;
-        }
-        // dSdec = G - outer(khat, derr); dalpha = <dSdec, Sprev>; carry = alpha*dSdec
-        let mut dalpha = 0.0f32;
-        let mut next_dstate = vec![0.0f32; d * d];
-        for i in 0..d {
-            for j in 0..d {
-                let dsdec = g[i * d + j] - khat[i] * derr[j];
-                dalpha += dsdec * s_prev[i * d + j];
-                next_dstate[i * d + j] = alpha * dsdec;
+            let srow = &s_prev[i * d..(i + 1) * d];
+            let grow = &mut dstate[i * d..(i + 1) * d];
+            let ki = khat[i];
+            let sd = dot(srow, &derr);
+            dkhat[i] = beta * ge[i] - alpha * sd;
+            sdsum += ki * sd;
+            for (gj, ej) in grow.iter_mut().zip(derr.iter()) {
+                *gj = alpha * (*gj - ki * ej);
             }
         }
-        dstate = next_dstate;
+        let dalpha = gsp - sdsum;
 
         // ---- Gates
         let mut dxn1 = vec![0.0f32; d];
@@ -903,28 +903,36 @@ pub fn loss_and_grads(
     // dlogits + head grads + final-norm input grads.
     let mut dh = vec![0.0f32; t_len * d];
     let mut dxn_final = vec![0.0f32; t_len * d];
+    let mut dlog = vec![0.0f32; cfg.vocab];
     for t in 0..t_len.saturating_sub(1) {
         if mask[t + 1] == 0 {
             continue;
         }
         let row = &logits[t * cfg.vocab..(t + 1) * cfg.vocab];
         let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-        let denom: f32 = row.iter().map(|x| (x - m).exp()).sum();
         let target = tokens[t + 1] as usize;
         let xn = &cache.xn_final[t * d..(t + 1) * d];
-        let mut dlog = vec![0.0f32; cfg.vocab];
-        for (j, dj) in dlog.iter_mut().enumerate() {
-            let p = (row[j] - m).exp() / denom;
-            *dj = (p - if j == target { 1.0 } else { 0.0 }) * inv_n;
+        // one exp per vocab entry (was two), reuse the dlog buffer
+        let mut denom = 0.0f32;
+        for (dj, x) in dlog.iter_mut().zip(row.iter()) {
+            let e = (x - m).exp();
+            *dj = e;
+            denom += e;
         }
-        for (j, dj) in dlog.iter().enumerate() {
-            if *dj == 0.0 {
-                continue;
-            }
+        let inv = inv_n / denom;
+        let dxn_t = &mut dxn_final[t * d..(t + 1) * d];
+        for (j, dj) in dlog.iter_mut().enumerate() {
+            *dj = (*dj * inv) - if j == target { inv_n } else { 0.0 };
+            let dj = *dj;
             let erow = &params.emb[j * d..(j + 1) * d];
-            for i in 0..d {
-                grads.emb[j * d + i] += dj * xn[i];
-                dxn_final[t * d + i] += dj * erow[i];
+            let grow = &mut grads.emb[j * d..(j + 1) * d];
+            for ((g, x), (dx, e)) in grow
+                .iter_mut()
+                .zip(xn.iter())
+                .zip(dxn_t.iter_mut().zip(erow.iter()))
+            {
+                *g += dj * x;
+                *dx += dj * e;
             }
         }
     }
@@ -964,6 +972,7 @@ pub fn loss_and_grads(
             grads.emb[id * d + i] += dh[t * d + i];
         }
     }
+    CACHE_POOL.with(|p| *p.borrow_mut() = cache.layers);
     (loss_sum, n)
 }
 

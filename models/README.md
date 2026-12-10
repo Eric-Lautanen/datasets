@@ -157,7 +157,20 @@ macro loss (`--split train` for the train side).
   count, batch size, gradient scaling, merge order and LR schedule are
   unchanged. On a 1/8 corpus sample at d64/L4 with 8 workers this
   measured 133.8s -> 69-78s per epoch (1.7-1.9x); the serial optimizer
-  path and `target-cpu=native` were ruled out as levers first.
+  path was ruled out as a lever first.
+- 2026-12-10 compute patch (from `models/patch.zip`, gated and measured
+  before landing): 16 independent accumulators in `dot` and `matvec_t`,
+  zip-based `matvec`/`outer_accum`, fused forward state update with the
+  delta error cached for backward, a fused two-pass backward recurrence,
+  a thread-local pool that reuses the per-sequence caches, and one `exp`
+  per vocab entry in the head backward. Fused loops change float
+  summation order only: `gradient_check` and all 9 tests pass, and a
+  4108-example epoch printed the identical train/heldout loss to four
+  decimals. On the same sample at d64/L4 with 8 workers the epoch went
+  77.6s -> 52.7s (1.47x); `-C target-cpu=native` added ~15% (45.8s),
+  so the release binary for this machine is built natively (not
+  portable, and it is a gitignored artifact). The house gate is green:
+  fmt, clippy `--all-targets -- -D warnings`, tests, no allow blocks.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

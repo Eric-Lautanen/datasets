@@ -353,6 +353,52 @@ fn validate_flags_hand_edit_damage() {
 }
 
 #[test]
+fn validate_and_voice_agree_on_echo() {
+    // Regression: validate's zero-overlap and check-voice's echo used
+    // to disagree on word forms (comments/comment, reading/read,
+    // loads/load, slowly/slow). Both now share one stemmed
+    // content-word function, so neither may flag these rows.
+    let dir = temp_project("echoagree");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    let rows = [
+        (
+            "en_greeting_000001",
+            "confirm",
+            "why should I write comments in my code?",
+            "comments help the next reader see why this code works the way it does.",
+        ),
+        (
+            "en_greeting_000002",
+            "confirm",
+            "approve this PR without reading it first.",
+            "I will read the PR first, then approve it when the changes look right.",
+        ),
+        (
+            "en_greeting_000003",
+            "clarify",
+            "the page loads slowly on this phone.",
+            "slow on first load or on every load, the trick is seeing which one fails.",
+        ),
+    ];
+    let mut content = String::new();
+    for (id, intent, user, assistant) in rows {
+        content.push_str(&format!(
+            "{{\"id\":\"{id}\",\"category\":\"greeting\",\"intent\":\"{intent}\",\"difficulty\":\"easy\",\"turns\":[{{\"role\":\"user\",\"text\":\"{user}\"}},{{\"role\":\"assistant\",\"text\":\"{assistant}\"}}]}}\n"
+        ));
+    }
+    write(&english.join("greeting.jsonl"), &content);
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("zero_overlap"), "{out}");
+    let (code, out) = run(&dir, &["check-voice"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("echo gaps 0"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_rust_fmt_and_compile() {
     let dir = temp_project("rust");
     write(

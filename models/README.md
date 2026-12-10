@@ -11,7 +11,7 @@ this project's datasets).
 ```bash
 # 1. pack the datasets (pipeline-validated corpora)
 cargo run --release --manifest-path models/Cargo.toml -- prepare \
-  --data english,rust --out models/runs/v1 --vocab 1024
+  --data data/english,data/rust --out models/runs/v1 --vocab 1024
 
 # 2. train (shape defaults come from prepare's Chinchilla-ish suggestion)
 cargo run --release --manifest-path models/Cargo.toml -- train \

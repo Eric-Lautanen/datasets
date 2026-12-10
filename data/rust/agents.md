@@ -1,4 +1,4 @@
-# rust/ — authoring law for the Rust domain
+# data/rust/ — authoring law for the Rust domain
 
 You are adding rows to the Rust domain corpus. Read this file fully before
 you write a row. It is self-contained.
@@ -11,21 +11,21 @@ mention code. Every example must be code you would defend line by line.
 Method is borrowed from the synth1 and synth2 runs of the DBllm repo and
 from `english/agents.md` (same row contract, same voice law, same loop).
 Rust adds stricter code law on top. Where this file and english/agents.md
-differ, this file wins for rows in `rust/`.
+differ, this file wins for rows in `data/rust/`.
 
 ---
 
 ## 1. Layout
 
 ```
-rust/
+data/rust/
   categories.json      the 100 categories, their files, weights, target sizes
   agents.md            this file
   <category>.jsonl     one file per category, flat, one row per line
 ```
 
-No subfolders. No extra files in `rust/`. Code, batches and notes stay
-outside `rust/` (a `tmp/` folder at the project root is fine; delete it
+No subfolders. No extra files in `data/rust/`. Code, batches and notes stay
+outside `data/rust/` (a `tmp/` folder at the project root is fine; delete it
 after). The pipeline reads `categories.json` and one jsonl per category.
 
 ## 2. The row contract
@@ -185,20 +185,20 @@ Do not hand-write ids and do not edit a jsonl file directly. One door:
 
 ```bash
 # 1. what is short, and what to write next
-cargo run --manifest-path pipeline/Cargo.toml -- next --english rust --top 5
+cargo run --manifest-path pipeline/Cargo.toml -- next --english data/rust --top 5
 
-# 2. write a batch of 5 to 20 rows as a jsonl file OUTSIDE rust/ (ids and
+# 2. write a batch of 5 to 20 rows as a jsonl file OUTSIDE data/rust/ (ids and
 #    category are filled in for you; turns, intent and difficulty are yours)
 
 # 3. append through the pipeline: validates, dedups, assigns rs_* ids, locks
-cargo run --manifest-path pipeline/Cargo.toml -- add --english rust --category threads_spawn_join --rows tmp/batch.jsonl --by <your-name>
+cargo run --manifest-path pipeline/Cargo.toml -- add --english data/rust --category threads_spawn_join --rows tmp/batch.jsonl --by <your-name>
 
 # 4. gate the code in the batch, then audit the whole corpus
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
-cargo run --manifest-path pipeline/Cargo.toml -- validate --english rust
+cargo run --manifest-path pipeline/Cargo.toml -- validate --english data/rust
 
 # 5. numbers: coverage against targets
-cargo run --manifest-path pipeline/Cargo.toml -- status --english rust
+cargo run --manifest-path pipeline/Cargo.toml -- status --english data/rust
 ```
 
 Rule of the loop: run `validate` before you write, and after every

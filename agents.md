@@ -1,7 +1,7 @@
 # Datasets — project charter
 
 Read this file first. Then read the lane file for the work in front of
-you: `english/agents.md` for English rows, `rust/agents.md` for Rust
+you: `data/english/agents.md` for English rows, `data/rust/agents.md` for Rust
 rows, `pipeline/README.md` for the validation engine, `models/README.md`
 for the model. Lane files win inside their lane; this file wins at
 project level.
@@ -15,12 +15,12 @@ in std Rust. No Python, no crates, no external tooling in the loop
 
 Two corpora teach one model:
 
-- `english/` — the English base: 100 categories, one flat
-  `<category>.jsonl` per category, governed by `english/categories.json`
-  and `english/agents.md`. Language-agnostic programming English: how a
+- `data/english/` — the English base: 100 categories, one flat
+  `<category>.jsonl` per category, governed by `data/english/categories.json`
+  and `data/english/agents.md`. Language-agnostic programming English: how a
   user asks, clarifies, corrects, and follows up.
-- `rust/` — the Rust domain: 100 std-only categories, same flat shape,
-  governed by `rust/categories.json` and `rust/agents.md`. Correct,
+- `data/rust/` — the Rust domain: 100 std-only categories, same flat shape,
+  governed by `data/rust/categories.json` and `data/rust/agents.md`. Correct,
   idiomatic, dependency-free Rust: complete compilable units, prose
   first, then a fenced block.
 
@@ -82,8 +82,8 @@ not the goal.
 ```
 agents.md            this charter
 pipeline/            validation + curation engine (own crate, README)
-english/             100 categories + agents.md (authoring law)
-rust/                100 std categories + agents.md (authoring law)
+data/english/      100 categories + agents.md (authoring law)
+data/rust/         100 std categories + agents.md (authoring law)
 models/              tiny model: tokenizer, prepare, trainer,
                      checkpoints, generation, probe bench (README)
 tmp/                 scratch batches, delete after append
@@ -96,7 +96,7 @@ tmp/                 scratch batches, delete after append
 ```bash
 # gate a corpus / append a batch / gate code (from repo root)
 cargo run --manifest-path pipeline/Cargo.toml -- validate
-cargo run --manifest-path pipeline/Cargo.toml -- validate --english rust
+cargo run --manifest-path pipeline/Cargo.toml -- validate --english data/rust
 cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
   --rows tmp/batch.jsonl --by <your-name>
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
@@ -104,7 +104,7 @@ cargo run --manifest-path pipeline/Cargo.toml -- gate
 
 # build a training run / probe a checkpoint
 cargo run --release --manifest-path models/Cargo.toml -- prepare \
-  --data english,rust --out models/runs/v2 --vocab 1024
+  --data data/english,data/rust --out models/runs/v2 --vocab 1024
 cargo run --release --manifest-path models/Cargo.toml -- train \
   --data models/runs/v2 --out models/runs/v2/model --epochs 48
 cargo run --release --manifest-path models/Cargo.toml -- probe \

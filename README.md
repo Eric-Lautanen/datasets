@@ -12,8 +12,8 @@ coding-guru model toward sub-1.0 validation loss.
 ## Layout
 
 - `pipeline/` — validation and curation engine (the only door rows enter through)
-- `english/` — 100 categories of plain-English programming requests
-- `rust/` — 100 categories of std-only Rust, every snippet compiled clean
+- `data/english/` — 100 categories of plain-English programming requests
+- `data/rust/` — 100 categories of std-only Rust, every snippet compiled clean
 - `models/` — tokenizer, gated-DeltaNet trainer, checkpoints, probe bench
 
 Rules, goals, and commands live in [agents.md](agents.md). Short version:
@@ -24,7 +24,7 @@ fmt + clippy clean with warnings denied, fix the row — never the check.
 
 ```bash
 cargo run --manifest-path pipeline/Cargo.toml -- gate
-cargo run --release --manifest-path models/Cargo.toml -- prepare --data english,rust --out models/runs/v1
+cargo run --release --manifest-path models/Cargo.toml -- prepare --data data/english,data/rust --out models/runs/v1
 cargo run --release --manifest-path models/Cargo.toml -- train --data models/runs/v1 --out models/runs/v1/model --epochs 48
 cargo run --release --manifest-path models/Cargo.toml -- probe --ckpt models/runs/v1/model_best.bin
 ```

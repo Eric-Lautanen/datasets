@@ -192,6 +192,8 @@ pub const CLIPPY_LOCKED_PREFIX: &str = "clippy cache locked: ";
 
 /// Kill a timed-out tool and its children (cargo clippy spawns
 /// clippy-driver; killing cargo alone leaves the driver running).
+/// Windows uses taskkill /T. Unix kills the child's process group
+/// (run_timed_file spawns it as a group leader via process_group(0)).
 fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
@@ -201,7 +203,15 @@ fn kill_tree(pid: u32) {
             .stderr(std::process::Stdio::null())
             .status();
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = pid;
     }
@@ -225,6 +235,11 @@ fn run_timed_file(
         .map_err(|e| format!("cannot create {}: {e}", err_path.display()))?;
     cmd.stdout(std::process::Stdio::from(out_f))
         .stderr(std::process::Stdio::from(err_f));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{what} failed to run: {e}"))?;

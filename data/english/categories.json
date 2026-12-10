@@ -25,7 +25,7 @@
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "thinking_max_words": 30,
-    "min_rows_for_frame_check": 50,
+    "min_rows_for_frame_check": 10,
     "ban_is_frame_default": false
   },
   "groups": [

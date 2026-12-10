@@ -11,36 +11,36 @@ use std::path::Path;
 /// Marketing slop and sayings that read as advice. Matched on the prose
 /// only, with inline code and fenced code removed.
 pub const SLOP: &[&str] = &[
-    "delve",
+    "delv-",
     "dive into",
     "deep dive",
-    "journey",
-    "unlock",
-    "leverage",
-    "robust",
-    "seamless",
-    "tapestry",
-    "testament",
-    "ever-evolving",
+    "journey-",
+    "unlock-",
+    "leverag-",
+    "robust-",
+    "seamless-",
+    "tapestry-",
+    "testament-",
+    "ever-evolv-",
     "game-chang-",
-    "landscape",
-    "realm",
-    "embark",
-    "elevate",
-    "harness",
-    "foster",
-    "meticulous",
-    "plethora",
-    "myriad",
-    "pivotal",
-    "crucial",
+    "landscape-",
+    "realm-",
+    "embark-",
+    "elevat-",
+    "harness-",
+    "foster-",
+    "meticulous-",
+    "plethora-",
+    "myriad-",
+    "pivotal-",
+    "crucial-",
     "in today's",
     "at the end of the day",
     "the key is",
     "remember that",
     "keep in mind",
     "great question",
-    "certainly",
+    "certainly-",
     "of course",
     "let me know",
     "feel free",
@@ -48,17 +48,17 @@ pub const SLOP: &[&str] = &[
     "as an ai",
     "here's",
     "in conclusion",
-    "supercharge",
-    "empower",
-    "unleash",
-    "cutting-edge",
-    "state-of-the-art",
-    "best-in-class",
-    "holistic",
-    "synergy",
-    "paradigm",
-    "nuanced",
-    "arguably",
+    "supercharg-",
+    "empower-",
+    "unleash-",
+    "cutting-edge-",
+    "state-of-the-art-",
+    "best-in-class-",
+    "holistic-",
+    "synergy-",
+    "paradigm-",
+    "nuanced-",
+    "arguably-",
     "it is important to note",
     "worth noting",
     "that said",
@@ -158,9 +158,11 @@ fn echo_gap(user: &str, reply: &str) -> bool {
 
 /// Slop hits in prose: whole-word match with a word boundary on
 /// both sides, so "unlock" cannot hit mid-word and "the key is"
-/// cannot hit "the key isn't" or "the key issue". Entries ending
-/// in '-' are stems by design ("game-chang") and keep only the
-/// left boundary. Whole-word hits can still be legitimate
+/// cannot hit "the key isn't" or "the key issue". Single-word
+/// entries are stems marked with a trailing '-' ("delv-",
+/// "unlock-", "game-chang-"), so inflected forms (delves,
+/// leveraging, unlocks) still hit; multi-word phrases keep exact
+/// whole-phrase matching. Whole-word hits can still be legitimate
 /// technical uses (locking a mutex, a test harness); those are
 /// finder hits to hand-read, not verdicts.
 fn slop_hits(prose: &str) -> Vec<&'static str> {
@@ -369,13 +371,16 @@ mod tests {
         // Production matcher, not a re-implementation: hits need a
         // word boundary on both sides, so longer words that merely
         // contain an entry as a mid-word substring stay clean.
-        assert_eq!(slop_hits("the cache is robust now"), vec!["robust"]);
+        assert_eq!(slop_hits("the cache is robust now"), vec!["robust-"]);
         assert!(slop_hits("the cache holds the last answer").is_empty());
         assert!(slop_hits("a preunlock check runs first").is_empty());
         assert_eq!(
             slop_hits("a game-changer for the team"),
             vec!["game-chang-"]
         );
+        assert!(slop_hits("she delves into the logs").contains(&"delv-"));
+        assert!(slop_hits("leveraging the cache helps").contains(&"leverag-"));
+        assert!(slop_hits("he unlocks the mutex").contains(&"unlock-"));
         assert!(!slop_hits("the key isn't missing").contains(&"the key is"));
         assert!(!slop_hits("the key issue is elsewhere").contains(&"the key is"));
     }

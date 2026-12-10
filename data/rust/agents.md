@@ -236,8 +236,8 @@ corpus should show them instead of the older spelling.
   unsigned integer types.
 - **1.88**: let chains, edition 2024 only.
 - **1.95**: `if let` guards on match arms.
-- **1.99**: `Box::into_parts` and `Vec::into_parts` (the current
-  spelling, not `into_raw_parts`), `Box::into_non_null`,
+- **1.99**: `Vec::into_parts` (the current spelling, not
+  `into_raw_parts`), `Box::into_non_null`,
   `mem::size_of_val_raw`, `mem::align_of_val_raw`,
   `alloc::Layout::for_value_raw`, `VecDeque::retain_back`,
   `String::from_utf8_lossy_owned`, `std::fs::set_times`.
@@ -273,8 +273,11 @@ checked against the toolchain on this machine.
   not `guard.downgrade()`.
 - `Option::is_some_and` takes the value by value and returns a bool, so
   it replaces `map(...).unwrap_or(false)` and not `map_or`.
-- `Box::into_parts` and `Vec::into_parts` are the current spellings.
-  `into_raw_parts` is the older one.
+- `Vec::into_parts` is the current spelling; `into_raw_parts` is the
+  older one. `Box::into_parts` is NOT available on rustc 1.100.1
+  (E0599), so a row cannot use it. `Box::take` returns
+  `(T, Box<MaybeUninit<T>>)`; pair it with `Box::write` when reusing
+  the allocation.
 - `LazyLock` needs `T: Sync` for a `static`, because the initializer
   can run on any thread. A row that puts a non `Sync` value in a
   `LazyLock` static does not compile.

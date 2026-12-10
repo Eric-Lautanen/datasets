@@ -69,9 +69,9 @@ not the goal.
    above the categories.json gate (0.40) is rejected at the door with
    both ids named, corpus-wide, via an inverted shingle index.
 6. **Rust code law.** Complete units only, rustfmt clean, clippy clean
-   with warnings denied, compiles warnings-free at edition 2021, std
-   imports only, `unsafe` only in `unsafe_foundation` with a SAFETY
-   comment.
+   with warnings denied, compiles warnings-free at edition 2021 and
+   runs to exit 0 (`check-rust --clippy --run`), std imports only,
+   `unsafe` only in `unsafe_foundation` with a SAFETY comment.
 7. **Thinking is a field, not a turn.** Where the schema enables it,
    `thinking` is one short plain decision line (8 to 30 words), never
    narration, never a repeat of the answer, absent on greetings and

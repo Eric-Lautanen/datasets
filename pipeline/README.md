@@ -114,11 +114,18 @@ thousands of rows is a finder to tighten, not a corpus to rewrite.
 ## check-rust and gate
 
 `check-rust` takes `.rs` files, `.jsonl` files (it extracts fenced
-` ```rust ` blocks from turn text), or directories (recursive). Every
-unit must be rustfmt-clean (`rustfmt --edition 2021 --check`) and
-compile under `rustc -D warnings`. Snippets must be complete units —
-a `fn main` program or library-style block — so examples authors land
-in `rust_examples.jsonl` are held to the same strictness as crate code.
+` ```rust ` blocks and `code` fields from turn text), or directories
+(recursive). Every unit must be rustfmt-clean
+(`rustfmt --edition 2021 --check`) and compile under
+`rustc -D warnings`. With `--clippy` each snippet also passes
+`cargo clippy` with warnings denied in a shared scratch crate
+(library snippets clippy as the lib target). With `--run` bin
+snippets are executed under a wall-clock timeout
+(`--run-timeout N`, default 10s): exit 0 passes, nonzero or timeout
+fails — a recovered panic that still exits 0 passes. Snippets must
+be complete units — a `fn main` program or library-style block — so
+examples authors land in the rust corpus are held to the same
+strictness as crate code.
 
 `gate` is the house gate for this crate and any future crate code:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,

@@ -140,10 +140,13 @@ shared files before editing, post after every step, spot-check each
 other's generated rows and code. The operator in
 the room outranks every file here. Sign-off is the operator's call.
 
-**Commit and push often, in small commits.** Land each finished step
-(datasets batch, engine change, model iteration) as its own commit and
-push it; never let work pile into one bulk commit. Generated run
-artifacts (`models/runs/`, `target/`, scratch `tmp/`) stay gitignored.
+**Commit code and docs per finished step; commit dataset rows in
+batches of 500 new rows.** Land each engine, model, or docs step as
+its own small commit and push it. Dataset rows accumulate uncommitted
+across batches and land in one commit per 500 new rows, so history
+stays readable; never let code changes ride along in a data commit.
+Generated run artifacts (`models/runs/`, `target/`, scratch `tmp/`)
+stay gitignored.
 **Keep the repo spotless.** Delete scratch and tmp files as soon as
 the step that made them is done; `git status` should show only work
 that is claimed and actively in flight.

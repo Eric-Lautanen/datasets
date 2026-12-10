@@ -151,6 +151,13 @@ stay gitignored.
 the step that made them is done; `git status` should show only work
 that is claimed and actively in flight.
 
+**README status is the one live dashboard.** After every training run,
+replace the block between `<!-- status:start -->` and
+`<!-- status:end -->` in `README.md` with the current numbers: corpus
+rows per lane, unique tokens, model shape/params/vocab, epochs and best
+heldout, and the probe verdict. It is a string replace of the present
+state, never an appended ledger, and it stays a few lines.
+
 **Keep 3 to 5 seeders running.** Any agent with subagent ability
 keeps multiple row-writing subagents in flight at all times (3 to 5
 is the working range) until the model works: unique-token volume is
@@ -159,16 +166,8 @@ corpus fast enough. Stage rows outside `data/`; the owning agent
 spot-checks each delivery, queues it for append, and spawns the
 replacement immediately on the next slice.
 
-## Status snapshot (2026-12-09 evening; corpus moves fast, re-measure)
+## Status
 
-- Pipeline v1 done and green (25 tests, clippy/fmt clean): dedup at
-  append, code/thinking/fence/std gates per dataset, `--clippy` checks.
-- English: 100/100 categories seeded, ~500 rows, validate 0 errors,
-  echo pass done (zero-overlap under the 15% ceiling).
-- Rust: ~128 rows across ~30 categories, 0 errors, every snippet
-  fmt+rustc clean (clippy via the new `--clippy` pass).
-- Models v1 (216k params, d48/L6, 435-row snapshot): end-to-end
-  functioning, heldout 2.76 best, greedy output still degenerate.
-  V2 (smaller shape, grown corpus, 48 epochs) is the live iteration.
-  Next levers in order: data volume, thinking-as-target packing,
-  training speed (packing/scratch buffers), then shape.
+Current corpus and training numbers live in the `README.md` status
+block, updated by string replace after every training run (see
+Coordination). This file is the charter and the law; it is not a ledger.

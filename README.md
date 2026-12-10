@@ -9,6 +9,16 @@ no Python, no exceptions. An English base corpus and a std-only Rust
 corpus, deduped at generation time and gated at append time, training a
 coding-guru model toward sub-1.0 validation loss.
 
+## Status
+
+<!-- status:start -->
+- Corpus: 17,368 rows (4,523 Rust, 12,845 English); 2.14M tokens at the last prepare.
+- Model v9: d24 L10, 94,700 params, vocab 1024, 18 epochs.
+- Best heldout 1.8778 (epoch 14); probe: Rust-shaped replies, not coherent yet.
+<!-- status:end -->
+
+This block is replaced after every training run, not appended; see `agents.md`.
+
 ## Layout
 
 - `pipeline/` — validation and curation engine (the only door rows enter through)

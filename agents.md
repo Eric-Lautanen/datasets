@@ -53,7 +53,8 @@ not the goal.
    outside the dataset folders, append with `pipeline add`, gate with
    `check-rust --clippy`. Direct jsonl writes are only for curation
    patches (id renumbering, echo-law rewrites), under a claimed file,
-   and re-validated after. Never edit `categories.json` to fit a row;
+   and re-validated after the edit (`validate`, plus
+   `check-rust --clippy` for rust files) before committing. Never edit `categories.json` to fit a row;
    ask the operator. **Hand-written rows only**: no templating,
    slot-filling, phrase pools, or script generation of dataset content
    in any lane (operator ruling, 2026-12-09). Scripts may scan and

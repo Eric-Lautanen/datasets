@@ -273,6 +273,12 @@ change a row. An error blocks the append, so fix the row, never the check.
 Never `--force`, never edit around a check, never pad a file with near-copies
 to reach `target_rows`.
 
+After a hand edit (curation patch), the same gate applies: run
+`validate` and read every line of its output before you commit. Check
+for the hand-edit damage it names: CRLF endings, a missing final
+newline, blank lines, duplicate ids. A hand edit that has not
+re-validated is unfinished.
+
 Write, then measure. `next` tells you the thinnest category and intent. Fill
 that. If two batches in a row add rows and the voice metrics get worse, stop
 adding and fix the rows that are there.

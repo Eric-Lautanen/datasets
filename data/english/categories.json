@@ -1366,6 +1366,15 @@
         "plan",
         "review"
       ]
+    },
+    {
+      "name": "math",
+      "file": "math.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Everyday math: arithmetic, percentages, unit conversion, averages, simple probability, and word problems worked in plain words.",
+      "intents": ["calculate", "explain", "check"]
     }
   ]
 }

@@ -417,8 +417,8 @@ fn outer_accum(dw: &mut [f32], x: &[f32], dy: &[f32], d_out: usize) {
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut s = 0.0f32;
-    for i in 0..a.len() {
-        s += a[i] * b[i];
+    for (x, y) in a.iter().zip(b.iter()) {
+        s += x * y;
     }
     s
 }
@@ -546,13 +546,22 @@ fn layer_step(
         *s *= alpha;
     }
     // pred = S_decayed^T khat ; err = v - pred ; S += beta * outer(khat, err)
+    // Loop i outside, j inside: contiguous reads of S and the same
+    // accumulation order per j, so results are unchanged.
+    let mut pred = vec![0.0f32; d];
+    for i in 0..d {
+        let ki = khat[i];
+        if ki == 0.0 {
+            continue;
+        }
+        let row = &state[i * d..(i + 1) * d];
+        for j in 0..d {
+            pred[j] += ki * row[j];
+        }
+    }
     let mut err = vec![0.0f32; d];
     for j in 0..d {
-        let mut pred = 0.0f32;
-        for i in 0..d {
-            pred += state[i * d + j] * khat[i];
-        }
-        err[j] = v[j] - pred;
+        err[j] = v[j] - pred[j];
     }
     for i in 0..d {
         let f = beta * khat[i];
@@ -563,14 +572,17 @@ fn layer_step(
             state[i * d + j] += f * err[j];
         }
     }
-    // o = S_new^T qhat
+    // o = S_new^T qhat, same loop order for contiguous reads.
     let mut o = vec![0.0f32; d];
-    for j in 0..d {
-        let mut s = 0.0f32;
-        for i in 0..d {
-            s += state[i * d + j] * qhat[i];
+    for i in 0..d {
+        let qi = qhat[i];
+        if qi == 0.0 {
+            continue;
         }
-        o[j] = s;
+        let row = &state[i * d..(i + 1) * d];
+        for j in 0..d {
+            o[j] += qi * row[j];
+        }
     }
 
     if let Some(c) = cache.as_mut() {

@@ -106,6 +106,15 @@ macro loss (`--split train` for the train side).
   order: hand-written data volume, schedule length matched to the
   early-stop point (~16 epochs, not 48), thinking-as-target packing
   once thinking rows reach share, then packing/scratch speed.
+- V3 (715-row hand-only snapshot: 680 train / 35 held, 72,830 train
+  tokens, d48/L3 = 132,726 params, 20-epoch cosine): best heldout
+  **2.5172 @ epoch 10**, final 2.69 (overfit after ~epoch 10 again).
+  Heldout domains: english 2.57 (n=32), rust 1.90 (n=3). Probes are
+  less loop-bound than v2 but still fragment salad with frame
+  collapse. Pattern across v1-v3: heldout 2.76 → 2.57 → 2.52 as data
+  grew 435 → 610 → 715 rows and shape shrank; the next gains are
+  data volume and longer multi-turn/thinking rows (buffy's plan),
+  then a ~35k-param shape at vocab 768 (v4 candidate).
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

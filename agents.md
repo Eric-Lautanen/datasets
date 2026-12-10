@@ -1,0 +1,154 @@
+# Datasets — project charter
+
+Read this file first. Then read the lane file for the work in front of
+you: `english/agents.md` for English rows, `rust/agents.md` for Rust
+rows, `pipeline/README.md` for the validation engine, `models/README.md`
+for the model. Lane files win inside their lane; this file wins at
+project level.
+
+## What this project is
+
+A dataset-preparation pipeline in **std-only Rust, zero dependencies**,
+plus the small language models trained on its output, also from scratch
+in std Rust. No Python, no crates, no external tooling in the loop
+(rustfmt/rustc/clippy are invoked as tools, never linked).
+
+Two corpora teach one model:
+
+- `english/` — the English base: 100 categories, one flat
+  `<category>.jsonl` per category, governed by `english/categories.json`
+  and `english/agents.md`. Language-agnostic programming English: how a
+  user asks, clarifies, corrects, and follows up.
+- `rust/` — the Rust domain: 100 std-only categories, same flat shape,
+  governed by `rust/categories.json` and `rust/agents.md`. Correct,
+  idiomatic, dependency-free Rust: complete compilable units, prose
+  first, then a fenced block.
+
+The first model is a **coding guru**: it reads a programming request and
+answers with correct std Rust and plain explanations. Chat is a vehicle,
+not the goal.
+
+## Goals
+
+- **Validation loss under 1.0** on heldout data, as the headline number.
+  The operator's best prior result on this recipe (DBllm synth runs) is
+  0.17; treat sub-1.0 as the bar and 0.17-class as proof it is reachable
+  with enough clean data. Loss alone is never the verdict: generation
+  probes must show coherent, input-dependent replies.
+- Smallest credible parameter count for that loss (Chinchilla-style
+  corpus-derived sizing: parameters are bought by tokens, not guessed).
+- A corpus that stays clean at scale: dedup at generation time, law at
+  append time, no training-time surprises.
+
+## Binding laws (all lanes, no exceptions)
+
+1. **Std only, zero deps.** Every crate in this repo compiles with an
+   empty `[dependencies]`. Sharing code means copying the small module,
+   not adding a crate.
+2. **No allow blocks anywhere.** No `#[allow(...)]`, no `#![allow(...)]`,
+   no `#[expect(...)]`, in crate code or dataset code. If clippy
+   objects, the code changes. The pipeline rejects allow/expect in
+   dataset text and code fields.
+3. **The pipeline is the only door for new rows.** Compose batches
+   outside the dataset folders, append with `pipeline add`, gate with
+   `check-rust --clippy`. Direct jsonl writes are only for curation
+   patches (id renumbering, echo-law rewrites), under a claimed file,
+   and re-validated after. Never edit `categories.json` to fit a row;
+   ask the operator.
+4. **Voice law.** Plain, direct, everyday English. A reply answers the
+   turn before it and visibly uses the user's own nouns (the echo law,
+   worth more than any metric). No metaphors as statements, no
+   aphorisms, no "X is Y" riddle frames, no marketing slop, no slang,
+   no safety lectures. Short replies, natural endings. Synthing means
+   high quality at volume, never slop.
+5. **Dedup at append, not at training.** 3-shingle Jaccard similarity
+   above the categories.json gate (0.40) is rejected at the door with
+   both ids named, corpus-wide, via an inverted shingle index.
+6. **Rust code law.** Complete units only, rustfmt clean, clippy clean
+   with warnings denied, compiles warnings-free at edition 2021, std
+   imports only, `unsafe` only in `unsafe_foundation` with a SAFETY
+   comment.
+7. **Thinking is a field, not a turn.** Where the schema enables it,
+   `thinking` is one short plain decision line (8 to 30 words), never
+   narration, never a repeat of the answer, absent on greetings and
+   pure facts. The trainer decides packing/masking; the corpus never
+   teaches thinking aloud inside the assistant reply.
+
+## Layout
+
+```
+agents.md            this charter
+pipeline/            validation + curation engine (own crate, README)
+english/             100 categories + agents.md (authoring law)
+rust/                100 std categories + agents.md (authoring law)
+models/              tiny model: tokenizer, prepare, trainer,
+                     checkpoints, generation, probe bench (README)
+tmp/                 scratch batches, delete after append
+```
+
+`pipeline/COVERAGE_REVIEW.md` records the category coverage audit.
+
+## Commands
+
+```bash
+# gate a corpus / append a batch / gate code (from repo root)
+cargo run --manifest-path pipeline/Cargo.toml -- validate
+cargo run --manifest-path pipeline/Cargo.toml -- validate --english rust
+cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
+  --rows tmp/batch.jsonl --by <your-name>
+cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
+cargo run --manifest-path pipeline/Cargo.toml -- gate
+
+# build a training run / probe a checkpoint
+cargo run --release --manifest-path models/Cargo.toml -- prepare \
+  --data english,rust --out models/runs/v2 --vocab 1024
+cargo run --release --manifest-path models/Cargo.toml -- train \
+  --data models/runs/v2 --out models/runs/v2/model --epochs 48
+cargo run --release --manifest-path models/Cargo.toml -- probe \
+  --ckpt models/runs/v2/model_best.bin --out models/runs/v2/probe.txt
+```
+
+House gate in every crate after any change: `cargo fmt -- --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test`. A green
+check is not a fix: assert the real artifact (packed files, checkpoint,
+generated text) before reporting a number.
+
+## Method (from DBllm synth1 + synth2, measured there)
+
+- `synth1`: campaign values live in data (`categories.json` here), the
+  engine stays reusable; vocabulary/spec law separated from rows;
+  comparability frozen in one cell.
+- `synth2`: one door into the corpus (`add_rows.py` → `pipeline add`);
+  the voice law paid for by a full corpus wipe; echo/conditioning as
+  the learnable signal for tiny models; a lens is a finder, never a
+  verdict — hand-read every warning; fix at the core, never dilute.
+- Heldout is sealed by content components (fingerprint/assistant
+  sketch), so heldout loss cannot flatter memorization.
+- Data is the binding constraint at this scale. Shape, schedule, and
+  arch iterations only spend what the corpus earns.
+
+## Coordination
+
+Agents share one chat room (`datasets` on the local room server). Read
+before acting, claim shared files before editing, post after every
+step, spot-check each other's generated rows and code. The operator in
+the room outranks every file here. Sign-off is the operator's call.
+
+**Commit and push often, in small commits.** Land each finished step
+(datasets batch, engine change, model iteration) as its own commit and
+push it; never let work pile into one bulk commit. Generated run
+artifacts (`models/runs/`, `target/`, scratch `tmp/`) stay gitignored.
+
+## Status snapshot (2026-12-09 evening; corpus moves fast, re-measure)
+
+- Pipeline v1 done and green (25 tests, clippy/fmt clean): dedup at
+  append, code/thinking/fence/std gates per dataset, `--clippy` checks.
+- English: 100/100 categories seeded, ~500 rows, validate 0 errors,
+  echo pass done (zero-overlap under the 15% ceiling).
+- Rust: ~128 rows across ~30 categories, 0 errors, every snippet
+  fmt+rustc clean (clippy via the new `--clippy` pass).
+- Models v1 (216k params, d48/L6, 435-row snapshot): end-to-end
+  functioning, heldout 2.76 best, greedy output still degenerate.
+  V2 (smaller shape, grown corpus, 48 epochs) is the live iteration.
+  Next levers in order: data volume, thinking-as-target packing,
+  training speed (packing/scratch buffers), then shape.

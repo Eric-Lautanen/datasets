@@ -1,0 +1,5 @@
+target/
+**/.pipeline.lock
+models/runs/
+tmp/
+.freebuff/

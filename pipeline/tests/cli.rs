@@ -381,6 +381,12 @@ fn validate_and_voice_agree_on_echo() {
             "the page loads slowly on this phone.",
             "slow on first load or on every load, the trick is seeing which one fails.",
         ),
+        (
+            "en_greeting_000004",
+            "clarify",
+            "the app logs out users after a minute.",
+            "how long is the session token set to live?",
+        ),
     ];
     let mut content = String::new();
     for (id, intent, user, assistant) in rows {

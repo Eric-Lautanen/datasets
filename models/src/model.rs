@@ -416,7 +416,11 @@ fn outer_accum(dw: &mut [f32], x: &[f32], dy: &[f32], d_out: usize) {
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+    let mut s = 0.0f32;
+    for i in 0..a.len() {
+        s += a[i] * b[i];
+    }
+    s
 }
 
 const EPS: f32 = 1e-5;
@@ -424,7 +428,11 @@ const EPS: f32 = 1e-5;
 /// Returns (xhat, rstd) with xhat = x * rstd.
 fn rms_hat(x: &[f32]) -> (Vec<f32>, f32) {
     let d = x.len() as f32;
-    let ms: f32 = x.iter().map(|v| v * v).sum::<f32>() / d;
+    let mut ms = 0.0f32;
+    for v in x {
+        ms += v * v;
+    }
+    ms /= d;
     let rstd = 1.0 / (ms + EPS).sqrt();
     (x.iter().map(|v| v * rstd).collect(), rstd)
 }

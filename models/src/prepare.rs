@@ -101,7 +101,7 @@ fn load_rows(data_dirs: &[PathBuf]) -> Result<Vec<RawRow>, String> {
                 let id = v
                     .get("id")
                     .and_then(json::Value::as_str)
-                    .unwrap_or("?")
+                    .ok_or_else(|| format!("{at}: row needs a string id"))?
                     .to_string();
                 let mut turns = Vec::new();
                 let arr = v
@@ -330,6 +330,12 @@ pub fn prepare(
     if rows.is_empty() {
         return Err("no rows found in data dirs".into());
     }
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for r in &rows {
+        if !seen_ids.insert(r.id.as_str()) {
+            return Err(format!("duplicate row id {}", r.id));
+        }
+    }
     let mut texts: Vec<String> = Vec::new();
     for r in &rows {
         for (_, t) in &r.turns {
@@ -341,6 +347,20 @@ pub fn prepare(
         if let Some(c) = &r.code {
             texts.push(c.clone());
         }
+    }
+    // The tokenizer maps anything outside printable ASCII (plus
+    // \n and \t) to PAD, and those positions train as targets.
+    // Count them so a corpus full of box-drawing comments warns
+    // loudly instead of silently teaching PAD emissions.
+    let pad_chars: usize = texts
+        .iter()
+        .flat_map(|t| t.chars())
+        .filter(|&c| !(c.is_ascii_graphic() || c == ' ' || c == '\n' || c == '\t'))
+        .count();
+    if pad_chars > 0 {
+        eprintln!(
+            "warning: {pad_chars} non-printable/non-ASCII char(s) in corpus texts map to PAD tokens"
+        );
     }
     let tokenizer = Tokenizer::build(&texts, vocab_size);
     let packed: Vec<PackedExample> = rows

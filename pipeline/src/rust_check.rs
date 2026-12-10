@@ -146,6 +146,7 @@ fn hermetic(mut cmd: Command) -> Command {
         "HOME",
         "USERPROFILE",
         "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
         "CARGO_HOME",
         "SYSTEMROOT",
     ] {
@@ -165,6 +166,20 @@ fn tool_ok(tool: &str) -> bool {
 
 fn first_lines(s: &str, n: usize) -> String {
     s.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+/// A real entry point, not the words "fn main" in a comment or doc
+/// example: a non-comment line starting with `fn main(` (generic
+/// `async fn main(` too). Block-comment interiors are skipped by
+/// the leading-`*` guard.
+fn has_main_fn(code: &str) -> bool {
+    code.lines().any(|line| {
+        let t = line.trim_start();
+        if t.starts_with("//") || t.starts_with('*') || t.starts_with("/*") {
+            return false;
+        }
+        t.starts_with("fn main(") || t.starts_with("async fn main(")
+    })
 }
 
 const COMPILE_TIMEOUT_SECS: u64 = 120;
@@ -228,11 +243,7 @@ fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<
         ));
     }
 
-    let crate_type = if code.contains("fn main") {
-        "bin"
-    } else {
-        "lib"
-    };
+    let crate_type = if has_main_fn(code) { "bin" } else { "lib" };
     let rustc_out = dir.join("rustc.stdout");
     let rustc_err = dir.join("rustc.stderr");
     let compiled = run_timed_file(
@@ -427,6 +438,7 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
 fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let mut child = hermetic(Command::new(exe))
+        .current_dir(exe.parent().unwrap_or_else(|| Path::new(".")))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

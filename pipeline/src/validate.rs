@@ -257,10 +257,14 @@ pub fn stem_word(word: &str) -> String {
 /// 3-letter floor, shared stopwords: the one implementation both
 /// gates use.
 pub fn content_words(text: &str) -> BTreeSet<String> {
+    // Tokenize on every non-alphanumeric character so generic syntax
+    // (Option<NonZeroU32>, Vec<u8>) yields its inner words, matching
+    // how a reply echoes those names separately.
     prose_text(text)
-        .split_whitespace()
-        .map(normalize_word)
-        .filter(|w| w.len() >= 3 && !STOPWORDS.contains(&w.as_str()))
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
         .map(|w| stem_word(&w))
         .collect()
 }
@@ -1081,7 +1085,9 @@ pub fn validate_row(
                 }
             }
         }
-        if text.contains(" - ") {
+        // Spaced-dash is a prose fault: judge the prose only, so
+        // binary minus inside code fences (index - 1) never trips it.
+        if prose_text(text).contains(" - ") {
             warnings.push(Issue::new(
                 "spaced_dash",
                 format!("turn {i} uses a spaced dash; use a comma or a full stop"),
@@ -1346,6 +1352,22 @@ mod tests {
         late.turns[1].1 = "you can wait a while, and the delay is the thing to fix later.".into();
         let (_e4, w4) = validate_row(&late, Some("greeting"), None, &Rules::default());
         assert!(!w4.iter().any(|i| i.code == "is_frame"), "{w4:?}");
+    }
+
+    #[test]
+    fn content_words_split_generic_syntax() {
+        let w = content_words("why does Option<NonZeroU32> fit a Vec<u8> here?");
+        assert!(w.contains("option"), "{w:?}");
+        assert!(w.contains("nonzerou32"), "{w:?}");
+        assert!(w.contains("vec"), "{w:?}");
+    }
+
+    #[test]
+    fn spaced_dash_ignores_code() {
+        let mut r = good_row();
+        r.turns[1].1 = "the byte before the end is easy to reach.\n```rust\nfn main() {\n    let bytes = vec![1, 2, 3];\n    println!(\"{}\", bytes[bytes.len() - 1]);\n}\n```".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(!w.iter().any(|i| i.code == "spaced_dash"), "{w:?}");
     }
 
     #[test]

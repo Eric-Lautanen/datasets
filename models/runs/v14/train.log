@@ -25,3 +25,27 @@ epoch 22 train_loss 1.2269 heldout_macro 1.3747 lr 0.001897
 epoch 23 train_loss 1.2201 heldout_macro 1.3634 lr 0.001807
 epoch 24 train_loss 1.2117 heldout_macro 1.3592 lr 0.001716
 epoch 25 train_loss 1.2045 heldout_macro 1.3600 lr 0.001625
+epoch 26 train_loss 1.1969 heldout_macro 1.3430 lr 0.001534
+epoch 27 train_loss 1.1889 heldout_macro 1.3556 lr 0.001444
+epoch 28 train_loss 1.1813 heldout_macro 1.3375 lr 0.001354
+epoch 29 train_loss 1.1731 heldout_macro 1.3381 lr 0.001266
+epoch 30 train_loss 1.1651 heldout_macro 1.3322 lr 0.001180
+epoch 31 train_loss 1.1571 heldout_macro 1.3212 lr 0.001095
+epoch 32 train_loss 1.1487 heldout_macro 1.3141 lr 0.001014
+epoch 33 train_loss 1.1406 heldout_macro 1.3119 lr 0.000935
+epoch 34 train_loss 1.1324 heldout_macro 1.3052 lr 0.000859
+epoch 35 train_loss 1.1236 heldout_macro 1.3007 lr 0.000787
+epoch 36 train_loss 1.1160 heldout_macro 1.2948 lr 0.000719
+epoch 37 train_loss 1.1081 heldout_macro 1.2901 lr 0.000655
+epoch 38 train_loss 1.1001 heldout_macro 1.2842 lr 0.000596
+epoch 39 train_loss 1.0926 heldout_macro 1.2803 lr 0.000542
+epoch 40 train_loss 1.0853 heldout_macro 1.2777 lr 0.000492
+epoch 41 train_loss 1.0786 heldout_macro 1.2736 lr 0.000448
+epoch 42 train_loss 1.0723 heldout_macro 1.2714 lr 0.000409
+epoch 43 train_loss 1.0663 heldout_macro 1.2707 lr 0.000376
+epoch 44 train_loss 1.0612 heldout_macro 1.2650 lr 0.000349
+epoch 45 train_loss 1.0570 heldout_macro 1.2669 lr 0.000328
+epoch 46 train_loss 1.0530 heldout_macro 1.2624 lr 0.000312
+epoch 47 train_loss 1.0502 heldout_macro 1.2639 lr 0.000303
+epoch 48 train_loss 1.0483 heldout_macro 1.2607 lr 0.000300
+saved models/runs/v14/model_final.bin and models/runs/v14/model_best.bin (best heldout 1.2607)

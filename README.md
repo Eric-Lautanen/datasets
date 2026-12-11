@@ -4,9 +4,10 @@
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Status](https://img.shields.io/badge/status-building-yellow)
 
-Small language models, built and trained in pure std Rust — no crates,
-no Python, no exceptions. An English base corpus and a std-only Rust
-corpus, deduped at generation time and gated at append time, training a
+Small language models, built and trained with the Rust standard library
+only — no crates, no dependencies, no Python, no exceptions. An English
+base corpus and a standard-library-only Rust corpus, deduped at generation
+time and gated at append time, training a
 coding-guru model toward sub-1.0 validation loss.
 
 ## Status

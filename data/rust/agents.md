@@ -4,7 +4,8 @@ You are adding rows to the Rust domain corpus. Read this file fully before
 you write a row. It is self-contained.
 
 The corpus trains small language models from scratch in Rust. This domain
-teaches one thing: **correct, idiomatic, std-only Rust**. The first model
+teaches one thing: **correct, idiomatic Rust using only the standard
+library** — no crates, no dependencies. The first model
 trained on it should be a coding guru, not a chat assistant that happens to
 mention code. Every example must be code you would defend line by line.
 
@@ -90,13 +91,17 @@ may compile and check a rust row. It may not write one. See section 0 of
 prepared from operator-verified app directories under `concepts/` by a
 dedicated pipeline step, one app per multi-turn row. That is the only
 category where a tool assembles rows, and the tool may only serialize what
-the operator approved. Read `concepts/agents.md` before touching that lane.
-Every other Rust category stays hand-written.
+the operator approved. Read `concepts/agents.md` before touching that lane:
+it also governs which UI forms and which `unsafe` FFI are permitted there.
+Every other Rust category stays hand-written, terminal/ASCII where it has a
+UI, and keeps `unsafe` in `unsafe_foundation` only.
 
-## 4. Std-only law, and what std gives you now
+## 4. Standard-library-only law, and what the standard library gives you now
 
-- **Standard library only.** Imports are `std::...` or the row's own
-  modules. No external crates, no `extern crate`, no dependencies in any
+- **Rust standard library only.** Here "std" always means the Rust standard
+  library (`std`, plus `core`/`alloc` as part of it), never a crate. Imports
+  are `std::...` or the row's own modules. No external crates, no
+  `extern crate`, no dependencies in any
   example, snippet, or cited Cargo.toml. If a job needs a crate in the
   wider world, this domain shows the std way or says plainly that std
   has no answer (for example: no regex crate, so `manual_pattern_searching`
@@ -376,13 +381,13 @@ These are gaps against the Rust of today. They are **proposals, not law**:
 gap either. They are listed here so the operator can decide.
 
 - `lazy_initialization`: `LazyLock`, `LazyCell`, `OnceLock`, `OnceCell`.
-  Std only today, and it replaced two popular crates, so a user who asks
+  Standard-library-only today, and it replaced two popular crates, so a user who asks
   "how do I make a global without a crate" has a real std answer that
   the corpus cannot currently teach in its own file.
 - `const_generics`: stable for years, no category, and it shows up in
   real generic code.
 - `phantom_data_and_variance`: `std::marker::PhantomData` and what it
-  does to drop and auto trait rules. Std only, no category, and every
+  does to drop and auto trait rules. Standard library only, no category, and every
   Rust developer meets it.
 - `let_else_and_guards`: could stay inside `option` and `match_guards`
   as rows. Only worth a category if those two get crowded.
@@ -446,7 +451,7 @@ A file is done when it has `target_rows` rows and all of these hold:
   of rows.
 - Difficulty mix within 25 points of 3/3/2 easy/medium/hard.
 - Intent mix close to even across the category's `intents`.
-- Std only: every import in every block resolves under `std::` or the
+- Standard library only: every import in every block resolves under `std::` or the
   block's own items. The pipeline rejects anything else.
 - The code compiles at edition 2021 and at edition 2024 while the gate
   defaults to 2021 (section 5b).

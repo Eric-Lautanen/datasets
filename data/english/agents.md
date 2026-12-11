@@ -258,7 +258,7 @@ read the new rows against this list. The pipeline cannot judge most of it.
 - Numbers: zero-overlap under 15%, top two word opener under 3%.
 
 `pipeline check-voice --english data/english` runs the mechanical half of
-that list in std Rust: slop words, dashes, bangs, echo gaps and formula
+that list in Rust using only the standard library: slop words, dashes, bangs, echo gaps and formula
 openers, for either set. It exits 1 on a hit. A finder hit is a pointer, not
 a verdict. Read the row before you change it.
 

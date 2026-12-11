@@ -4,3 +4,8 @@ tmp/
 .freebuff/
 tmp/repos/
 reports/
+.workbuddy-ai/
+/*.exe
+/*.rmeta
+/*.rlib
+/*.log

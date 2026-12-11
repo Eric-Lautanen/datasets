@@ -1,0 +1,7 @@
+vocab=1024
+train_rows=48237
+held_rows=3611
+train_tokens=7707030
+held_tokens=575278
+thinking_as_target=false
+held_source=component-hash

@@ -408,7 +408,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                 lr_peak * step_no as f32 / warmup as f32
             } else {
                 let prog = (step_no - warmup) as f32 / (total_steps - warmup).max(1) as f32;
-                lr_peak * (0.1 + 0.9 * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos()))
+                lr_peak * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
             };
             last_lr = lr;
             adam.step(&mut params, &grads, lr, 0.01);

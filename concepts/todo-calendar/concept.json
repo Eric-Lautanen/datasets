@@ -1,0 +1,36 @@
+{
+  "title": "TodoFlow neon calendar dashboard",
+  "summary": "A std-only native GUI todo calendar with a custom title bar, month grid, task panels, Windows install/uninstall and a PNG demo path.",
+  "ui": true,
+  "difficulty": "hard",
+  "intent": "how_to",
+  "files": [
+    {
+      "path": "src/main.rs",
+      "role": "wire events into state changes, render on demand and provide a PNG demo that exits cleanly.",
+      "step": "start the app with its event loop and demo path"
+    },
+    {
+      "path": "src/model.rs",
+      "role": "hold dates, tasks and the seeded month in plain structs so every panel reads one store.",
+      "step": "add the model that holds dates and tasks"
+    },
+    {
+      "path": "src/draw.rs",
+      "role": "rasterize panels, glyphs and glow into one pixel buffer that each platform can blit.",
+      "step": "add the software canvas that draws panels and text"
+    },
+    {
+      "path": "src/ui.rs",
+      "role": "lay out the dashboard and hit-test clicks so the sidebar, calendar and task panel share one state.",
+      "step": "add the dashboard layout and click handling"
+    },
+    {
+      "path": "src/platform.rs",
+      "role": "bind each native window API behind one event queue and present the canvas on three systems.",
+      "step": "add the platform layer for Windows, macOS and Linux"
+    }
+  ],
+  "run": "cargo run --quiet -- --demo",
+  "verified_output": "Rendered TodoFlow dashboard to a PNG in the temp directory"
+}

@@ -1,0 +1,66 @@
+# probe models/runs/v13/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I have a short bag and the surprise is formatted.
+tokens: 40 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: glad the fixed state, so the next one is safe.
+tokens: 27 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow of a borrow is a borrow of the value and the rest is a rest.
+tokens: 37 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: map the map map and count the map and the map counts as a hash and the map holds the set.
+```
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler knows the variable variable when the variable is unclear, so the compiler can be updat
+tokens: 48 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a variabled variant is a sharp of a comparison and a
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the two silence keeps the same value and the dotted range is a prefix, so the
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a map is a fixed value of the same value and the code is doubled to a strict
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: the exit means the program survived the message and the program is formal to the next step.
+tokens: 48 specials: 0 ended_eos: false
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the two counts each item and the same count runs the same items, so the second is local.
+```rust
+use
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a closure that owns the value and a closure needs a copy.
+tokens: 33 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool is true and the number is true, so the value is true and the number is true and the number is true
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/12 prompts answered with silence

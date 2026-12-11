@@ -13,9 +13,9 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus: 35,305 rows (9,817 Rust, 25,488 English); v12 prepared on 28,155 rows (26,208 train / 1,947 heldout), 3.99M tokens, vocab 1024.
-- Model v12: d64 L3, 213,830 params; 20 epochs complete, best heldout 1.4694 (epoch 20), train loss 1.2748.
-- Probe (v12 best): not coherent yet; replies stay on-topic in shape but content is garbled/repetitive.
+- Corpus: 42,103 rows (12,756 Rust, 29,347 English); v13 prepared on 35,335 rows (32,867 train / 2,468 heldout), 4.83M train tokens, 1,022 unique token ids, vocab 1024.
+- Model v13: d64 L4, 263,240 params; 48 epochs complete, best heldout 1.3138 (epoch 45), final 1.3154, train loss 1.0855; heldout domains en 1.4397 (n=1786), rs 0.9839 (n=682).
+- Probe (v13 best): 0/12 empty, 0 specials, 5/12 ended EOS; echoes the user's nouns in sentence-shaped replies, but content is still garbled/repetitive and code prompts hit the token cap. Not coherent yet.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

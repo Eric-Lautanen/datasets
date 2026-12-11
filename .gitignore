@@ -9,3 +9,5 @@ reports/
 /*.rmeta
 /*.rlib
 /*.log
+/*.log.*
+/*.prev

@@ -11,3 +11,4 @@ reports/
 /*.log
 /*.log.*
 /*.prev
+/*.rs

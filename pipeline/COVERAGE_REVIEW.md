@@ -5,7 +5,7 @@ rust categories cover everything needed to build a Rust coding guru?
 Method: read every category name/description/intents in both
 `categories.json` files, checked against what a coding-first small model
 must handle (understand requests about code, debug, edit, explain, and
-write idiomatic std-only Rust). Findings, with timestamps below; row
+write idiomatic Rust using only the standard library). Findings, with timestamps below; row
 content was not re-audited here, only category coverage.
 
 ## Verdict

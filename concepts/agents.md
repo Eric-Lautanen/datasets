@@ -2,7 +2,7 @@
 
 This folder is the workshop for the Rust `concepts` category. It is **not**
 a dataset folder and not a scratch folder for one-line rows. A concept is a
-complete, runnable, std-only app that the operator builds together with an
+complete, runnable app using only the Rust standard library that the operator builds together with an
 agent, verifies by hand, and only then releases into the corpus.
 
 Operator ruling, 2026-12-10: this is the one exception to the hand-written
@@ -23,14 +23,21 @@ from the other categories; depth comes from here.
 
 A concept app is either:
 
-- **with UI** — a terminal interface built from `std` only: aligned columns,
-  clear headings, predictable keyboard input, ASCII-safe drawing
-  (`+----+`, `|`, `-`), no external TUI crate; or
+- **with UI** — built from `std` only. A terminal UI uses aligned columns,
+  clear headings, predictable keyboard input and ASCII-safe drawing
+  (`+----+`, `|`, `-`). A graphical UI is a real native window: direct
+  platform FFI through `extern "C"` declarations, a software-rendered
+  canvas shared by every platform, and no external GUI or TUI crate. The
+  FFI lives in one platform module; `unsafe` is confined to that module and
+  to the calls that cross it. Graphical apps support Windows, macOS and
+  Linux behind `cfg(target_os = ...)`, verified on the platform available
+  to the operator and checked on the others; or
 - **without UI** — a complete tool, daemon shape, parser, or library with a
   runnable demonstration in `src/main.rs`.
 
 The operator decides which kind a concept is and reviews the UI (if any)
-before it can be prepared into a row.
+before it can be prepared into a row. The graphical route is an operator
+ruling of 2026-12-10; it does not make crates legal anywhere in this lane.
 
 ## 2. Layout
 
@@ -65,8 +72,10 @@ Rules for an app folder:
 - `Cargo.toml` declares `[dependencies]` empty. If a job needs a crate,
   the concept is out of scope for this corpus.
 - No `#[allow]`, `#[expect]`, `#[cfg_attr(... allow ...)]`, or any other lint
-  suppression, in source or manifest. No `unsafe`. No `todo!()`,
-  `unimplemented!()`, or stub returns.
+  suppression, in source or manifest. `unsafe` is allowed only where a
+  graphical app crosses into its platform API, inside the platform module;
+  keep every other module safe. No `todo!()`, `unimplemented!()`, or stub
+  returns.
 - Both editions: the code must compile clean at edition 2021 (the corpus
   gate) and at edition 2024. No edition-2024-only syntax such as let chains.
 - **The house gate applies to concept apps exactly as it does to crate code
@@ -96,6 +105,21 @@ Rules for an app folder:
    Do not hand back a change with "it compiles" as the evidence: show the
    running app (or demo output), the gate output, and what the operator
    should check.
+
+   If the building agent has vision and its harness can show the running
+   UI — or the demo image produced by the non-interactive path — the agent
+   owns the visual loop: render, look, fix collisions and proportions,
+   re-render, and repeat until the screen reads cleanly. That agent needs
+   little human interaction during iteration; the operator still reviews
+   the finished screen in step 4 and signs it off in step 6. Without that
+   vision, the operator drives each visual check instead.
+
+   **Audit often.** Every few iterations, step back and audit the whole
+   codebase, not just the last edit: rerun every gate, check the manifest
+   against the app that actually runs, look for dead code, stale comments,
+   generated files and law drift, and fix what the audit finds before the
+   next feature. Small repeated audits keep a concept app clean; a single
+   cleanup at the end does not.
 4. **Run it.** The operator runs the app, checks the UI layout (if any),
    checks the help text and error paths, and polishes anything that looks
    wrong. A UI is not done because it compiles; it is done when a person can
@@ -116,7 +140,7 @@ Rules for an app folder:
 ```json
 {
   "title": "Todo list with a terminal UI",
-  "summary": "A std-only todo app with add, done, list and quit commands.",
+  "summary": "A standard-library-only todo app with add, done, list and quit commands.",
   "ui": true,
   "difficulty": "hard",
   "intent": "how_to",
@@ -202,7 +226,9 @@ agent who built the app must confirm it runs. Until that step exists,
 - Do not write rows by hand into `concepts.jsonl`.
 - Do not prepare an app without `VERIFIED` and a complete manifest.
 - Do not add comments during iteration; add them only in the final pass.
-- Do not use a crate, an allow block, `unsafe`, a stub, or a non-ASCII UI.
+- Do not use a crate, an allow block, or a stub. Do not use `unsafe` outside
+  a graphical app's platform module. A terminal UI stays ASCII; a graphical
+  UI may draw any glyph its own font defines.
 - Do not ship a UI app that only waits for keystrokes: the demo path must
   exit 0 without a human.
 - Do not put more than five files in one app manifest; split the concept.

@@ -1,4 +1,4 @@
-# pipeline — dataset validation and curation (std-only Rust, zero deps)
+# pipeline — dataset validation and curation (Rust standard library only, zero deps)
 
 One door into the corpus. Authors never edit `data/english/*.jsonl` by hand:
 rows are composed in a batch file, appended through `pipeline add`, and
@@ -138,7 +138,7 @@ pipeline/
   Cargo.toml        standalone package ([workspace] detaches it)
   README.md         this file
   src/main.rs       CLI dispatch + exit codes
-  src/json.rs       strict JSON parser/serializer (std only)
+  src/json.rs       strict JSON parser/serializer (Rust standard library only)
   src/categories.rs categories.json contract + rules
   src/validate.rs   row law + quality finders + sketch/shingles
   src/corpus.rs     corpus load, corpus-wide checks, lock, add door

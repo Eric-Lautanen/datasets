@@ -8,10 +8,16 @@ project level.
 
 ## What this project is
 
-A dataset-preparation pipeline in **std-only Rust, zero dependencies**,
-plus the small language models trained on its output, also from scratch
-in std Rust. No Python, no crates, no external tooling in the loop
-(rustfmt/rustc/clippy are invoked as tools, never linked).
+A dataset-preparation pipeline in **Rust using only the standard library,
+zero dependencies**, plus the small language models trained on its output,
+also from scratch with the standard library only. No Python, no crates, no
+external tooling in the loop (rustfmt/rustc/clippy are invoked as tools,
+never linked).
+
+In this repo, "std" always means the **Rust standard library** (`std`, and
+`core`/`alloc` where they are part of it). It never means a crate or an
+external dependency. "Standard-library-only", "no deps" and "no crates" are
+the same rule stated three ways.
 
 Two corpora teach one model:
 
@@ -19,13 +25,13 @@ Two corpora teach one model:
   per category, governed by `data/english/categories.json`
   and `data/english/agents.md`. Language-agnostic programming English: how a
   user asks, clarifies, corrects, and follows up.
-- `data/rust/` - the Rust domain: std-only categories, same flat shape,
+- `data/rust/` - the Rust domain: standard-library-only categories, same flat shape,
   governed by `data/rust/categories.json` and `data/rust/agents.md`. Correct,
   idiomatic, dependency-free Rust: complete compilable units, prose
   first, then a fenced block.
 
 The first model is a **coding guru**: it reads a programming request and
-answers with correct std Rust and plain explanations. Chat is a vehicle,
+answers with correct Rust using only the standard library and plain explanations. Chat is a vehicle,
 not the goal.
 
 ## Goals
@@ -42,9 +48,10 @@ not the goal.
 
 ## Binding laws (all lanes, no exceptions)
 
-1. **Std only, zero deps.** Every crate in this repo compiles with an
-   empty `[dependencies]`. Sharing code means copying the small module,
-   not adding a crate.
+1. **Standard library only, zero deps, no crates.** Every crate in this
+   repo compiles with an empty `[dependencies]`. "Std" means the Rust
+   standard library, never a third-party crate. Sharing code means copying
+   the small module, not adding a crate.
 2. **No allow blocks anywhere.** No `#[allow(...)]`, no `#![allow(...)]`,
    no `#[expect(...)]`, in crate code or dataset code. If clippy
    objects, the code changes. The pipeline rejects allow/expect in

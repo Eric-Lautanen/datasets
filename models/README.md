@@ -1,6 +1,7 @@
-# models — std-only tiny language model
+# models — tiny language model using only the Rust standard library
 
-A functioning tiny language model trained from scratch in pure std Rust:
+A functioning tiny language model trained from scratch with the Rust
+standard library only:
 tokenizer → prepare → gated-DeltaNet trainer → checkpoint → generation.
 No dependencies anywhere (the gated-DeltaNet conventions follow DBllm's
 shipped engine in `train/src/deltanet.rs`, reimplemented here against

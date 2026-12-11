@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "domain": "rust domain for small language models, std only, no dependencies",
+  "domain": "rust domain for small language models, Rust standard library only, no crates, no dependencies",
   "voice": "agents.md",
   "id_prefix": "rs",
   "row_schema": [
@@ -1416,7 +1416,7 @@
       "group": "programs_patterns",
       "weight": 1.1,
       "target_rows": 150,
-      "description": "Full hand-verified std-only concept apps: folder layout, every source file in build order, runnable UI where the concept has one, and final commented code. One row per app, prepared from a verified concepts/<app>/ directory by the concepts preprocessor, not written one turn at a time.",
+      "description": "Full hand-verified concept apps using only the Rust standard library: folder layout, every source file in build order, runnable UI where the concept has one, and final commented code. One row per app, prepared from a verified concepts/<app>/ directory by the concepts preprocessor, not written one turn at a time.",
       "intents": ["explain", "example", "how_to"]
     }
   ]

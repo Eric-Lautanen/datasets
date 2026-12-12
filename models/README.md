@@ -174,6 +174,30 @@ macro loss (`--split train` for the train side).
   so the release binary for this machine is built natively (not
   portable, and it is a gitignored artifact). The house gate is green:
   fmt, clippy `--all-targets -- -D warnings`, tests, no allow blocks.
+- V13 (35,335 rows prepared: 32,867 train / 2,468 held by
+  content-component hash, 4,825,518 train tokens, vocab 1024,
+  thinking masked as context, dynamic d64/L4 = 263,240 params,
+  48-epoch cosine, 8 workers): best heldout **1.3138 @ epoch 45**.
+- V14 (42,662 prepared: 39,670 / 2,992, 5,916,472 train tokens,
+  d48/L8 = 271,936 params): best heldout **1.2607 @ epoch 48**.
+  Probe12: empties 0/12, specials 0; mostly grammatical word salad,
+  7/12 generations run to the 48-token cap (code prompts mid-fence).
+- V15 (51,848 prepared: 48,237 / 3,611, 7,707,030 train tokens,
+  d48/L12 = 383,304 params): best heldout **1.1985 @ epoch 47**,
+  final train loss 0.9779. Heldout improved into the final epochs
+  with no overfit turn (LR floored at 10% of peak). Held breakdown:
+  en 1.3509 (n=2496), rs 0.8573 (n=1115) — English is now the weak
+  domain by loss, while rs rows are shorter and more templated.
+  Probe12: empties 0/12, specials 0, 6/12 EOS-ended (v14: 5/12);
+  the rest hit the token cap on code prompts. Held sets here are
+  per-prepare component-hash splits (~7%), overlapping but not
+  identical across runs — cross-run deltas are protocol-level,
+  unlike the frozen-209 v6-v8 line.
+- V16 (started 2026-12-11): same protocol, vocab 1024 and 48 epochs
+  as v15 on the grown corpus, with the cosine LR annealed to zero
+  instead of flooring at 10% of peak (training-audit item 3;
+  per-example-vs-token gradient weighting and train-only vocab
+  remain deferred). Results pending.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

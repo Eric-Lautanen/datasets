@@ -1,0 +1,70 @@
+# probe models/runs/v15/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I have you working the first hour, so I will check the stamp.
+tokens: 40 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the fix is fixed, so check the start.
+tokens: 21 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow in rust is a borrow of the owner, so the caller can be stale.
+tokens: 37 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: a map map keeps the keys in a hash, so the map reads the key and the count stays small.
+``
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: a compiler computes the same name and the code a file is a new name.
+tokens: 36 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+assistant: a variables value is a download and a variable's value, so the
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the discard value holds the number and the sum and the total of the boundary.
+```rust
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: mut means the value is a new value, so the old value is not a decimal value.
+```rust
+fn 
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the program first and the program a missing value before you check the conflict expects.
+tokens: 45 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: contains a join with two counts in one slot, so the count reads as a letter.
+``
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure in a closure keeps the value in one place, so the caller reads the value.
+tokens: 34 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: parsing the bool and the text count in the number, so the value reads three.
+```rust
+fn
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/12 prompts answered with silence

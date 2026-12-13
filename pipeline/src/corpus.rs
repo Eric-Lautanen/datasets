@@ -777,6 +777,32 @@ fn max_batch_seq(rows: &[CorpusRow]) -> i64 {
     best
 }
 
+/// One line of a gate error for the skip report: the tool's head line
+/// plus the first detail line, so the author sees what to fix.
+fn brief_error(error: &str) -> String {
+    let head: Vec<&str> = error
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(2)
+        .collect();
+    if head.is_empty() {
+        "code check failed".to_string()
+    } else {
+        head.join(" | ")
+    }
+}
+
+/// True when an input row carries Rust to compile: a code field or a
+/// fenced block in any turn. The gate is only built when needed, so a
+/// batch with no Rust pays nothing for it.
+fn input_has_rust(input: &InputRow) -> bool {
+    input.code.as_deref().is_some_and(|c| !c.trim().is_empty())
+        || input
+            .turns
+            .iter()
+            .any(|(_, text)| crate::validate::has_rust_fence(text))
+}
+
 /// The one door. Validates every input row, skips failures with reasons,
 /// appends the rest under lock. `--dry-run` writes nothing and takes no lock.
 pub fn add_rows(
@@ -847,6 +873,19 @@ pub fn add_rows(
         }
     }
 
+    // Rust gate for the whole batch: one cache lock, every fenced block
+    // fmt + rustc + clippy clean before its row lands. This is the only
+    // compile gate the corpus gets, so nothing later needs to re-check
+    // code (a failing block is refused here with its row number).
+    let gate = if inputs.iter().any(input_has_rust) {
+        match crate::rust_check::CodeGate::new(&rules.code_edition) {
+            Ok(g) => Some(g),
+            Err(e) => return Err(format!("refusing to add: {e}")),
+        }
+    } else {
+        None
+    };
+
     let mut accepted: Vec<Row> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for (i, input) in inputs.iter().enumerate() {
@@ -872,25 +911,39 @@ pub fn add_rows(
             skipped.push(format!("row {}: rejected ({why})", i + 1));
             continue;
         }
-        // Code-field execution gate at append time (same law as load):
-        // pass must be clean, reject must not be. Never land unchecked code.
-        if let Some(code) = &candidate.code {
-            let expect_pass = candidate.code_check.as_deref() != Some("reject");
-            match crate::rust_check::check_code_value(code, &rules.code_edition) {
-                Ok(()) if expect_pass => {}
-                Ok(()) => {
-                    skipped.push(format!(
-                        "row {}: code_check_mismatch (declared reject but snippet is fmt+rustc clean)",
-                        i + 1
-                    ));
-                    continue;
+        // Code gate at append time: code fields (pass must be clean,
+        // reject must not be) and every fenced block in the turns
+        // (fmt + rustc + cargo clippy, all warnings denied). Never land
+        // unchecked code.
+        if let Some(gate) = &gate {
+            let mut failure: Option<String> = None;
+            let reject_row = candidate.code_check.as_deref() == Some("reject");
+            if let Some(code) = &candidate.code {
+                failure = match gate.gate(code, &rules.code_edition) {
+                    Ok(()) if reject_row => Some(
+                        "code_check_mismatch (declared reject but snippet is fmt+rustc+clippy clean)"
+                            .to_string(),
+                    ),
+                    Ok(()) => None,
+                    Err(_) if reject_row => None,
+                    Err(e) => Some(format!("code_check_failed ({})", brief_error(&e))),
+                };
+            }
+            if failure.is_none() && !reject_row {
+                for (t, (_, text)) in candidate.turns.iter().enumerate() {
+                    if let Err(e) = gate.gate_text(text, &rules.code_edition) {
+                        failure = Some(format!(
+                            "code_check_failed (turn {}, {})",
+                            t + 1,
+                            brief_error(&e)
+                        ));
+                        break;
+                    }
                 }
-                Err(_) if !expect_pass => {}
-                Err(e) => {
-                    let first = e.lines().next().unwrap_or("code check failed");
-                    skipped.push(format!("row {}: code_check_failed ({first})", i + 1));
-                    continue;
-                }
+            }
+            if let Some(why) = failure {
+                skipped.push(format!("row {}: {why}", i + 1));
+                continue;
             }
         }
         let cand_text = conversation_text(&candidate);
@@ -1005,13 +1058,40 @@ pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), Str
 
 #[cfg(test)]
 mod tests {
-    use super::{near_dup_pairs, LockGuard, ERR_LOCKED_PREFIX};
-    use crate::validate::jaccard_similarity;
+    use super::{input_has_rust, near_dup_pairs, LockGuard, ERR_LOCKED_PREFIX};
+    use crate::validate::{jaccard_similarity, InputRow};
     use std::collections::BTreeSet;
     use std::time::Duration;
 
     fn set(words: &[&str]) -> BTreeSet<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn rust_gate_is_only_built_for_rust_rows() {
+        let mk = |user: &str, reply: &str| InputRow {
+            intent: "explain".into(),
+            difficulty: "easy".into(),
+            thinking: None,
+            code: None,
+            code_check: None,
+            turns: vec![
+                ("user".into(), user.into()),
+                ("assistant".into(), reply.into()),
+            ],
+        };
+        assert!(!input_has_rust(&mk("plain words", "plain reply")));
+        assert!(input_has_rust(&mk(
+            "show me a loop",
+            "here it is:\n```rust\nfn main() {}\n```"
+        )));
+        let mut with_code = mk("plain", "plain");
+        with_code.code = Some("fn main() {}".into());
+        assert!(input_has_rust(&with_code));
+        // An empty code field is not Rust to compile.
+        let mut empty_code = mk("plain", "plain");
+        empty_code.code = Some("   ".into());
+        assert!(!input_has_rust(&empty_code));
     }
 
     #[test]

@@ -21,7 +21,7 @@ struct Target {
 /// Line-based extraction: only a line that is exactly ``` closes a
 /// block, so doc-comment example fences (`/// ``` `) inside a block
 /// do not truncate it.
-fn extract_fences(text: &str) -> Vec<String> {
+pub fn extract_fences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur: Option<String> = None;
     for line in text.lines() {
@@ -352,6 +352,49 @@ pub fn check_code_value(code: &str, edition: &str) -> Result<(), String> {
     result
 }
 
+/// The append-time gate. `pipeline add` holds one of these for the
+/// whole batch, so the clippy cache is locked once per run and every
+/// fenced block is fmt + rustc + clippy clean before its row lands.
+/// After this, no later step needs to compile the corpus.
+pub struct CodeGate {
+    cache_dir: PathBuf,
+    _guard: ClippyGuard,
+}
+
+impl CodeGate {
+    pub fn new(edition: &str) -> Result<CodeGate, String> {
+        if !tools_available() {
+            return Err("rustfmt/rustc not on PATH; cannot gate code at append".into());
+        }
+        if !tool_ok("cargo") {
+            return Err("cargo not found on PATH (needed for the clippy gate)".into());
+        }
+        // Its own scratch crate: an add must not wait behind a long
+        // `check-rust` sweep that holds the main cache for hours.
+        let (cache_dir, guard) = clippy_cache_named("datasets-pipeline-clippy-add", edition)?;
+        Ok(CodeGate {
+            cache_dir,
+            _guard: guard,
+        })
+    }
+
+    /// fmt + rustc -D warnings + cargo clippy -D warnings for one block.
+    pub fn gate(&self, code: &str, edition: &str) -> Result<(), String> {
+        check_code_value(code, edition)?;
+        clippy_check(code, &self.cache_dir)
+    }
+
+    /// Every rust fence in one text must pass the full gate; the error
+    /// names the block so the author can fix it before appending again.
+    pub fn gate_text(&self, text: &str, edition: &str) -> Result<(), String> {
+        for (i, code) in extract_fences(text).into_iter().enumerate() {
+            self.gate(&code, edition)
+                .map_err(|e| format!("rust block {}: {e}", i + 1))?;
+        }
+        Ok(())
+    }
+}
+
 /// Full gate for one snippet: fmt + rustc (check_code_value) plus
 /// clippy when requested. Used by scrape-repos so repo rows meet
 /// the same clippy bar as hand rows before they land.
@@ -380,7 +423,11 @@ impl Drop for ClippyGuard {
 /// dir so its target cache makes repeat runs cheap. A spin lock
 /// serializes agents sharing the cache; stale locks break at 120 s.
 fn clippy_cache(edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
-    let dir = std::env::temp_dir().join("datasets-pipeline-clippy-cache");
+    clippy_cache_named("datasets-pipeline-clippy-cache", edition)
+}
+
+fn clippy_cache_named(name: &str, edition: &str) -> Result<(PathBuf, ClippyGuard), String> {
+    let dir = std::env::temp_dir().join(name);
     std::fs::create_dir_all(dir.join("src/bin"))
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let lock = dir.join(".clippy.lock");

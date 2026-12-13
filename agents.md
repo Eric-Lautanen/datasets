@@ -57,11 +57,15 @@ not the goal.
    objects, the code changes. The pipeline rejects allow/expect in
    dataset text and code fields.
 3. **The pipeline is the only door for new rows.** Compose batches
-   outside the dataset folders, append with `pipeline add`, gate with
-   `check-rust --clippy`. Direct jsonl writes are only for curation
-   patches (id renumbering, echo-law rewrites), under a claimed file,
-   and re-validated after the edit (`validate`, plus
-   `check-rust --clippy` for rust files) before committing. Never edit `categories.json` to fit a row;
+   outside the dataset folders, then append with `pipeline add`: the
+   door gates every fenced Rust block and every code field (rustfmt,
+   rustc warnings-free, clippy warnings denied) at append time, so a
+   bad block refuses its row with the turn and block named, and no
+   later step compiles the corpus. Direct jsonl writes are only for
+   curation patches (id renumbering, echo-law rewrites), under a
+   claimed file, and re-validated after the edit (`validate`, plus
+   `check-rust --clippy` on the touched file when a patch changes
+   code) before committing. Never edit `categories.json` to fit a row;
    ask the operator. **Hand-written rows only**: no templating,
    slot-filling, phrase pools, or script generation of dataset content
    in any lane (operator ruling, 2026-12-09). Scripts may scan and
@@ -77,8 +81,9 @@ not the goal.
    both ids named, corpus-wide, via an inverted shingle index.
 6. **Rust code law.** Complete units only, rustfmt clean, clippy clean
    with warnings denied, compiles warnings-free at edition 2021 and
-   runs to exit 0 (`check-rust --clippy --run`), std imports only,
-   `unsafe` only in `unsafe_foundation` with a SAFETY comment.
+   runs to exit 0 (`pipeline add` gates fmt, rustc and clippy on the
+   way in; `check-rust --clippy --run` for a direct patch), std imports
+   only, `unsafe` only in `unsafe_foundation` with a SAFETY comment.
 7. **Thinking is a field, not a turn.** Where the schema enables it,
    `thinking` is one short plain decision line (8 to 30 words), never
    narration, never a repeat of the answer, absent on greetings and
@@ -102,11 +107,12 @@ tmp/                 scratch batches, delete after append
 ## Commands
 
 ```bash
-# gate a corpus / append a batch / gate code (from repo root)
+# gate a corpus / append a batch (it gates rust code) / check files (from repo root)
 cargo run --manifest-path pipeline/Cargo.toml -- validate
 cargo run --manifest-path pipeline/Cargo.toml -- validate --english data/rust
 cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
   --rows tmp/batch.jsonl --by <your-name>
+# check-rust is for ad-hoc files and direct patches; add already gated code
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
 cargo run --manifest-path pipeline/Cargo.toml -- gate
 

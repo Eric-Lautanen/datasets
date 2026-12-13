@@ -13,11 +13,11 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus on disk: English 43,782 rows, Rust 23,096 rows (66,878 total). v17 prepared 62,106 rows (57,753 train / 4,353 heldout by content-component hash), 9.51M train tokens, vocab 1024, thinking masked as context.
-- Model v15: d48 L12, 383,304 params; best heldout 1.1985 (epoch 47), train loss 0.9779; heldout domains en 1.3509 (n=2496), rs 0.8573 (n=1115).
-- Model v16: vocab 1024, d96 L3, 431,334 params, thinking masked as context, 48 epochs with cosine LR annealed to zero, on 56,764 prepared rows (52,812 train / 3,952 heldout, 8.47M train tokens). Best heldout 1.1626 (epoch 44), then flat: 1.1632 at epoch 47, final 1.1634, train loss 0.9267. No overfit turn. Breakdown: en 1.3688 (n=2515), rs 0.8016 (n=1437).
-- Probe (v16 best, 12 prompts, 48-token cap): 0/12 empty, 0 specials, 6/12 ended EOS (v15: 6/12); mostly grammatical but still topic-drift word salad, and code prompts run to the token cap mid-fence. Not coherent yet.
-- v17: training started on the grown corpus (d64 L8 = 460,880 params, vocab 1024, 48 epochs, cosine to zero); results pending.
+- Corpus on disk: English 50,046 rows, Rust 26,141 rows (76,187 total). v17 prepared 62,106 rows (57,753 train / 4,353 heldout by content-component hash), 9.51M train tokens, vocab 1024, thinking masked as context.
+- Model v17: vocab 1024, d64 L8, 460,880 params, thinking masked as context, 48 epochs with cosine LR annealed to zero, on 62,106 prepared rows (57,753 train / 4,353 heldout, 9.51M train tokens). Best heldout 1.0822 (epoch 44); final epoch 48 1.0833, train loss 0.8520. Small late drift, 0.0011 up from the best, so epoch 44 is the checkpoint. Breakdown: en 1.2629 (n=2848), rs 0.7402 (n=1505) — v16 was en 1.3688, rs 0.8016.
+- Weakest v17 heldout categories: en/regex 1.6426, en/greeting 1.5539, en/edge_cases 1.5473, en/apology 1.5158, en/troubleshooting 1.5093; strongest rs/bit_manipulation 1.1008 is the worst Rust category.
+- Probe (v17 best, 20-prompt file, 48-token cap): 0/20 empty, 0 specials, 9/20 ended EOS; borrow, mut and closure prompts now answer in one sentence and stop, but code prompts still run to the cap mid-fence. Not coherent yet.
+- Next: v18 runs `prepare --vocab auto` on the grown corpus, which should pick vocab 2048 (d64 L8, about 526k params). Loss is not comparable across that switch.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

@@ -373,8 +373,8 @@ fn silu_grad(x: f32) -> f32 {
 }
 
 /// y[j] = sum_i x[i] * W[i*d_out + j], W row-major [d_in][d_out].
-fn matvec(x: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
-    let mut y = vec![0.0f32; d_out];
+fn matvec_into(x: &[f32], w: &[f32], d_in: usize, d_out: usize, y: &mut [f32]) {
+    y.fill(0.0);
     for i in 0..d_in {
         let xi = x[i];
         let row = &w[i * d_out..(i + 1) * d_out];
@@ -382,14 +382,13 @@ fn matvec(x: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
             *yj += xi * rj;
         }
     }
-    y
 }
 
 /// gradient wrt x: dx[i] = sum_j dy[j] * W[i*d_out + j]
-fn matvec_t(dy: &[f32], w: &[f32], d_in: usize, d_out: usize) -> Vec<f32> {
-    (0..d_in)
-        .map(|i| dot(dy, &w[i * d_out..(i + 1) * d_out]))
-        .collect()
+fn matvec_t_into(dy: &[f32], w: &[f32], d_in: usize, d_out: usize, out: &mut [f32]) {
+    for i in 0..d_in {
+        out[i] = dot(dy, &w[i * d_out..(i + 1) * d_out]);
+    }
 }
 
 fn outer_accum(dw: &mut [f32], x: &[f32], dy: &[f32], d_out: usize) {
@@ -422,8 +421,8 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 const EPS: f32 = 1e-5;
 
-/// Returns (xhat, rstd) with xhat = x * rstd.
-fn rms_hat(x: &[f32]) -> (Vec<f32>, f32) {
+/// Writes xhat = x * rstd into `out`; returns rstd.
+fn rms_hat_into(x: &[f32], out: &mut [f32]) -> f32 {
     let d = x.len() as f32;
     let mut ms = 0.0f32;
     for v in x {
@@ -431,30 +430,48 @@ fn rms_hat(x: &[f32]) -> (Vec<f32>, f32) {
     }
     ms /= d;
     let rstd = 1.0 / (ms + EPS).sqrt();
-    (x.iter().map(|v| v * rstd).collect(), rstd)
+    for (o, v) in out.iter_mut().zip(x.iter()) {
+        *o = v * rstd;
+    }
+    rstd
 }
 
-/// y = gain * xhat. Backward: dx from dxn (grad wrt y), dgain accumulates.
-fn rms_backward(dxn: &[f32], xhat: &[f32], rstd: f32, gain: &[f32], dgain: &mut [f32]) -> Vec<f32> {
+/// y = gain * xhat. Backward: dx written to `out` (via `dxhat`
+/// scratch), dgain accumulates.
+fn rms_backward_into(
+    dxn: &[f32],
+    xhat: &[f32],
+    rstd: f32,
+    gain: &[f32],
+    dgain: &mut [f32],
+    dxhat: &mut [f32],
+    out: &mut [f32],
+) {
     let d = xhat.len();
-    let mut dxhat = vec![0.0f32; d];
     for i in 0..d {
         dxhat[i] = dxn[i] * gain[i];
         dgain[i] += dxn[i] * xhat[i];
     }
-    let mean: f32 = dot(&dxhat, xhat) / d as f32;
-    (0..d).map(|i| rstd * (dxhat[i] - xhat[i] * mean)).collect()
+    let mean: f32 = dot(&dxhat[..d], xhat) / d as f32;
+    for i in 0..d {
+        out[i] = rstd * (dxhat[i] - xhat[i] * mean);
+    }
 }
 
-/// L2 normalize: returns (xhat, r) with r = sqrt(sum x^2 + eps).
-fn l2hat(x: &[f32]) -> (Vec<f32>, f32) {
+/// L2 normalize: writes xhat into `out`; returns r = sqrt(sum x^2 + eps).
+fn l2hat_into(x: &[f32], out: &mut [f32]) -> f32 {
     let r = (dot(x, x) + EPS).sqrt();
-    (x.iter().map(|v| v / r).collect(), r)
+    for (o, v) in out.iter_mut().zip(x.iter()) {
+        *o = v / r;
+    }
+    r
 }
 
-fn l2_backward(dhat: &[f32], hat: &[f32], r: f32) -> Vec<f32> {
+fn l2_backward_into(dhat: &[f32], hat: &[f32], r: f32, out: &mut [f32]) {
     let c = dot(dhat, hat);
-    (0..hat.len()).map(|i| (dhat[i] - hat[i] * c) / r).collect()
+    for i in 0..hat.len() {
+        out[i] = (dhat[i] - hat[i] * c) / r;
+    }
 }
 
 // ---------------------------------------------------------------- caches
@@ -480,8 +497,112 @@ pub struct LayerCache {
     pub ffn_a: Vec<f32>,
 }
 
+type FinalCache = (Vec<f32>, Vec<f32>, Vec<f32>);
+
 thread_local! {
     static CACHE_POOL: std::cell::RefCell<Vec<LayerCache>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FINAL_POOL: std::cell::RefCell<Vec<FinalCache>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static SCRATCH_POOL: std::cell::RefCell<Vec<Scratch>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Per-token/per-layer temporaries, pooled per worker thread so the
+/// hot loop allocates nothing (was ~30 short-lived Vecs per token per
+/// layer). Every field is fully overwritten before it is read within
+/// a step; `resize_for` only guarantees capacity/shape.
+#[derive(Debug, Default)]
+struct Scratch {
+    xhat: Vec<f32>,
+    xn: Vec<f32>,
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    qhat: Vec<f32>,
+    khat: Vec<f32>,
+    pred: Vec<f32>,
+    err: Vec<f32>,
+    o: Vec<f32>,
+    attn: Vec<f32>,
+    h1: Vec<f32>,
+    x2hat: Vec<f32>,
+    xn2: Vec<f32>,
+    a: Vec<f32>,
+    act: Vec<f32>,
+    f: Vec<f32>,
+    da: Vec<f32>,
+    dxn2: Vec<f32>,
+    dh1_norm: Vec<f32>,
+    dh1: Vec<f32>,
+    do_vec: Vec<f32>,
+    dqhat: Vec<f32>,
+    gk: Vec<f32>,
+    ge: Vec<f32>,
+    derr: Vec<f32>,
+    dkhat: Vec<f32>,
+    dxn1: Vec<f32>,
+    dq: Vec<f32>,
+    dk: Vec<f32>,
+    dx_q: Vec<f32>,
+    dx_k: Vec<f32>,
+    dx_v: Vec<f32>,
+    dh_norm: Vec<f32>,
+    dxhat: Vec<f32>,
+    dstate: Vec<f32>,
+}
+
+impl Scratch {
+    fn take(d: usize, ffn: usize) -> Scratch {
+        let mut s = SCRATCH_POOL
+            .with(|p| p.borrow_mut().pop())
+            .unwrap_or_default();
+        s.resize_for(d, ffn);
+        s
+    }
+    fn put(self) {
+        SCRATCH_POOL.with(|p| p.borrow_mut().push(self));
+    }
+    fn resize_for(&mut self, d: usize, ffn: usize) {
+        for v in [
+            &mut self.xhat,
+            &mut self.xn,
+            &mut self.q,
+            &mut self.k,
+            &mut self.v,
+            &mut self.qhat,
+            &mut self.khat,
+            &mut self.pred,
+            &mut self.err,
+            &mut self.o,
+            &mut self.attn,
+            &mut self.h1,
+            &mut self.x2hat,
+            &mut self.xn2,
+            &mut self.f,
+            &mut self.dxn2,
+            &mut self.dh1_norm,
+            &mut self.dh1,
+            &mut self.do_vec,
+            &mut self.dqhat,
+            &mut self.gk,
+            &mut self.ge,
+            &mut self.derr,
+            &mut self.dkhat,
+            &mut self.dxn1,
+            &mut self.dq,
+            &mut self.dk,
+            &mut self.dx_q,
+            &mut self.dx_k,
+            &mut self.dx_v,
+            &mut self.dh_norm,
+            &mut self.dxhat,
+        ] {
+            v.resize(d, 0.0);
+        }
+        self.a.resize(ffn, 0.0);
+        self.act.resize(ffn, 0.0);
+        self.da.resize(ffn, 0.0);
+        self.dstate.resize(d * d, 0.0);
+    }
 }
 
 impl LayerCache {
@@ -552,18 +673,23 @@ fn layer_step(
     state: &mut [f32],
     cache: Option<&mut LayerCache>,
     t: usize,
-) -> Vec<f32> {
+    h_out: &mut [f32],
+) {
     let d = cfg.d;
-    let (x1hat, rstd1) = rms_hat(h);
-    let xn1: Vec<f32> = x1hat.iter().zip(lp.n1.iter()).map(|(a, g)| a * g).collect();
+    let ffn = cfg.ffn;
+    let mut s = Scratch::take(d, ffn);
+    let rstd1 = rms_hat_into(h, &mut s.xhat);
+    for (xn_i, (xh, g)) in s.xn.iter_mut().zip(s.xhat.iter().zip(lp.n1.iter())) {
+        *xn_i = xh * g;
+    }
 
-    let q = matvec(&xn1, &lp.wq, d, d);
-    let k = matvec(&xn1, &lp.wk, d, d);
-    let v = matvec(&xn1, &lp.wv, d, d);
-    let (qhat, rq) = l2hat(&q);
-    let (khat, rk) = l2hat(&k);
-    let beta = sigmoid(dot(&lp.wb, &xn1) + lp.bb);
-    let alpha = sigmoid(dot(&lp.wa, &xn1) + lp.ba);
+    matvec_into(&s.xn, &lp.wq, d, d, &mut s.q);
+    matvec_into(&s.xn, &lp.wk, d, d, &mut s.k);
+    matvec_into(&s.xn, &lp.wv, d, d, &mut s.v);
+    let rq = l2hat_into(&s.q, &mut s.qhat);
+    let rk = l2hat_into(&s.k, &mut s.khat);
+    let beta = sigmoid(dot(&lp.wb, &s.xn) + lp.bb);
+    let alpha = sigmoid(dot(&lp.wa, &s.xn) + lp.ba);
 
     // Snapshot S_prev for backward, then decay in place.
     let mut cache = cache;
@@ -572,68 +698,72 @@ fn layer_step(
         dst.copy_from_slice(state);
     }
     // pass 1: pred = alpha * S_prev^T khat (no separate decay pass)
-    let mut pred = vec![0.0f32; d];
+    s.pred.fill(0.0);
     for i in 0..d {
-        let ki = khat[i];
+        let ki = s.khat[i];
         let row = &state[i * d..(i + 1) * d];
-        for (p, r) in pred.iter_mut().zip(row.iter()) {
+        for (p, r) in s.pred.iter_mut().zip(row.iter()) {
             *p += ki * r;
         }
     }
-    let err: Vec<f32> = v
-        .iter()
-        .zip(pred.iter())
-        .map(|(vj, pj)| vj - alpha * pj)
-        .collect();
+    for j in 0..d {
+        s.err[j] = s.v[j] - alpha * s.pred[j];
+    }
     // pass 2: S = alpha*S + beta*khat x err, and o = S^T qhat, fused.
-    let mut o = vec![0.0f32; d];
+    s.o.fill(0.0);
     for i in 0..d {
-        let f = beta * khat[i];
-        let qi = qhat[i];
+        let f = beta * s.khat[i];
+        let qi = s.qhat[i];
         let row = &mut state[i * d..(i + 1) * d];
-        for ((r, e), oj) in row.iter_mut().zip(err.iter()).zip(o.iter_mut()) {
+        for ((r, e), oj) in row.iter_mut().zip(s.err.iter()).zip(s.o.iter_mut()) {
             let sn = alpha * *r + f * e;
             *r = sn;
             *oj += qi * sn;
         }
     }
     if let Some(c) = cache.as_mut() {
-        c.err[t * d..(t + 1) * d].copy_from_slice(&err);
-    }
-
-    if let Some(c) = cache.as_mut() {
         let slot = t * d..(t + 1) * d;
-        c.x1hat[slot.clone()].copy_from_slice(&x1hat);
-        c.xn1[slot.clone()].copy_from_slice(&xn1);
+        c.err[slot.clone()].copy_from_slice(&s.err);
+        c.x1hat[slot.clone()].copy_from_slice(&s.xhat);
+        c.xn1[slot.clone()].copy_from_slice(&s.xn);
         c.rstd1[t] = rstd1;
-        c.qhat[slot.clone()].copy_from_slice(&qhat);
-        c.khat[slot.clone()].copy_from_slice(&khat);
+        c.qhat[slot.clone()].copy_from_slice(&s.qhat);
+        c.khat[slot.clone()].copy_from_slice(&s.khat);
         c.rq[t] = rq;
         c.rk[t] = rk;
-        c.v[slot.clone()].copy_from_slice(&v);
+        c.v[slot.clone()].copy_from_slice(&s.v);
         c.beta[t] = beta;
         c.alpha[t] = alpha;
-        c.o[slot.clone()].copy_from_slice(&o);
+        c.o[slot].copy_from_slice(&s.o);
     }
 
-    let attn = matvec(&o, &lp.wo, d, d);
-    let h1: Vec<f32> = h.iter().zip(attn.iter()).map(|(a, b)| a + b).collect();
+    matvec_into(&s.o, &lp.wo, d, d, &mut s.attn);
+    for i in 0..d {
+        s.h1[i] = h[i] + s.attn[i];
+    }
 
-    let (x2hat, rstd2) = rms_hat(&h1);
-    let xn2: Vec<f32> = x2hat.iter().zip(lp.n2.iter()).map(|(a, g)| a * g).collect();
-    let a = matvec(&xn2, &lp.w1, d, cfg.ffn);
-    let act: Vec<f32> = a.iter().map(|x| silu(*x)).collect();
-    let f = matvec(&act, &lp.w2, cfg.ffn, d);
+    let rstd2 = rms_hat_into(&s.h1, &mut s.x2hat);
+    for (xn_i, (xh, g)) in s.xn2.iter_mut().zip(s.x2hat.iter().zip(lp.n2.iter())) {
+        *xn_i = xh * g;
+    }
+    matvec_into(&s.xn2, &lp.w1, d, ffn, &mut s.a);
+    for (act_i, a_i) in s.act.iter_mut().zip(s.a.iter()) {
+        *act_i = silu(*a_i);
+    }
+    matvec_into(&s.act, &lp.w2, ffn, d, &mut s.f);
 
     if let Some(c) = cache.as_mut() {
         let slot = t * d..(t + 1) * d;
-        c.x2hat[slot.clone()].copy_from_slice(&x2hat);
-        c.xn2[slot.clone()].copy_from_slice(&xn2);
+        c.x2hat[slot.clone()].copy_from_slice(&s.x2hat);
+        c.xn2[slot.clone()].copy_from_slice(&s.xn2);
         c.rstd2[t] = rstd2;
-        c.ffn_a[t * cfg.ffn..(t + 1) * cfg.ffn].copy_from_slice(&a);
+        c.ffn_a[t * ffn..(t + 1) * ffn].copy_from_slice(&s.a);
     }
 
-    h1.iter().zip(f.iter()).map(|(x, y)| x + y).collect()
+    for i in 0..d {
+        h_out[i] = s.h1[i] + s.f[i];
+    }
+    s.put();
 }
 
 /// Forward over a token sequence. Returns logits [T][vocab] (rows for
@@ -665,29 +795,56 @@ pub fn forward_sequence(
         Vec::new()
     };
     let mut logits = vec![0.0f32; t_len * cfg.vocab];
-    let mut xhat_final = vec![0.0f32; t_len * d];
-    let mut xn_final = vec![0.0f32; t_len * d];
-    let mut rstd_final = vec![0.0f32; t_len];
+    let (mut xhat_final, mut xn_final, mut rstd_final) = if want_cache {
+        let (mut a, mut b, mut c) = FINAL_POOL
+            .with(|p| p.borrow_mut().pop())
+            .unwrap_or_default();
+        a.resize(t_len * d, 0.0);
+        b.resize(t_len * d, 0.0);
+        c.resize(t_len, 0.0);
+        (a, b, c)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    let mut h = vec![0.0f32; d];
+    let mut h_next = vec![0.0f32; d];
+    let mut xf = vec![0.0f32; d];
+    let mut xn = vec![0.0f32; d];
 
     for t in 0..t_len {
         let id = tokens[t] as usize;
-        let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
+        h.copy_from_slice(&params.emb[id * d..(id + 1) * d]);
         for l in 0..cfg.layers {
             if want_cache {
                 let c = &mut layer_caches[l];
-                h = layer_step(cfg, &params.layers[l], &h, &mut states[l], Some(c), t);
+                layer_step(
+                    cfg,
+                    &params.layers[l],
+                    &h,
+                    &mut states[l],
+                    Some(c),
+                    t,
+                    &mut h_next,
+                );
             } else {
-                h = layer_step(cfg, &params.layers[l], &h, &mut states[l], None, t);
+                layer_step(
+                    cfg,
+                    &params.layers[l],
+                    &h,
+                    &mut states[l],
+                    None,
+                    t,
+                    &mut h_next,
+                );
             }
+            std::mem::swap(&mut h, &mut h_next);
         }
-        let (xhat, rstd) = rms_hat(&h);
-        let xn: Vec<f32> = xhat
-            .iter()
-            .zip(params.final_norm.iter())
-            .map(|(a, g)| a * g)
-            .collect();
+        let rstd = rms_hat_into(&h, &mut xf);
+        for i in 0..d {
+            xn[i] = xf[i] * params.final_norm[i];
+        }
         if want_cache {
-            xhat_final[t * d..(t + 1) * d].copy_from_slice(&xhat);
+            xhat_final[t * d..(t + 1) * d].copy_from_slice(&xf);
             xn_final[t * d..(t + 1) * d].copy_from_slice(&xn);
             rstd_final[t] = rstd;
         }
@@ -767,11 +924,12 @@ fn layer_backward(
 ) {
     let d = cfg.d;
     let ffn = cfg.ffn;
-    let mut dstate = vec![0.0f32; d * d]; // grad wrt S at step t+1 (updated in place)
+    let mut s = Scratch::take(d, ffn);
+    s.dstate.fill(0.0); // grad wrt S at step t+1 (updated in place)
 
     for t in (0..t_len).rev() {
         let sl = t * d..(t + 1) * d;
-        let dh2: Vec<f32> = dh[sl.clone()].to_vec();
+        let dh2 = &dh[sl.clone()];
         let xn1 = &cache.xn1[sl.clone()];
         let xn2 = &cache.xn2[sl.clone()];
         let x1hat = &cache.x1hat[sl.clone()];
@@ -785,69 +943,75 @@ fn layer_backward(
 
         // ---- FFN branch (df flows straight from dh2)
         let a_pre = &cache.ffn_a[t * ffn..(t + 1) * ffn];
-        let act: Vec<f32> = a_pre.iter().map(|x| silu(*x)).collect();
-        outer_accum(&mut gp.w2, &act, &dh2, d);
-        let mut da = matvec_t(&dh2, &lp.w2, ffn, d);
         for i in 0..ffn {
-            da[i] *= silu_grad(a_pre[i]);
+            s.act[i] = silu(a_pre[i]);
         }
-        outer_accum(&mut gp.w1, xn2, &da, ffn);
-        let dxn2 = matvec_t(&da, &lp.w1, d, ffn);
+        outer_accum(&mut gp.w2, &s.act, dh2, d);
+        matvec_t_into(dh2, &lp.w2, ffn, d, &mut s.da);
+        for i in 0..ffn {
+            s.da[i] *= silu_grad(a_pre[i]);
+        }
+        outer_accum(&mut gp.w1, xn2, &s.da, ffn);
+        matvec_t_into(&s.da, &lp.w1, d, ffn, &mut s.dxn2);
 
         // ---- RMS2 backward -> grad wrt h1 (plus residual dh2)
-        let dh1_norm = rms_backward(&dxn2, x2hat, cache.rstd2[t], &lp.n2, &mut gp.n2);
-        let dh1: Vec<f32> = dh2
-            .iter()
-            .zip(dh1_norm.iter())
-            .map(|(a, b)| a + b)
-            .collect();
+        rms_backward_into(
+            &s.dxn2,
+            x2hat,
+            cache.rstd2[t],
+            &lp.n2,
+            &mut gp.n2,
+            &mut s.dxhat,
+            &mut s.dh1_norm,
+        );
+        for i in 0..d {
+            s.dh1[i] = dh2[i] + s.dh1_norm[i];
+        }
 
         // ---- Attention output projection
-        outer_accum(&mut gp.wo, o, &dh1, d);
-        let do_vec = matvec_t(&dh1, &lp.wo, d, d);
+        outer_accum(&mut gp.wo, o, &s.dh1, d);
+        matvec_t_into(&s.dh1, &lp.wo, d, d, &mut s.do_vec);
 
         // ---- Delta recurrence backward (fused, row-contiguous).
         // err is cached from the forward pass; g carries dS in place.
         let err = &cache.err[sl.clone()];
-        let do_err = dot(&do_vec, err);
-        let mut dqhat = vec![0.0f32; d];
-        let mut gk = vec![0.0f32; d];
-        let mut ge = vec![0.0f32; d];
+        let do_err = dot(&s.do_vec, err);
+        s.gk.fill(0.0);
         let mut gsp = 0.0f32;
         for i in 0..d {
             let srow = &s_prev[i * d..(i + 1) * d];
-            let grow = &mut dstate[i * d..(i + 1) * d];
+            let grow = &mut s.dstate[i * d..(i + 1) * d];
             let (qi, ki) = (qhat[i], khat[i]);
-            dqhat[i] = alpha * dot(&do_vec, srow) + beta * ki * do_err;
-            for (gj, dj) in grow.iter_mut().zip(do_vec.iter()) {
+            s.dqhat[i] = alpha * dot(&s.do_vec, srow) + beta * ki * do_err;
+            for (gj, dj) in grow.iter_mut().zip(s.do_vec.iter()) {
                 *gj += qi * dj;
             }
-            for (a, gj) in gk.iter_mut().zip(grow.iter()) {
+            for (a, gj) in s.gk.iter_mut().zip(grow.iter()) {
                 *a += ki * gj;
             }
-            ge[i] = dot(grow, err);
+            s.ge[i] = dot(grow, err);
             gsp += dot(grow, srow);
         }
-        let derr: Vec<f32> = gk.iter().map(|x| beta * x).collect();
-        let dbeta = dot(&gk, err);
-        let dv = derr.clone();
-        let mut dkhat = vec![0.0f32; d];
+        for i in 0..d {
+            s.derr[i] = beta * s.gk[i];
+        }
+        let dbeta = dot(&s.gk, err);
         let mut sdsum = 0.0f32;
         for i in 0..d {
             let srow = &s_prev[i * d..(i + 1) * d];
-            let grow = &mut dstate[i * d..(i + 1) * d];
+            let grow = &mut s.dstate[i * d..(i + 1) * d];
             let ki = khat[i];
-            let sd = dot(srow, &derr);
-            dkhat[i] = beta * ge[i] - alpha * sd;
+            let sd = dot(srow, &s.derr);
+            s.dkhat[i] = beta * s.ge[i] - alpha * sd;
             sdsum += ki * sd;
-            for (gj, ej) in grow.iter_mut().zip(derr.iter()) {
+            for (gj, ej) in grow.iter_mut().zip(s.derr.iter()) {
                 *gj = alpha * (*gj - ki * ej);
             }
         }
         let dalpha = gsp - sdsum;
 
         // ---- Gates
-        let mut dxn1 = vec![0.0f32; d];
+        s.dxn1.fill(0.0);
         let dzb = dbeta * beta * (1.0 - beta);
         gp.bb += dzb;
         let dza = dalpha * alpha * (1.0 - alpha);
@@ -855,28 +1019,37 @@ fn layer_backward(
         for i in 0..d {
             gp.wb[i] += dzb * xn1[i];
             gp.wa[i] += dza * xn1[i];
-            dxn1[i] += dzb * lp.wb[i] + dza * lp.wa[i];
+            s.dxn1[i] += dzb * lp.wb[i] + dza * lp.wa[i];
         }
 
-        // ---- q/k l2 backward, then projections
-        let dq = l2_backward(&dqhat, qhat, cache.rq[t]);
-        let dk = l2_backward(&dkhat, khat, cache.rk[t]);
-        outer_accum(&mut gp.wq, xn1, &dq, d);
-        outer_accum(&mut gp.wk, xn1, &dk, d);
-        outer_accum(&mut gp.wv, xn1, &dv, d);
-        let dx_q = matvec_t(&dq, &lp.wq, d, d);
-        let dx_k = matvec_t(&dk, &lp.wk, d, d);
-        let dx_v = matvec_t(&dv, &lp.wv, d, d);
+        // ---- q/k l2 backward, then projections (dv was a clone of derr)
+        l2_backward_into(&s.dqhat, qhat, cache.rq[t], &mut s.dq);
+        l2_backward_into(&s.dkhat, khat, cache.rk[t], &mut s.dk);
+        outer_accum(&mut gp.wq, xn1, &s.dq, d);
+        outer_accum(&mut gp.wk, xn1, &s.dk, d);
+        outer_accum(&mut gp.wv, xn1, &s.derr, d);
+        matvec_t_into(&s.dq, &lp.wq, d, d, &mut s.dx_q);
+        matvec_t_into(&s.dk, &lp.wk, d, d, &mut s.dx_k);
+        matvec_t_into(&s.derr, &lp.wv, d, d, &mut s.dx_v);
         for i in 0..d {
-            dxn1[i] += dx_q[i] + dx_k[i] + dx_v[i];
+            s.dxn1[i] += s.dx_q[i] + s.dx_k[i] + s.dx_v[i];
         }
 
         // ---- RMS1 backward + residual identity (h1 = h + attn)
-        let dh_norm = rms_backward(&dxn1, x1hat, cache.rstd1[t], &lp.n1, &mut gp.n1);
+        rms_backward_into(
+            &s.dxn1,
+            x1hat,
+            cache.rstd1[t],
+            &lp.n1,
+            &mut gp.n1,
+            &mut s.dxhat,
+            &mut s.dh_norm,
+        );
         for i in 0..d {
-            dh[t * d + i] = dh_norm[i] + dh1[i];
+            dh[t * d + i] = s.dh_norm[i] + s.dh1[i];
         }
     }
+    s.put();
 }
 
 /// Forward+backward for one sequence. Returns (loss_sum, n_targets).
@@ -937,16 +1110,18 @@ pub fn loss_and_grads(
         }
     }
     // Final RMSNorm backward (per position).
+    let mut dx = vec![0.0f32; d];
+    let mut dxhat = vec![0.0f32; d];
     for t in 0..t_len {
         let sl = t * d..(t + 1) * d;
-        let dxn_t: Vec<f32> = dxn_final[sl.clone()].to_vec();
-        let xhat_t: Vec<f32> = cache.xhat_final[sl.clone()].to_vec();
-        let dx = rms_backward(
-            &dxn_t,
-            &xhat_t,
+        rms_backward_into(
+            &dxn_final[sl.clone()],
+            &cache.xhat_final[sl.clone()],
             cache.rstd_final[t],
             &params.final_norm,
             &mut grads.final_norm,
+            &mut dxhat,
+            &mut dx,
         );
         dh[sl].copy_from_slice(&dx);
     }
@@ -972,7 +1147,16 @@ pub fn loss_and_grads(
             grads.emb[id * d + i] += dh[t * d + i];
         }
     }
-    CACHE_POOL.with(|p| *p.borrow_mut() = cache.layers);
+    let SeqCache {
+        layers,
+        xhat_final,
+        xn_final,
+        rstd_final,
+    } = cache;
+    CACHE_POOL.with(|p| *p.borrow_mut() = layers);
+    FINAL_POOL.with(|p| {
+        p.borrow_mut().push((xhat_final, xn_final, rstd_final));
+    });
     (loss_sum, n)
 }
 
@@ -1152,11 +1336,22 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
     let d = cfg.d;
     let id = token as usize;
     let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
+    let mut h_next = vec![0.0f32; d];
     for l in 0..cfg.layers {
-        h = layer_step(cfg, &params.layers[l], &h, &mut state.states[l], None, 0);
+        layer_step(
+            cfg,
+            &params.layers[l],
+            &h,
+            &mut state.states[l],
+            None,
+            0,
+            &mut h_next,
+        );
+        std::mem::swap(&mut h, &mut h_next);
     }
-    let (xhat, _) = rms_hat(&h);
-    let xn: Vec<f32> = xhat
+    let mut xf = vec![0.0f32; d];
+    let _ = rms_hat_into(&h, &mut xf);
+    let xn: Vec<f32> = xf
         .iter()
         .zip(params.final_norm.iter())
         .map(|(a, g)| a * g)

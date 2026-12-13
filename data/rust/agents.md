@@ -403,11 +403,11 @@ cargo run --manifest-path pipeline/Cargo.toml -- next --english data/rust --top 
 # 2. write a batch of 5 to 20 rows as a jsonl file OUTSIDE data/rust/ (ids and
 #    category are filled in for you; turns, intent and difficulty are yours)
 
-# 3. append through the pipeline: validates, dedups, assigns rs_* ids, locks
+# 3. append through the pipeline: validates, gates the rust code (fmt, rustc,
+#    clippy), dedups, assigns rs_* ids, locks — a bad block refuses the row
 cargo run --manifest-path pipeline/Cargo.toml -- add --english data/rust --category threads_spawn_join --rows tmp/batch.jsonl --by <your-name>
 
-# 4. gate the code in the batch, then audit the whole corpus
-cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
+# 4. audit the whole corpus (add already gated the code in the batch)
 cargo run --manifest-path pipeline/Cargo.toml -- validate --english data/rust
 
 # 5. numbers: coverage against targets
@@ -415,7 +415,7 @@ cargo run --manifest-path pipeline/Cargo.toml -- status --english data/rust
 ```
 
 Rule of the loop: run `validate` before you write, and after every
-append. Run `check-rust` on every batch before appending. After a
+append. `pipeline add` gates each batch's code as it appends. After a
 hand edit (curation patch), run `validate` and
 `check-rust --clippy` on the touched files and read every line of
 output before you commit: CRLF endings, a missing final newline,

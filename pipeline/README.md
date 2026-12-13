@@ -67,7 +67,7 @@ or JSONL. Each input row carries `intent`, `difficulty`, and `turns`
 (objects or `[role, text]` pairs). The pipeline derives `id`,
 `category`, and `batch` — a serializer must not invent intent.
 
-Per row, in order: shape/style law → exact-duplicate check →
+Per row, in order: shape/style law → Rust gate → exact-duplicate check →
 near-duplicate check against the whole corpus and the batch
 (`similarity > rules.near_dup_similarity`, 0.40 ↔ Jaccard distance ≥
 0.60). Dedup happens here, at append time — never deferred to training.
@@ -76,7 +76,15 @@ across appends in the run, so a candidate is compared only against rows
 sharing a shingle; the index grows with each accepted row, and a
 rejected pair names both ids. Failing rows are skipped and reported
 with reason codes; the rest land. The intended category file is pinned
-at command start; batches are never split or rerouted. A lock file in
+at command start; batches are never split or rerouted. Every fenced
+Rust block in a row (and every code field) must be rustfmt clean,
+compile warnings-free at the row's edition, and pass `cargo clippy --
+-D warnings` before the row lands; one gate holds the shared clippy
+cache lock for the whole batch, and a failing block skips its row with
+the turn and block number named. So append is the only place code is
+checked: no later step compiles the corpus. `check-rust` stays for
+ad-hoc runs over files and for direct curation patches, which bypass
+the door. A lock file in
 the temp dir (stale after 120 s; never inside `data/english/`, which holds
 no extra files) serializes writers. `add` refuses to run over a corpus
 that `validate` would fail — fix the corpus first, never dilute.

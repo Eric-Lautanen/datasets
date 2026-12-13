@@ -12,7 +12,7 @@ this project's datasets).
 ```bash
 # 1. pack the datasets (pipeline-validated corpora)
 cargo run --release --manifest-path models/Cargo.toml -- prepare \
-  --data data/english,data/rust --out models/runs/v1 --vocab 1024
+  --data data/english,data/rust --out models/runs/v1   # --vocab auto by default
 
 # 2. train (shape defaults come from prepare's Chinchilla-ish suggestion)
 cargo run --release --manifest-path models/Cargo.toml -- train \
@@ -63,6 +63,20 @@ cargo test --manifest-path models/Cargo.toml
 - Tokenizer: closed vocabulary by atom frequency (word atoms plus all
   printable-ASCII singletons, so ASCII round-trips exactly), saved in
   the packed dir and embedded in checkpoints. BPE is the upgrade path.
+- Vocabulary size follows the corpus (`--vocab auto`, the default;
+  `--vocab N` pins it). `vocab.rs` walks a ladder of sizes
+  (512 … 16384) and keeps the largest rung that passes three measured
+  gates: (1) exposure — an atom joins only when it appears at least
+  `480 / epochs` times, so each row of the softmax sees ~480 updates;
+  (2) elasticity — +1% vocab must buy at least 0.10% fewer tokens;
+  (3) embedding share — the tied embedding may not exceed 25% of the
+  dynamic-shape budget. On the current corpus (72.9k rows, 19.0M
+  chars) it picks 2048 (predicted d64/L8, 526k params, 24.9%
+  embedding) over the old fixed 1024 (d64/L10, 560k params, 11.7%):
+  11.64M tokens at 1024 versus 10.41M at 2048, 10.7% shorter
+  sequences. Above 2048 the embedding reaches 40% of the budget, so
+  the gate stops there. `prepare --epochs N` (default 48) feeds the
+  exposure floor; the plan prints as `vocab_plan=` in the meta.
 - Split: content components (shared conversation fingerprint or shared
   assistant sketch, digits normalized). A component is heldout iff
   FNV-1a of its smallest fingerprint lands in the bottom 7% — a pure
@@ -197,7 +211,14 @@ macro loss (`--split train` for the train side).
   as v15 on the grown corpus, with the cosine LR annealed to zero
   instead of flooring at 10% of peak (training-audit item 3;
   per-example-vs-token gradient weighting and train-only vocab
-  remain deferred). Results pending.
+  remain deferred). Prepared 56,764 rows (52,812 train / 3,952 held
+  by component hash), 8,473,487 train tokens, dynamic d96/L3 =
+  431,334 params: best heldout **1.1626 @ epoch 44**, then flat to
+  the end (1.1632 @ 47, final 1.1634), train loss 0.9267. Annealing
+  to zero bought 0.036 over v15 (1.1985) with no overfit turn.
+  Probe12: empties 0/12, specials 0, 6/12 EOS-ended (same as v15);
+  still topic-drift word salad, code prompts hit the 48-token cap
+  mid-fence.
 - Known v1 limits: per-example (unpaked) sequences, allocation-heavy
   per-token step (~20 s/epoch on this corpus in release), no short
   conv, single head, no sampling controls beyond temperature.

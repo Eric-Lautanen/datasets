@@ -21,10 +21,38 @@ pub const EOS_ID: u32 = 2;
 pub const SEP_ID: u32 = 3;
 pub const THINK_ID: u32 = 4;
 
+/// Atom statistics of a corpus, computed once so the vocab plan and
+/// the tokenizer build agree and the counts are not done twice.
+#[derive(Debug, Clone)]
+pub struct AtomCounts {
+    /// Multi-char atoms seen at least once, frequency desc then asc.
+    pub freq: Vec<(String, usize)>,
+    /// Tokens the corpus costs when every multi-char atom is spelled
+    /// out in single characters (the vocab-at-singletons count).
+    pub total: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Tokenizer {
     pub vocab: Vec<String>,
     map: HashMap<String, u32>,
+}
+
+pub fn atom_counts(texts: &[String]) -> AtomCounts {
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    let mut total = 0usize;
+    for t in texts {
+        for a in atomize(t) {
+            total += a.chars().count();
+            if a.chars().count() > 1 {
+                *freq.entry(a).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut atoms: Vec<(String, usize)> = freq.into_iter().collect();
+    // Deterministic: frequency desc, then atom asc.
+    atoms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    AtomCounts { freq: atoms, total }
 }
 
 pub fn atomize(text: &str) -> Vec<String> {
@@ -56,7 +84,7 @@ pub fn atomize(text: &str) -> Vec<String> {
 }
 
 impl Tokenizer {
-    pub fn build(texts: &[String], vocab_size: usize) -> Tokenizer {
+    pub fn build_from_counts(counts: &AtomCounts, vocab_size: usize) -> Tokenizer {
         let mut vocab: Vec<String> = vec![
             PAD.to_string(),
             BOS.to_string(),
@@ -71,27 +99,20 @@ impl Tokenizer {
         vocab.push("\n".to_string());
         vocab.push("\t".to_string());
 
-        let mut freq: HashMap<String, usize> = HashMap::new();
-        for t in texts {
-            for a in atomize(t) {
-                if a.chars().count() > 1 {
-                    *freq.entry(a).or_insert(0) += 1;
-                }
-            }
-        }
-        let mut atoms: Vec<(String, usize)> = freq.into_iter().collect();
-        // Deterministic: frequency desc, then atom asc.
-        atoms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        for (atom, _) in atoms {
+        for (atom, _) in &counts.freq {
             if vocab.len() >= vocab_size {
                 break;
             }
-            if !vocab.contains(&atom) {
-                vocab.push(atom);
+            if !vocab.contains(atom) {
+                vocab.push(atom.clone());
             }
         }
         Tokenizer::from_vocab(vocab)
     }
+
+    /// Guaranteed singleton slots: 5 specials, 95 printable ASCII,
+    /// newline and tab.
+    pub const SINGLES: usize = 102;
 
     pub fn from_vocab(vocab: Vec<String>) -> Tokenizer {
         let mut map = HashMap::new();
@@ -201,7 +222,7 @@ mod tests {
             "fn main() {\n    println!(\"hi\");\n}\n".to_string(),
             "threads and channels and threads".to_string(),
         ];
-        let tok = Tokenizer::build(&texts, 160);
+        let tok = Tokenizer::build_from_counts(&atom_counts(&texts), 160);
         for t in &texts {
             assert_eq!(tok.decode(&tok.encode(t)), *t);
         }
@@ -213,7 +234,7 @@ mod tests {
 
     #[test]
     fn save_load_roundtrip() {
-        let tok = Tokenizer::build(&["a b c\n\td".to_string()], 128);
+        let tok = Tokenizer::build_from_counts(&atom_counts(&["a b c\n\td".to_string()]), 128);
         let dir = std::env::temp_dir().join(format!("tiny-model-tok-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("tokenizer.txt");

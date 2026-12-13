@@ -11,6 +11,7 @@
 
 mod categories;
 mod corpus;
+mod freshness;
 mod json;
 mod rust_check;
 mod scrape;
@@ -309,6 +310,13 @@ fn cmd_status(cli: &Cli, next_only: bool) -> i32 {
 }
 
 fn cmd_add(cli: &Cli) -> i32 {
+    // The door must run the gate it was built with. A prebuilt exe from
+    // before the gate would append rows unchecked, so a stale binary
+    // refuses here (dry runs included: they would report a false pass).
+    if let Err(e) = freshness::check_running_binary() {
+        eprintln!("{e}");
+        return 2;
+    }
     let slug = match cli.flags.get("category") {
         Some(s) => s.clone(),
         None => {

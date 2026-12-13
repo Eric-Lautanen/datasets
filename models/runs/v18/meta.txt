@@ -1,0 +1,9 @@
+vocab=1536
+vocab_auto=true
+vocab_plan=auto: vocab 1536 (text-only tokens 11310731, predicted d96 L4 591464 params, embedding 24.9%, exposure floor 10 occurrences, atom ceiling 10600, stopped above 1536: embedding would take 37% of 529638 params at d96)
+train_rows=71041
+held_rows=5330
+train_tokens=10751612
+held_tokens=813326
+thinking_as_target=false
+held_source=component-hash

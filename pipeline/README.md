@@ -95,6 +95,17 @@ no extra files) serializes writers. `add` refuses to run over a corpus
 that `validate` would fail — fix the corpus first, never dilute.
 `--dry-run` runs every gate and writes nothing.
 
+**The exe must be as new as its source.** Before it reads a row, `add`
+compares the running binary's time with the newest file that can change
+the gate (`Cargo.toml` and every `src/*.rs`). When a source file is
+newer, it refuses with exit 2 and names that file, because a binary
+built before a gate change would append unchecked rows — this happened
+once with a release build from before the append gate. Rebuild
+(`cargo build --release --manifest-path pipeline/Cargo.toml`) or start it
+with `cargo run`, then add again. A copied binary with no crate root
+beside it skips the check. `--dry-run` is refused too, since a stale
+dry run reports a false pass.
+
 ## Warnings are finders, never verdicts
 
 `validate` collects warnings and exits 0 unless `--strict`:

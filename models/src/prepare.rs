@@ -15,7 +15,8 @@
 //! --freeze-held exists to pin membership by row id after the fact.
 
 use crate::json;
-use crate::tokenizer::{Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
+use crate::tokenizer::{atom_counts, Tokenizer, BOS_ID, EOS_ID, SEP_ID, THINK_ID};
+use crate::vocab;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -387,7 +388,8 @@ fn read_pack_lines(path: &Path) -> Result<Vec<String>, String> {
 pub fn prepare(
     data_dirs: &[PathBuf],
     out: &Path,
-    vocab_size: usize,
+    vocab_size: Option<usize>,
+    epochs: usize,
     thinking_as_target: bool,
     held_ids_file: Option<&Path>,
     freeze_held: bool,
@@ -447,7 +449,22 @@ pub fn prepare(
             "warning: {pad_chars} non-printable/non-ASCII char(s) in corpus texts map to PAD tokens"
         );
     }
-    let tokenizer = Tokenizer::build(&texts, vocab_size);
+    // Vocab size follows the corpus unless the operator pins it: the
+    // plan weighs token count against embedding share and the
+    // exposure floor, and a corpus change moves it (vocab.rs).
+    let vocab_auto = vocab_size.is_none();
+    let counts = atom_counts(&texts);
+    let planned = vocab::plan(&counts, epochs);
+    let vocab_size = vocab_size.unwrap_or(planned.vocab);
+    let vocab_plan = if vocab_size == planned.vocab {
+        format!("auto: {}", planned.summary())
+    } else {
+        format!(
+            "pinned {vocab_size} (auto would pick {}: {})",
+            planned.vocab, planned.reason
+        )
+    };
+    let tokenizer = Tokenizer::build_from_counts(&counts, vocab_size);
     let packed: Vec<PackedExample> = rows
         .iter()
         .map(|r| pack(r, &tokenizer, thinking_as_target))
@@ -464,6 +481,8 @@ pub fn prepare(
     };
     let meta: Vec<(String, String)> = vec![
         ("vocab".into(), tokenizer.len().to_string()),
+        ("vocab_auto".into(), vocab_auto.to_string()),
+        ("vocab_plan".into(), vocab_plan),
         ("train_rows".into(), train.len().to_string()),
         ("held_rows".into(), held.len().to_string()),
         ("train_tokens".into(), train_tokens.to_string()),
@@ -603,7 +622,10 @@ mod tests {
                 "nothing alike at all now",
             ),
         ];
-        let tok = Tokenizer::build(&["hello there friend hello to you too friend completely different topic here nothing alike at all now".to_string()], 200);
+        let tok = Tokenizer::build_from_counts(
+            &atom_counts(&["hello there friend hello to you too friend completely different topic here nothing alike at all now".to_string()]),
+            200,
+        );
         let packed: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
         let (train, held) = split_rows(&rows, packed, None);
         let in_train: Vec<&str> = train.iter().map(|e| e.exid.as_str()).collect();
@@ -631,8 +653,8 @@ mod tests {
             code: None,
             turns: vec![("user".into(), u.into()), ("assistant".into(), a.into())],
         };
-        let tok = Tokenizer::build(
-            &["hello there friend hello to you too friend".to_string()],
+        let tok = Tokenizer::build_from_counts(
+            &atom_counts(&["hello there friend hello to you too friend".to_string()]),
             200,
         );
         let mut rows = vec![

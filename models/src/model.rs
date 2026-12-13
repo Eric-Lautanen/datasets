@@ -1480,7 +1480,10 @@ mod tests {
         // The checkpoint header vocab must equal the tokenizer size
         // (load enforces it), so size the config from the built
         // tokenizer instead of the requested build size.
-        let tok = Tokenizer::build(&["hello world test".to_string()], cfg.vocab);
+        let tok = Tokenizer::build_from_counts(
+            &crate::tokenizer::atom_counts(&["hello world test".to_string()]),
+            cfg.vocab,
+        );
         cfg.vocab = tok.len();
         let params = Params::init(&cfg, &mut rng);
         let dir = std::env::temp_dir().join(format!("tiny-model-ckpt-{}", std::process::id()));

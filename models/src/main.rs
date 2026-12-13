@@ -10,6 +10,7 @@ mod json;
 mod model;
 mod prepare;
 mod tokenizer;
+mod vocab;
 
 use model::{Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
@@ -20,8 +21,8 @@ const USAGE: &str = "\
 tiny-model (std-only gated DeltaNet)
 
 usage:
-  model prepare --data DIR[,DIR] --out DIR [--vocab N] [--thinking-target]
-                [--held-ids FILE | --freeze-held]
+  model prepare --data DIR[,DIR] --out DIR [--vocab N|auto] [--epochs N]
+                [--thinking-target] [--held-ids FILE | --freeze-held]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
@@ -98,8 +99,25 @@ fn cmd_prepare(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let vocab: usize = match cli.num("vocab", 1024) {
-        Ok(v) => v,
+    // --vocab auto (the default) sizes the vocabulary from the corpus
+    // via vocab.rs; a number pins it. --epochs feeds the exposure floor
+    // of that plan (an entry must be seen often enough to train).
+    let vocab: Option<usize> = match cli.get("vocab") {
+        None | Some("auto") => None,
+        Some(s) => match s.parse::<usize>() {
+            Ok(v) if v > 0 => Some(v),
+            _ => {
+                eprintln!("--vocab {s:?} is neither a positive number nor auto");
+                return 2;
+            }
+        },
+    };
+    let epochs: usize = match cli.num("epochs", 48usize) {
+        Ok(v) if v > 0 => v,
+        Ok(_) => {
+            eprintln!("--epochs must be at least 1");
+            return 2;
+        }
         Err(e) => {
             eprintln!("{e}");
             return 2;
@@ -116,6 +134,7 @@ fn cmd_prepare(cli: &Cli) -> i32 {
         &dirs,
         Path::new(&out_s),
         vocab,
+        epochs,
         thinking_target,
         held_ids,
         cli.get("freeze-held").is_some(),

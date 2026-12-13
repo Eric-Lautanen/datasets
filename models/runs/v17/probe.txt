@@ -1,0 +1,122 @@
+# probe runs/v17/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I can take the same searchable and I'll check the top.
+tokens: 39 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: glad the bug is fine, so the fix is right.
+tokens: 31 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a reference of the value and the caller can be a reference, so the caller must be a reference and the
+tokens: 48 specials: 0 ended_eos: false
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: map pairs the words by hash, and the map keeps the map in one place of the size.
+```rust
+use 
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: immutable variable is assigned in a variable or a race, so check the variable before
+tokens: 48 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the variables call gives a value in the text.
+```rust
+fn main() {
+    let n = "a
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the two silent values in a number of the same overflow, so the total reads the same value
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: the mut means the binding is the new value, so the binding must be a new value.
+```rust
+fn main() {
+
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the program first, then check the exit result before the exit screen.
+tokens: 38 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the two threads add to the first arg, so the count reads two.
+```rust
+use std::sync::mpsc;
+
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a closure that returns a closure and returns the value it is a started value.
+tokens: 41 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool gives true on the printed line.
+```rust
+fn main() {
+    let text = "true";
+    println!("{}
+tokens: 48 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the program exits when the file is empty, so check the file before you read it.
+tokens: 36 specials: 0 ended_eos: true
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: a panic is easier to parse, and a Result returns a bad value or a bad value.
+tokens: 39 specials: 0 ended_eos: true
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the loop prints the last item and the last item is not a fault.
+tokens: 32 specials: 0 ended_eos: true
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: the struct field holds two fields and prints the fields that fit.
+```rust
+struct ParseIntError 
+tokens: 48 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: the stdin prints the line and the text reads the text and the text is clear.
+```rust
+fn 
+tokens: 48 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the test may be a suite, so check the suite before the suite.
+tokens: 39 specials: 0 ended_eos: true
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a module is splitter for a small module you can change, so keep it in the module and watc
+tokens: 48 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: an unset macro can be a plain type for you to use, so a reader knows the same
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

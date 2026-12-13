@@ -1,0 +1,114 @@
+# probe runs/v17/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, send the data and I will take the same tone.
+tokens: 26 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: glad the same bug is fine, so the fix is right.
+tokens: 33 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a reference and a value that reads the same value it is a new value.
+tokens: 35 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: map pairs the words by hash, so the count reads as a plain word of the size.
+```rust
+use std:
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler asked because the compiler assigns the variable and the compiler asks the same value to r
+tokens: 48 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the variables call gives 2 on the printed line.
+```rust
+fn main() {
+    let n = 2u
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: a mistake adds a value to the same value, so the total reads the same value and the count is f
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: the mut says what the value is the new value, so the old value is a new value.
+tokens: 36 specials: 0 ended_eos: true
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the exit result first, then check the error before you convert the program again.
+tokens: 39 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: each worker holds one counter and the two threads add to the same count, so the two workers can read the same tot
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a closure that returns a closure and returns the value it is absent.
+tokens: 37 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool gives true on the printed line.
+```rust
+fn main() {
+    let mut s = String::from("a");
+tokens: 48 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the program exits when the file is empty, so check the file and the parse.
+tokens: 39 specials: 0 ended_eos: true
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: a panic returns a bad value and returns a bad value, so return the end.
+tokens: 33 specials: 0 ended_eos: true
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the loop prints the last item and the last item stays unit. the loop prints the last item and the next pass 
+tokens: 48 specials: 0 ended_eos: false
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: the struct field holds two fields in the struct, so the struct reads three.
+```rust
+struct Pair {
+
+tokens: 48 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: the stdin prints the line and the line reads the text and the line reads the text and the text is cl
+tokens: 48 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the test may be a suite, so check the suite before you add it.
+tokens: 36 specials: 0 ended_eos: true
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a module is splitter for the module and the other contains, so keep it in the same
+tokens: 48 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: an unit for an export is a smaller type, so a reader can read the same c
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

@@ -1,0 +1,73 @@
+# probe models\runs\v16\model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, the standard is the export it and the bugs you wait.
+tokens: 43 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: glad the bug is the one that the same one is the start.
+tokens: 33 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a reference to the caller can read it, so the caller must be a copy of the start.
+tokens: 47 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: the map counts as a HashMap and the count of the stack.
+```rust
+use std::collections::HashMap;
+
+fn 
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler reads the same value and the second name is the same type that same simple run.
+tokens: 43 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+assistant: Shadow the value and the repair stays a stale for the repair stay.
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the two overflow adds the same value to the same type and the same type holds the same type.
+```
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a mutable slot is a value or a reference, so the compiler asks the same value.
+tokens: 35 specials: 0 ended_eos: true
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the program for the program first, then the program exits the program before the program ends.
+tokens: 42 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the two counts marked values into a second count, so the count reads two.
+```rust
+use std::sync
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a value of a closure that returns it is a plain star of the closure, so the closure can 
+tokens: 48 specials: 0 ended_eos: false
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool gives the text and the number reads true for the text.
+```rust
+fn main() {
+    let v: bool =
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/12 prompts answered with silence

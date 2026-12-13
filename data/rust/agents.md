@@ -440,8 +440,10 @@ does not claim is a defect in the row, and no gate will find it for you.
 A file is done when it has `target_rows` rows and all of these hold:
 
 - `validate` exits 0, with no errors and no unexplained warnings.
-- `check-rust` passes on the whole file: every block fmt clean,
-  warnings-denied clean, clippy clean, zero allow blocks.
+- Every block passed the append gate when its row landed: fmt clean,
+  warnings-denied clean, clippy clean, zero allow blocks. `check-rust`
+  on the whole file re-runs that sweep if you want one; the door already
+  refused any row whose code failed.
 - Every block runs, and its output is what the prose says it is.
 - No exact duplicates and no near duplicates: 3-shingle Jaccard
   similarity below 0.40 against every other row, checked at append.

@@ -60,6 +60,11 @@ cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_ex
   no BOM. `validate` tolerates CRLF on read; `add` always writes LF.
   (Synth2's `\r\r\r\r\n` append defect is deliberately not copied.)
 
+`validate` compiles a row only when it has a separate `code` field
+(rustfmt + rustc `-D warnings`). Fenced blocks are compiled by the
+append gate, so a corpus-wide `validate` stays fast even at 25k Rust
+rows.
+
 ## add: the one door
 
 Input batch formats: a JSON array, `{"rows": [...]}`, a single object,
@@ -112,14 +117,19 @@ that `validate` would fail — fix the corpus first, never dilute.
   words/flags (`command-line`, `--force`) are content, not dashes.
 - `difficulty_mix` / `intent_skew`: per-file mix drift (targets in
   agents.md §8: near 3/3/2 easy/medium/hard, intents near even).
-- `rust_no_fence`: a `rust_examples` row with no fenced block for
-  `check-rust` to gate.
+- `rust_no_fence`: a `rust_examples` row with no fenced block for the
+  append gate to compile.
 - `empty_categories`: scaffold summary (one line, however many files).
 
 Hand-read every warning before acting on it. A finder firing on
 thousands of rows is a finder to tighten, not a corpus to rewrite.
 
 ## check-rust and gate
+
+`add` already gates the code it lands (see above), so `check-rust` is
+not part of the landing path. It stays for two jobs: an ad-hoc sweep of
+files, and a direct curation patch that bypasses the door. Its `--run`
+flag is the only tool here that executes a snippet.
 
 `check-rust` takes `.rs` files, `.jsonl` files (it extracts fenced
 ` ```rust ` blocks and `code` fields from turn text), or directories

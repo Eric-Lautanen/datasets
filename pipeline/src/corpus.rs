@@ -18,7 +18,7 @@ use crate::validate::{
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone)]
 pub struct CorpusRow {
@@ -574,52 +574,105 @@ pub fn serialize_row(row: &Row) -> String {
     json::stringify(&Value::Obj(pairs))
 }
 
-/// RAII lock file, synth2-style stale break at 120s. It lives in the
-/// temp dir, never in english/: agents.md allows no extra files there.
+/// Prefix of the error a writer gets when it cannot get the lock in time.
 pub const ERR_LOCKED_PREFIX: &str = "corpus locked: ";
+
+/// How long a writer waits for the corpus lock before giving up. Long
+/// enough that a batch queued behind a slow append still lands, short
+/// enough that a wedged holder does not hang a session forever.
+pub const LOCK_WAIT: Duration = Duration::from_secs(600);
+
+/// How often a waiting writer re-checks the lock.
+const LOCK_POLL: Duration = Duration::from_millis(250);
 
 pub struct LockGuard {
     file: std::fs::File,
 }
 
+/// One OS advisory lock per corpus directory, hashed into a temp name,
+/// so concurrent adds serialize while independent corpora never block
+/// each other. The lock lives in the temp dir, never in `english/`:
+/// agents.md allows no extra files there. The OS releases the lock when
+/// the holder dies, so no stale-break logic is needed and a live holder
+/// cannot be stolen from.
+fn lock_path(dir: &Path) -> PathBuf {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut hasher = DefaultHasher::new();
+    canonical.hash(&mut hasher);
+    std::env::temp_dir().join(format!(
+        "datasets-pipeline-add-{:016x}.lock",
+        hasher.finish()
+    ))
+}
+
 impl LockGuard {
+    /// Acquire the lock, waiting for any current holder to finish.
+    ///
+    /// The wait is the point. A fail-fast lock forces every caller to
+    /// invent its own retry loop, and those loops then race each other
+    /// for the same lock: the lander slept 15s, `scrape` slept 10s, and
+    /// ad hoc shell loops slept on their own schedule. Blocking here
+    /// serializes every writer through one implementation instead, so
+    /// queueing a batch needs no cooperation between agents.
     pub fn acquire(dir: &Path) -> Result<LockGuard, String> {
-        // One OS advisory lock per corpus directory (hashed into the
-        // temp name), so concurrent adds serialize while independent
-        // corpora never block each other. The OS releases the lock
-        // when the holder dies, so no stale-break logic is needed
-        // and a live holder can never be stolen from.
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut hasher = DefaultHasher::new();
-        canonical.hash(&mut hasher);
-        let path = std::env::temp_dir().join(format!(
-            "datasets-pipeline-add-{:016x}.lock",
-            hasher.finish()
-        ));
+        LockGuard::acquire_within(dir, LOCK_WAIT)
+    }
+
+    /// Acquire with an explicit wait, for callers that must give up.
+    pub fn acquire_within(dir: &Path, wait: Duration) -> Result<LockGuard, String> {
+        let path = lock_path(dir);
+        // No truncate on open: a waiting writer must never wipe the
+        // holder's pid line, or the lock cannot name its holder at
+        // exactly the moment someone needs to know who that is. The
+        // stale line is cleared once we actually hold the lock.
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .open(&path)
             .map_err(|e| format!("cannot open lock {}: {e}", path.display()))?;
-        match f.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(format!(
-                    "{ERR_LOCKED_PREFIX}{} is locked (another pipeline add is running)",
-                    path.display()
-                ));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("cannot lock {}: {e}", path.display()));
+        let deadline = Instant::now() + wait;
+        loop {
+            match f.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        // The holder line is best effort: on Windows an
+                        // exclusive lock also blocks reads through other
+                        // handles, so it is often unreadable while the
+                        // lock is live. It is still worth printing when
+                        // it can be read, and worth writing for the
+                        // post-crash case.
+                        let holder = std::fs::read_to_string(&path)
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let holder = match holder {
+                            Some(pid) => format!(" (last holder: {pid})"),
+                            None => String::new(),
+                        };
+                        return Err(format!(
+                            "{ERR_LOCKED_PREFIX}{} stayed locked for {}s{holder} (another pipeline add is running)",
+                            path.display(),
+                            wait.as_secs()
+                        ));
+                    }
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!("cannot lock {}: {e}", path.display()));
+                }
             }
         }
         let secs = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        // We own the lock now, so the previous holder's line is stale.
+        let _ = f.set_len(0);
+        let _ = f.seek(SeekFrom::Start(0));
         let _ = writeln!(f, "{} {secs}", std::process::id());
         Ok(LockGuard { file: f })
     }
@@ -952,9 +1005,10 @@ pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), Str
 
 #[cfg(test)]
 mod tests {
-    use super::near_dup_pairs;
+    use super::{near_dup_pairs, LockGuard, ERR_LOCKED_PREFIX};
     use crate::validate::jaccard_similarity;
     use std::collections::BTreeSet;
+    use std::time::Duration;
 
     fn set(words: &[&str]) -> BTreeSet<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -991,5 +1045,31 @@ mod tests {
             }
             assert_eq!(got, want, "threshold {threshold}");
         }
+    }
+
+    #[test]
+    fn lock_serializes_writers_and_names_its_holder() {
+        let dir = std::env::temp_dir().join(format!("pipeline-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir for lock test");
+        let held = LockGuard::acquire_within(&dir, Duration::from_millis(500)).expect("first lock");
+        // A second writer must not get in while the first guard is alive.
+        let blocked = LockGuard::acquire_within(&dir, Duration::from_millis(150));
+        let err = match blocked {
+            Ok(_) => panic!("second acquire should have waited, not succeeded"),
+            Err(e) => e,
+        };
+        assert!(
+            err.starts_with(ERR_LOCKED_PREFIX),
+            "unexpected error: {err}"
+        );
+        // The holder pid is deliberately not asserted: on Windows the
+        // live lock blocks reads through other handles, so the line is
+        // only printable when the platform allows it.
+        drop(held);
+        // Once released, the same wait succeeds.
+        let second = LockGuard::acquire_within(&dir, Duration::from_millis(500));
+        assert!(second.is_ok(), "acquire after release should succeed");
+        drop(second);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

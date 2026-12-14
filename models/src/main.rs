@@ -224,11 +224,14 @@ fn emit_held_points(
     step_no: usize,
     epoch_start_step: usize,
     next_frac: &mut usize,
+    probe_wall: &mut f64,
 ) {
     while *next_frac < ctx.fracs.len()
         && step_no.saturating_sub(epoch_start_step) >= ctx.frac_steps[*next_frac]
     {
+        let probe_start = Instant::now();
         let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held);
+        *probe_wall += probe_start.elapsed().as_secs_f64();
         println!(
             "held_point epoch {} frac {:.2} step {} heldout_macro {:.6}",
             epoch + 1,
@@ -407,6 +410,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     let mut last_lr = lr_peak;
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
+    let mut probe_wall = 0.0f64;
     let run_start = Instant::now();
 
     for epoch in 0..epochs {
@@ -452,7 +456,14 @@ fn cmd_train(cli: &Cli) -> i32 {
                     fracs: &fracs,
                     frac_steps: &frac_steps,
                 };
-                emit_held_points(&ctx, epoch, step_no, epoch_start_step, &mut next_frac);
+                emit_held_points(
+                    &ctx,
+                    epoch,
+                    step_no,
+                    epoch_start_step,
+                    &mut next_frac,
+                    &mut probe_wall,
+                );
             }
             let chunk = &order[start..(start + bsz).min(order.len())];
             let mut grads = model::zero_grads(&cfg);
@@ -551,11 +562,20 @@ fn cmd_train(cli: &Cli) -> i32 {
                 fracs: &fracs,
                 frac_steps: &frac_steps,
             };
-            emit_held_points(&ctx, epoch, step_no, epoch_start_step, &mut next_frac);
+            emit_held_points(
+                &ctx,
+                epoch,
+                step_no,
+                epoch_start_step,
+                &mut next_frac,
+                &mut probe_wall,
+            );
         }
         run_seq_tokens += epoch_seq_tokens;
         run_target_tokens += epoch_tokens;
+        let held_start = Instant::now();
         let held_loss = heldout_macro(&params, &cfg, &held);
+        probe_wall += held_start.elapsed().as_secs_f64();
         let train_loss = if epoch_tokens > 0 {
             epoch_loss / epoch_tokens as f32
         } else {
@@ -578,13 +598,18 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     }
     let wall_s = run_start.elapsed().as_secs_f64();
+    // Heldout evaluations are serial and independent of --workers; report
+    // them separately so throughput arms compare training time, not eval.
+    let train_wall_s = (wall_s - probe_wall).max(1e-9);
     println!(
-        "run_stats wall_s {:.3} steps {} seq_tokens {} target_tokens {} tokens_per_sec {:.1}",
+        "run_stats wall_s {:.3} train_wall_s {:.3} eval_wall_s {:.3} steps {} seq_tokens {} target_tokens {} tokens_per_sec {:.1}",
         wall_s,
+        train_wall_s,
+        probe_wall,
         step_no,
         run_seq_tokens,
         run_target_tokens,
-        run_seq_tokens as f64 / wall_s.max(1e-9)
+        run_seq_tokens as f64 / train_wall_s
     );
     if held.is_empty() {
         // No heldout signal to select on: _best mirrors _final so

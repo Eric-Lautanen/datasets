@@ -1,0 +1,123 @@
+# probe models/runs/v18/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I have a short note, so I can book the star.
+tokens: 29 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: a fixed fix is the same time you meant, so check the shape.
+tokens: 35 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a value that owns the value is a value, so the caller can change it.
+tokens: 36 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: a map map walks each word in a hash slot, so the count of the pairs and the map stays safe.
+`
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler implements the same value as a variable, so the compiler can see which one it read
+tokens: 48 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the variables print on the printed line.
+```rust
+fn main() {
+    let v = [1u8, 2,
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: a cast to overflow gives the same value as a negative value, so the sum is a negative number.
+```rust
+fn main(
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: rust binding is a mutable reference, so the compiler can change the same value.
+```rust
+fn main() {
+    let mut n
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the exit code first, then the program path, so the program can stop the run.
+tokens: 33 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the first thread keeps the two threads and the second thread gives the same count in order.
+```rust
+use std::sync::{
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a value that captured values are a value, so the caller can change the value.
+tokens: 43 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool parsed text and the value reads true on the line.
+```rust
+fn main() {
+    let v =
+tokens: 48 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the program exits with the program handle, so check the file and the program read.
+tokens: 34 specials: 0 ended_eos: true
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: return a Result with a Result, and the caller can return a bad input and the error is exact.
+```rust
+tokens: 48 specials: 0 ended_eos: false
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the loop prints the last item in the loop, so the print shows the last item.
+tokens: 36 specials: 0 ended_eos: true
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: the Display impl joins the struct with the same type, so the print shows the two fields and the caller can call it.
+`
+tokens: 48 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: the print call prints the line and the print prints the stdin line.
+```rust
+fn main() {
+    let text 
+tokens: 48 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the test passes the suites, so check the suite.
+tokens: 28 specials: 0 ended_eos: true
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a module that splits is fine if the code is easy to read it, so keep the data.
+tokens: 48 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: the program is a type that is not a type, so the compiler can use it without a method.
+```
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

@@ -1,0 +1,123 @@
+# probe models/runs/v18/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=20
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I have a short note and I will be touched.
+tokens: 29 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: the thing is the same name and the rest of the second.
+tokens: 33 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow borrows the value and a borrow inside the value, so the compiler sees the value and the borrow stays exact
+tokens: 48 specials: 0 ended_eos: false
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: the map map holds 3 keys in the text.
+```rust
+use std::collections::HashMap;
+
+fn main() {
+    let mut 
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler can be stored in the same variable, so the compiler sees the value and the compiler reads the caller.
+tokens: 48 specials: 0 ended_eos: false
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the variable shadow shadow shadow is the same number and the number is 
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: add a compiled value to the same value and the total of the silent.
+```rust
+fn 
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: the compiler replaces the value to the same type, so the compiler knows the value is a bound.
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the program first, then the program that never runs the program and the program stays local.
+tokens: 39 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the iterator borrows the same count and returns the same count in the same list.
+```rust
+use std::sync::{Arc, Mutex
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure takes the value and returns the value that completion is a charger.
+```rust
+tokens: 48 specials: 0 ended_eos: false
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the bool parses the bool and returns true for the number.
+```rust
+fn main() {
+    let ok = "
+tokens: 48 specials: 0 ended_eos: false
+
+## 13
+prompt: the file I write is empty when the program exits.
+assistant: the program exits the program at the end, so the program is not free. check the file before you run
+tokens: 48 specials: 0 ended_eos: false
+
+## 14
+prompt: should I return a Result here, or panic?
+assistant: return a Result error and a Result result is explicit, so the caller can be ready.
+```
+tokens: 48 specials: 0 ended_eos: false
+
+## 15
+prompt: my loop prints nothing for the last item.
+assistant: the loop prints the last item of the loop, so the loop runs after the loop ends.
+```rust
+fn main() {
+
+tokens: 48 specials: 0 ended_eos: false
+
+## 16
+prompt: show a Display impl for a struct with two fields.
+assistant: the Display impl parameter holds both fields of the struct, so the print reads the whole value.
+```rust
+struct P
+tokens: 48 specials: 0 ended_eos: false
+
+## 17
+prompt: how do I read one line from stdin and print it back?
+assistant: the print call prints the text as a number, so the print shows the stdin and the line stays out.
+```
+tokens: 48 specials: 0 ended_eos: false
+
+## 18
+prompt: the test passes alone but fails in the suite.
+assistant: the test passes the suit state, so the test runs on the same value.
+tokens: 31 specials: 0 ended_eos: true
+
+## 19
+prompt: is it worth splitting this into a module yet?
+assistant: a split is a module that is a decorgount of the module, so the module stays in 
+tokens: 48 specials: 0 ended_eos: false
+
+## 20
+prompt: what does std-only mean for what I can use?
+assistant: the compiler capture the same value and the compiler can be a value that is not a missing.
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/20 prompts answered with silence

@@ -114,6 +114,7 @@ cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
   --rows tmp/batch.jsonl --by <your-name>
 # check-rust is for ad-hoc files and direct patches; add already gated code
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
+cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust --top 10
 cargo run --manifest-path pipeline/Cargo.toml -- gate
 
 # build a training run / probe a checkpoint
@@ -135,7 +136,11 @@ frequencies and repeated n-grams for a corpus. It is gitignored and
 regenerated on demand:
 `pipeline vocab --english data/<lane> --out reports/vocab_<lane>.csv --top 500 --ngram 5`.
 Read it before writing rows: the ngram rows show saturated frames to
-avoid, the word rows show what is already common.
+avoid, the word rows show what is already common. `pipeline atlas` is the
+per-category counterpart: it ranks where to add rows (`add_priority`) and
+where to edit them (`clean_priority`), with `--breakdown` folding in
+heldout loss and `--detail` naming individual rows. It is a finder, not a
+verdict; see `pipeline/README.md`.
 
 ## Method (from DBllm synth1 + synth2, measured there)
 

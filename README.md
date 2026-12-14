@@ -13,11 +13,12 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus on disk: English 50,046 rows, Rust 26,141 rows (76,187 total). v17 prepared 62,106 rows (57,753 train / 4,353 heldout by content-component hash), 9.51M train tokens, vocab 1024, thinking masked as context.
-- Model v17: vocab 1024, d64 L8, 460,880 params, thinking masked as context, 48 epochs with cosine LR annealed to zero, on 62,106 prepared rows (57,753 train / 4,353 heldout, 9.51M train tokens). Best heldout 1.0822 (epoch 44); final epoch 48 1.0833, train loss 0.8520. Small late drift, 0.0011 up from the best, so epoch 44 is the checkpoint. Breakdown: en 1.2629 (n=2848), rs 0.7402 (n=1505) — v16 was en 1.3688, rs 0.8016.
-- Weakest v17 heldout categories: en/regex 1.6426, en/greeting 1.5539, en/edge_cases 1.5473, en/apology 1.5158, en/troubleshooting 1.5093; strongest rs/bit_manipulation 1.1008 is the worst Rust category.
-- Probe (v17 best, 20-prompt file, 48-token cap): 0/20 empty, 0 specials, 9/20 ended EOS; borrow, mut and closure prompts now answer in one sentence and stop, but code prompts still run to the cap mid-fence. Not coherent yet.
-- Next: v18 runs `prepare --vocab auto` on the grown corpus, which should pick vocab 2048 (d64 L8, about 526k params). Loss is not comparable across that switch.
+- Corpus on disk: English 56,402 rows, Rust 30,496 rows (86,898 total). v18 prepared 76,371 rows (71,041 train / 5,330 heldout by content-component hash), 10.75M train tokens, vocab 1536 picked by auto, thinking masked as context.
+- Model v18: vocab 1536, d64 L8, 493,648 params, thinking masked as context, 48 epochs with cosine LR annealed to zero. Best heldout 1.1719 (epoch 47); final epoch 48 1.1720, train loss 0.9101. Loss is not comparable to v17 (vocab 1024, 460,880 params): the heldout mix moved to n=3494 english / n=1836 rust.
+- Breakdown v18: en 1.3887 (n=3494), rs 0.7593 (n=1836) — v17 was en 1.2629 (n=2848), rs 0.7402 (n=1505).
+- Weakest v18 heldout categories: en/edge_cases 1.6527, en/clarification 1.6460, en/assumptions 1.6289, en/regex 1.6246, en/greeting 1.6141; worst Rust is rs/bit_manipulation 1.1408, as in v17. 110 english and 106 rust categories scored.
+- Probe (v18 best, 20-prompt file, 48-token cap): 0/20 empty, 0 specials, 8/20 ended EOS (v17 was 9/20). Answers use the prompt nouns and stop on short turns, but they are still loose and say little; code prompts run to the cap inside the fence. Not coherent yet.
+- Next: loss was still falling at epoch 48 (1.1725 at epoch 44, 1.1719 at 47), so v18 was short of data, not of steps. Keep the corpus growing, then rerun `prepare --vocab auto` and train longer.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

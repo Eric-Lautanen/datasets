@@ -460,3 +460,66 @@ fn check_rust_fmt_and_compile() {
     assert!(out.contains("rustfmt"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn atlas_reports_rankings_and_writes_both_csvs() {
+    let dir = temp_project("atlas");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    let (code, out) = run(&dir, &["init"]);
+    assert_eq!(code, 0, "{out}");
+    write(&dir.join("batch.json"), BATCH);
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "greeting", "--rows", "batch.json"],
+    );
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out) = run(
+        &dir,
+        &[
+            "atlas",
+            "--out",
+            "atlas.csv",
+            "--detail",
+            "atlas_rows.csv",
+            "--top",
+            "2",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("add next (add_priority)"), "{out}");
+    assert!(out.contains("clean first (clean_priority)"), "{out}");
+    assert!(out.contains("no --breakdown"), "{out}");
+
+    let csv = std::fs::read_to_string(dir.join("atlas.csv")).expect("read atlas csv");
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 3, "{csv}");
+    assert!(
+        lines[0].starts_with("domain,category,group,weight"),
+        "{csv}"
+    );
+    assert!(lines[0].contains("add_priority,clean_priority"), "{csv}");
+    assert!(lines.iter().any(|l| l.starts_with("en,greeting,")), "{csv}");
+    assert!(lines.iter().any(|l| l.starts_with("en,terminal,")), "{csv}");
+
+    let detail = std::fs::read_to_string(dir.join("atlas_rows.csv")).expect("read detail csv");
+    assert!(
+        detail.starts_with("id,category,intent,difficulty"),
+        "{detail}"
+    );
+    assert_eq!(detail.lines().count(), 3, "{detail}");
+    assert!(detail.contains("en_greeting_000001"), "{detail}");
+
+    // A breakdown file folds heldout loss into the ranking.
+    write(
+        &dir.join("breakdown.txt"),
+        "en/greeting loss=1.5000 n=2\ndomain en loss=1.2000 n=2\n",
+    );
+    let (code, out) = run(&dir, &["atlas", "--breakdown", "breakdown.txt"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("domain en loss=1.2000"), "{out}");
+    assert!(!out.contains("no --breakdown"), "{out}");
+    assert!(out.contains("1 breakdown categories"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

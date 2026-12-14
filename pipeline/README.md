@@ -17,6 +17,8 @@ pipeline add --category SLUG --rows FILE [--english DIR] [--by NAME] [--dry-run]
 pipeline init [--english DIR]
 pipeline status [--english DIR]
 pipeline next [--english DIR] [--top N]
+pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
+               [--breakdown FILE] [--top N] [--ngram N]
 pipeline check-rust PATH... [--edition 2021]
 pipeline gate
 ```
@@ -28,6 +30,7 @@ Run from the repo root, e.g.:
 ```bash
 cargo run --manifest-path pipeline/Cargo.toml -- validate
 cargo run --manifest-path pipeline/Cargo.toml -- status
+cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust --top 10
 cargo run --manifest-path pipeline/Cargo.toml -- add --category terminal --rows batch.json --by ember-4821
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_examples.jsonl
 ```
@@ -135,6 +138,93 @@ dry run reports a false pass.
 Hand-read every warning before acting on it. A finder firing on
 thousands of rows is a finder to tighten, not a corpus to rewrite.
 
+## atlas: the measurement door (read-only)
+
+`atlas` never writes a corpus row, never edits a category file, and never
+runs a compiler. It is the map a seeder reads **before** choosing a
+category: one row of numbers per category, plus an optional row-level
+detail file. `next` answers "which file is thinnest"; `atlas` answers
+"which file is thin *and* weak *and* has fresh angles left", and separately
+"which file should be cleaned rather than grown".
+
+```bash
+# human-readable rankings, both lanes
+cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust --top 10
+cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/english --top 10
+
+# full CSV, row-level detail, and heldout loss folded in
+cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust \
+  --out reports/atlas_rust.csv --detail reports/atlas_rust_rows.csv \
+  --breakdown models/runs/v18/breakdown.txt --ngram 5 --top 10
+```
+
+`--breakdown FILE` takes the plain text output of
+`model eval --ckpt ... --data ... --breakdown`, whose lines are
+`<domain>/<category> loss=<float> n=<int>` and
+`domain <domain> loss=<float> n=<int>`. Without it, `heldout_loss`,
+`loss_excess` and the loss term of `add_priority` are inactive, and atlas
+says so on stdout. `--out` writes the category CSV, `--detail` writes one
+line per corpus row. `--ngram N` (default 5, >= 2) sets the repeated-frame
+window.
+
+### What the category CSV measures
+
+| columns | meaning |
+|---|---|
+| `domain,category,group,weight,rows,target,deficit,pct_target` | coverage against `categories.json` |
+| `chars,words,mean_prose_words` | volume; prose words exclude fenced code |
+| `thinking_pct,fence_pct` | share of rows with `thinking`, with a rust fence |
+| `opener_top_pct,opener_top_frame` | most common first-two-word user opener and its share |
+| `zero_overlap_pct,repeated_reply_pct` | echo-gap rate over exchanges; duplicate assistant replies |
+| `easy_pct,medium_pct,hard_pct,intent_max_pct` | difficulty and intent mix drift |
+| `novelty_pct` | mean share of a row's 3-shingles that appear in no other row of that category (same shingles as the dedup gate) |
+| `ngram_repeat_pct` | share of N-gram windows repeated inside the category |
+| `heldout_loss,heldout_n,loss_excess` | from `--breakdown`; excess is over the domain mean |
+| `add_priority,clean_priority` | the two rankings below |
+
+`novelty_pct` is the "are there fresh angles left" number: a category
+where most shingles are already shared is one where new rows will be
+refused or will teach nothing. `ngram_repeat_pct` is the saturated-frame
+number the 5-gram report only hints at.
+
+### The two scores (finders, not verdicts)
+
+Every term is clamped to `[0,1]`, so each score is a 0..100 number whose
+weights can be read off the formula. All inputs are emitted as their own
+columns, so a score can be argued with instead of trusted.
+
+```
+add_priority = 100 * (0.50 * deficit_norm * weight / 1.3
+                    + 0.30 * loss_norm
+                    + 0.20 * novelty_pct/100)
+clean_priority = 100 * (0.35 * voice_debt + 0.25 * opener_debt
+                      + 0.25 * saturation + 0.15 * mix_debt)
+
+deficit_norm  = clamp(deficit / target)
+loss_norm     = clamp(loss_excess / (0.30 * domain_mean))   # 0 without --breakdown
+voice_debt    = clamp((zero_overlap_rate - zero_overlap_ceiling) / 0.30)
+opener_debt   = clamp((opener_top_rate - opener_share_ceiling) / 0.30)
+saturation    = clamp(ngram_repeat_pct / 100)
+mix_debt      = clamp((difficulty_dev + intent_skew) / 2)
+```
+
+`difficulty_dev` is the summed absolute deviation from 3/8, 3/8, 2/8,
+halved; `intent_skew` is the largest intent share measured against an even
+split. `--top N` only caps the printed rankings, never the CSV.
+
+A high `add_priority` means "write new rows here". A high
+`clean_priority` means "read and edit rows here" — use `--detail` and
+filter on `zero_overlap=1`, `repeated_reply=1`, `row_novelty_pct` near
+zero, or a dominant `opener_frame`. Do not fix a metric by padding with
+near-copies: the append gate will refuse them, and the atlas will show the
+saturation rise. Hand-read every warning before acting, exactly as with
+`validate`.
+
+The atlas is a single pass over the loaded corpus. Shingle, N-gram,
+reply and opener counts are grouped per category in hash maps; there is
+no corpus-wide pairwise comparison, so it stays usable as `validate`'s
+near-dup law approaches its O(n squared) limit.
+
 ## check-rust and gate
 
 `add` already gates the code it lands (see above), so `check-rust` is
@@ -170,6 +260,7 @@ pipeline/
   src/json.rs       strict JSON parser/serializer (Rust standard library only)
   src/categories.rs categories.json contract + rules
   src/validate.rs   row law + quality finders + sketch/shingles
+  src/atlas.rs      read-only per-category measurement + row-level detail
   src/corpus.rs     corpus load, corpus-wide checks, lock, add door
   src/rust_check.rs rustfmt/rustc checks for .rs + jsonl fences
   tests/cli.rs      end-to-end CLI tests (temp fixtures)
@@ -220,7 +311,7 @@ not per model run.
 
 ## Status
 
-v1 done: validate/add/init/status/next/check-rust/check-voice/gate,
+v1 done: validate/add/init/status/next/atlas/check-rust/check-voice/gate,
 unit + CLI tests green under `cargo test`. Multi-dataset:
 `id_prefix`, `fence_required`, `std_only`, and the code-field rules
 all come from each dataset's `categories.json` (the data/english

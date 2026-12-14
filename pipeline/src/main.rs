@@ -6,9 +6,11 @@
 //!   init      create empty <category>.jsonl files from categories.json
 //!   status    row counts vs targets
 //!   next      biggest deficits first (where the next rows belong)
+//!   atlas     read-only per-category measurement (where to add, where to clean)
 //!   check-rust  rustfmt + rustc -D warnings on .rs files / jsonl fences
 //!   gate      house gate for this crate: fmt + clippy strict + tests
 
+mod atlas;
 mod categories;
 mod corpus;
 mod freshness;
@@ -30,6 +32,8 @@ usage:
   pipeline init [--english DIR]
   pipeline status [--english DIR]
   pipeline next [--english DIR] [--top N]
+  pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
+                 [--breakdown FILE] [--top N] [--ngram N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
   pipeline check-voice [--english DIR]
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
@@ -79,7 +83,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
             | "--edition" | "--run-timeout" | "--repos-root" | "--repo" | "--max-lines"
-            | "--generated-dir" | "--out" | "--ngram" => {
+            | "--generated-dir" | "--out" | "--ngram" | "--detail" | "--breakdown" => {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} needs a value"))?;
@@ -307,6 +311,128 @@ fn cmd_status(cli: &Cli, next_only: bool) -> i32 {
         return 1;
     }
     0
+}
+
+/// Read-only corpus measurement. Prints the two rankings a seeder needs
+/// and optionally writes the full CSV plus a row-level detail file.
+fn cmd_atlas(cli: &Cli) -> i32 {
+    let ngram: usize = match cli.flags.get("ngram") {
+        Some(s) => match s.parse() {
+            Ok(n) if n >= 2 => n,
+            _ => {
+                eprintln!("--ngram {s:?} must be a number >= 2");
+                return 2;
+            }
+        },
+        None => 5,
+    };
+    let opts = atlas::Opts {
+        dir: cli.english.clone(),
+        out: cli.flags.get("out").map(PathBuf::from),
+        detail: cli.flags.get("detail").map(PathBuf::from),
+        breakdown: cli.flags.get("breakdown").map(PathBuf::from),
+        top: cli.top,
+        ngram,
+    };
+    let report = match atlas::run(&opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+
+    let mut adds: Vec<&atlas::CatStat> = report.cats.iter().collect();
+    adds.sort_by(|a, b| {
+        b.add_priority
+            .total_cmp(&a.add_priority)
+            .then_with(|| a.category.cmp(&b.category))
+    });
+    let mut cleans: Vec<&atlas::CatStat> = report.cats.iter().collect();
+    cleans.sort_by(|a, b| {
+        b.clean_priority
+            .total_cmp(&a.clean_priority)
+            .then_with(|| a.category.cmp(&b.category))
+    });
+
+    println!(
+        "atlas {}: {} categories, {} rows, {} load errors, {} load warnings, {} breakdown categories, {}-grams",
+        cli.english.display(),
+        report.cats.len(),
+        report.total_rows,
+        report.load_errors,
+        report.load_warnings,
+        report.breakdown_hits,
+        ngram
+    );
+    if opts.breakdown.is_none() {
+        println!(
+            "note: no --breakdown FILE; loss_excess and the loss term of add_priority are inactive"
+        );
+    } else {
+        for (d, loss) in &report.domain_loss {
+            println!("domain {d} loss={loss:.4}");
+        }
+    }
+    println!("-- add next (add_priority) --");
+    for c in adds.iter().take(opts.top) {
+        println!(
+            "{:<26} add {:>5.1}  deficit {:>4}  novelty {:>5.1}%  heldout {}  zero_overlap {:>4.1}%",
+            c.category,
+            c.add_priority,
+            c.deficit,
+            c.novelty_pct,
+            match c.heldout_loss {
+                Some(l) => format!("{l:.4}"),
+                None => "-".to_string(),
+            },
+            c.zero_overlap_pct
+        );
+    }
+    println!("-- clean first (clean_priority) --");
+    for c in cleans.iter().take(opts.top) {
+        println!(
+            "{:<26} clean {:>5.1}  zero_overlap {:>5.1}%  opener {:>5.1}%  ngram_repeat {:>5.1}%  repeated {:>4.1}%",
+            c.category,
+            c.clean_priority,
+            c.zero_overlap_pct,
+            c.opener_top_pct,
+            c.ngram_repeat_pct,
+            c.repeated_reply_pct
+        );
+    }
+
+    if let Some(path) = &opts.out {
+        let mut csv = String::from(atlas::HEADER);
+        csv.push('\n');
+        for c in &report.cats {
+            csv.push_str(&c.csv_row());
+            csv.push('\n');
+        }
+        if let Err(e) = std::fs::write(path, csv) {
+            eprintln!("cannot write {}: {e}", path.display());
+            return 1;
+        }
+        println!("wrote {}: {} categories", path.display(), report.cats.len());
+    }
+    if let Some(path) = &opts.detail {
+        let mut csv = String::from(atlas::DETAIL_HEADER);
+        csv.push('\n');
+        for r in &report.rows {
+            csv.push_str(&r.csv_row());
+            csv.push('\n');
+        }
+        if let Err(e) = std::fs::write(path, csv) {
+            eprintln!("cannot write {}: {e}", path.display());
+            return 1;
+        }
+        println!("wrote {}: {} rows", path.display(), report.rows.len());
+    }
+    if report.load_errors > 0 {
+        1
+    } else {
+        0
+    }
 }
 
 fn cmd_add(cli: &Cli) -> i32 {
@@ -583,6 +709,7 @@ fn run() -> i32 {
         "init" => cmd_init(&cli),
         "status" | "stats" => cmd_status(&cli, false),
         "next" => cmd_status(&cli, true),
+        "atlas" => cmd_atlas(&cli),
         "check-rust" => cmd_check_rust(&cli),
         "check-voice" => cmd_voice(&cli),
         "vocab" => cmd_vocab(&cli),

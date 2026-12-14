@@ -35,6 +35,17 @@ cargo clippy --manifest-path models/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path models/Cargo.toml
 ```
 
+### A/B instrumentation
+
+`model train` accepts `--held-fracs F[,F...]` (fractions of each epoch, in
+`(0,1]`; a full heldout macro is printed as `held_point ...` at each one) and
+`--max-steps N` (caps optimizer steps for fractional runs). Every `train` run
+prints a `run_stats wall_s ... tokens_per_sec ...` line. Together these let a
+single epoch yield a five-point heldout trajectory and a throughput number
+for the architecture A/B (`ARCHITECTURE_AB.md` §6.1) without changing default
+training behaviour — omitting `--held-fracs` keeps the old one-point-per-epoch
+output.
+
 ## Architecture (v1)
 
 - Decoder-only, tied input embedding/output head, RMSNorm residuals,

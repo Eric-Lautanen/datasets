@@ -16,6 +16,7 @@ use model::{Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const USAGE: &str = "\
 tiny-model (std-only gated DeltaNet)
@@ -25,6 +26,7 @@ usage:
                 [--thinking-target] [--held-ids FILE | --freeze-held]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
+              [--held-fracs F[,F...]] [--max-steps N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -181,6 +183,63 @@ fn heldout_macro(params: &Params, cfg: &Config, held: &[PackedExample]) -> f32 {
     }
 }
 
+/// Parse a comma-separated list of intra-epoch heldout fractions. Each
+/// fraction must be in (0, 1]; they are sorted so points are emitted in
+/// training order.
+fn parse_fracs(s: &str) -> Result<Vec<f32>, String> {
+    let mut out = Vec::new();
+    for part in s.split(',') {
+        let v: f32 = part
+            .trim()
+            .parse()
+            .map_err(|_| format!("--held-fracs {part:?} is not a number"))?;
+        if !v.is_finite() || v <= 0.0 || v > 1.0 {
+            return Err(format!("--held-fracs {v} must be in (0, 1]"));
+        }
+        out.push(v);
+    }
+    if out.is_empty() {
+        return Err("--held-fracs needs at least one fraction".to_string());
+    }
+    out.sort_by(|a, b| a.total_cmp(b));
+    Ok(out)
+}
+
+/// Immutable inputs to the intra-epoch heldout probe. Grouped in a
+/// struct to keep the emit function within clippy's argument limit.
+struct HeldCtx<'a> {
+    params: &'a Params,
+    cfg: &'a Config,
+    held: &'a [PackedExample],
+    fracs: &'a [f32],
+    frac_steps: &'a [usize],
+}
+
+/// Emit any heldout-probe points whose step boundary has been crossed.
+/// Each point is a full macro evaluation on the held set, so a one-epoch
+/// arm yields a five-point trajectory instead of a single end number.
+fn emit_held_points(
+    ctx: &HeldCtx<'_>,
+    epoch: usize,
+    step_no: usize,
+    epoch_start_step: usize,
+    next_frac: &mut usize,
+) {
+    while *next_frac < ctx.fracs.len()
+        && step_no.saturating_sub(epoch_start_step) >= ctx.frac_steps[*next_frac]
+    {
+        let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held);
+        println!(
+            "held_point epoch {} frac {:.2} step {} heldout_macro {:.6}",
+            epoch + 1,
+            ctx.fracs[*next_frac],
+            step_no,
+            loss
+        );
+        *next_frac += 1;
+    }
+}
+
 fn cmd_train(cli: &Cli) -> i32 {
     let data_s = match cli.req("data") {
         Ok(s) => s,
@@ -235,6 +294,23 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     };
     let seed: u64 = match cli.num("seed", 1u64) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let fracs: Vec<f32> = match cli.get("held-fracs") {
+        None => Vec::new(),
+        Some(s) => match parse_fracs(s) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        },
+    };
+    let max_steps: usize = match cli.num("max-steps", 0usize) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
@@ -321,13 +397,22 @@ fn cmd_train(cli: &Cli) -> i32 {
     );
     let mut adam = Adam::new(&cfg);
     let steps_per_epoch = train.len().div_ceil(bsz).max(1);
-    let total_steps = (steps_per_epoch * epochs).max(1);
+    let mut total_steps = (steps_per_epoch * epochs).max(1);
+    if max_steps > 0 {
+        total_steps = total_steps.min(max_steps);
+    }
     let warmup = (total_steps / 33).max(1);
     let mut step_no = 0usize;
     let mut best_held = f32::INFINITY;
     let mut last_lr = lr_peak;
+    let mut run_seq_tokens = 0usize;
+    let mut run_target_tokens = 0usize;
+    let run_start = Instant::now();
 
     for epoch in 0..epochs {
+        if step_no >= total_steps {
+            break;
+        }
         let mut order: Vec<usize> = (0..train.len()).collect();
         rng.shuffle(&mut order);
         // Length bucketing for the parallel batch path. Sequence lengths
@@ -344,8 +429,31 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
         let mut starts: Vec<usize> = (0..order.len()).step_by(bsz).collect();
         rng.shuffle(&mut starts);
-        let (mut epoch_loss, mut epoch_tokens) = (0.0f32, 0usize);
+        let epoch_start_step = step_no;
+        let epoch_steps = starts
+            .len()
+            .min(total_steps.saturating_sub(epoch_start_step));
+        let frac_steps: Vec<usize> = fracs
+            .iter()
+            .map(|&f| ((epoch_steps as f32) * f).ceil() as usize)
+            .collect();
+        let mut next_frac = 0usize;
+        let emit_points = !fracs.is_empty() && !held.is_empty();
+        let (mut epoch_loss, mut epoch_tokens, mut epoch_seq_tokens) = (0.0f32, 0usize, 0usize);
         for &start in &starts {
+            if step_no >= total_steps {
+                break;
+            }
+            if emit_points {
+                let ctx = HeldCtx {
+                    params: &params,
+                    cfg: &cfg,
+                    held: &held,
+                    fracs: &fracs,
+                    frac_steps: &frac_steps,
+                };
+                emit_held_points(&ctx, epoch, step_no, epoch_start_step, &mut next_frac);
+            }
             let chunk = &order[start..(start + bsz).min(order.len())];
             let mut grads = model::zero_grads(&cfg);
             if workers <= 1 {
@@ -360,6 +468,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                         model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n);
                     epoch_loss += ls;
                     epoch_tokens += cnt;
+                    epoch_seq_tokens += ex.ids.len();
                 }
             } else {
                 // Parallel accumulation: each worker owns a slice of
@@ -375,7 +484,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                         let batch_len = chunk.len();
                         handles.push(scope.spawn(move || {
                             let mut g = model::zero_grads(&cfg_ref);
-                            let (mut ls_sum, mut cnt_sum) = (0.0f32, 0usize);
+                            let (mut ls_sum, mut cnt_sum, mut seq_sum) = (0.0f32, 0usize, 0usize);
                             for &idx in grp {
                                 let ex = &train_ref[idx];
                                 let n = target_count(&ex.mask);
@@ -388,16 +497,18 @@ fn cmd_train(cli: &Cli) -> i32 {
                                 );
                                 ls_sum += ls;
                                 cnt_sum += cnt;
+                                seq_sum += ex.ids.len();
                             }
-                            (g, ls_sum, cnt_sum)
+                            (g, ls_sum, cnt_sum, seq_sum)
                         }));
                     }
                     for h in handles {
-                        let (g, ls, cnt) =
+                        let (g, ls, cnt, seq) =
                             h.join().map_err(|_| "worker thread panicked".to_string())?;
                         model::add_grads(&mut grads, &g);
                         epoch_loss += ls;
                         epoch_tokens += cnt;
+                        epoch_seq_tokens += seq;
                     }
                     Ok(())
                 });
@@ -432,6 +543,18 @@ fn cmd_train(cli: &Cli) -> i32 {
             last_lr = lr;
             adam.step(&mut params, &grads, lr, 0.01);
         }
+        if emit_points {
+            let ctx = HeldCtx {
+                params: &params,
+                cfg: &cfg,
+                held: &held,
+                fracs: &fracs,
+                frac_steps: &frac_steps,
+            };
+            emit_held_points(&ctx, epoch, step_no, epoch_start_step, &mut next_frac);
+        }
+        run_seq_tokens += epoch_seq_tokens;
+        run_target_tokens += epoch_tokens;
         let held_loss = heldout_macro(&params, &cfg, &held);
         let train_loss = if epoch_tokens > 0 {
             epoch_loss / epoch_tokens as f32
@@ -454,6 +577,15 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         }
     }
+    let wall_s = run_start.elapsed().as_secs_f64();
+    println!(
+        "run_stats wall_s {:.3} steps {} seq_tokens {} target_tokens {} tokens_per_sec {:.1}",
+        wall_s,
+        step_no,
+        run_seq_tokens,
+        run_target_tokens,
+        run_seq_tokens as f64 / wall_s.max(1e-9)
+    );
     if held.is_empty() {
         // No heldout signal to select on: _best mirrors _final so
         // downstream tooling always finds a best checkpoint.
@@ -1032,4 +1164,29 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_fracs;
+
+    #[test]
+    fn parse_fracs_sorts_and_keeps_valid_values() {
+        let got = match parse_fracs("0.75,0.1,0.5,0.25,1") {
+            Ok(v) => v,
+            Err(e) => panic!("valid fractions rejected: {e}"),
+        };
+        assert_eq!(got.len(), 5);
+        assert!((got[0] - 0.1).abs() < 1e-6);
+        assert!((got[1] - 0.25).abs() < 1e-6);
+        assert!((got[4] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_fracs_rejects_bad_values() {
+        assert!(parse_fracs("0").is_err());
+        assert!(parse_fracs("1.1").is_err());
+        assert!(parse_fracs("abc").is_err());
+        assert!(parse_fracs("").is_err());
+    }
 }

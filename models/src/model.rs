@@ -71,6 +71,9 @@ pub struct Config {
     /// 0 disables it; 4 is the B1 arm (Qwen4-style short conv). Weights are
     /// a fixed uniform average, so the arm adds no parameters.
     pub conv_k: usize,
+    /// Rows in the hashed bigram lookup table. 0 disables it; 192 is the
+    /// B7 arm, which keeps the parameter increase under 2%.
+    pub ngram_rows: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +95,7 @@ pub struct LayerParams {
 #[derive(Debug, Clone)]
 pub struct Params {
     pub emb: Vec<f32>,
+    pub ngram: Vec<f32>,
     pub layers: Vec<LayerParams>,
     pub final_norm: Vec<f32>,
 }
@@ -107,6 +111,7 @@ impl Params {
         let d = cfg.d;
         Params {
             emb: vec![0.0; cfg.vocab * d],
+            ngram: vec![0.0; cfg.ngram_rows * d],
             layers: (0..cfg.layers)
                 .map(|_| LayerParams {
                     wq: vec![0.0; d * d],
@@ -131,6 +136,7 @@ impl Params {
         let d = cfg.d as f32;
         let mut p = Params::zeros(cfg);
         fill(rng, &mut p.emb, 0.02);
+        fill(rng, &mut p.ngram, 0.02);
         let s_attn = 1.0 / d.sqrt();
         let s_ffn1 = (2.0 / (cfg.d + cfg.ffn) as f32).sqrt();
         let s_ffn2 = (2.0 / (cfg.ffn + cfg.d) as f32).sqrt();
@@ -157,7 +163,7 @@ impl Params {
     }
 
     pub fn count(&self) -> usize {
-        let mut n = self.emb.len() + self.final_norm.len();
+        let mut n = self.emb.len() + self.ngram.len() + self.final_norm.len();
         for l in &self.layers {
             n += l.wq.len()
                 + l.wk.len()
@@ -181,8 +187,16 @@ impl Params {
         path: &std::path::Path,
     ) -> Result<(), String> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"TMDL3\0");
-        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn, cfg.loops, cfg.conv_k] {
+        buf.extend_from_slice(b"TMDL4\0");
+        for v in [
+            cfg.vocab,
+            cfg.d,
+            cfg.layers,
+            cfg.ffn,
+            cfg.loops,
+            cfg.conv_k,
+            cfg.ngram_rows,
+        ] {
             buf.extend_from_slice(&(v as u32).to_le_bytes());
         }
         buf.extend_from_slice(&(tok.vocab.len() as u32).to_le_bytes());
@@ -196,6 +210,7 @@ impl Params {
             }
         };
         push(&self.emb, &mut buf);
+        push(&self.ngram, &mut buf);
         for l in &self.layers {
             push(&l.wq, &mut buf);
             push(&l.wk, &mut buf);
@@ -233,7 +248,8 @@ impl Params {
             Ok(s)
         };
         let magic = take(&mut pos, 6)?;
-        if magic != b"TMDL1\0" && magic != b"TMDL2\0" && magic != b"TMDL3\0" {
+        if magic != b"TMDL1\0" && magic != b"TMDL2\0" && magic != b"TMDL3\0" && magic != b"TMDL4\0"
+        {
             return Err("checkpoint bad magic".into());
         }
         let mut u32s = [0usize; 4];
@@ -241,7 +257,7 @@ impl Params {
             let b = take(&mut pos, 4)?;
             *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         }
-        let loops = if magic == b"TMDL2\0" || magic == b"TMDL3\0" {
+        let loops = if magic == b"TMDL2\0" || magic == b"TMDL3\0" || magic == b"TMDL4\0" {
             let b = take(&mut pos, 4)?;
             u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
         } else {
@@ -250,7 +266,7 @@ impl Params {
         if loops == 0 || loops > 8 {
             return Err(format!("checkpoint loop count {loops} is implausible"));
         }
-        let conv_k = if magic == b"TMDL3\0" {
+        let conv_k = if magic == b"TMDL3\0" || magic == b"TMDL4\0" {
             let b = take(&mut pos, 4)?;
             u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
         } else {
@@ -259,6 +275,15 @@ impl Params {
         if conv_k > 8 {
             return Err(format!("checkpoint conv width {conv_k} is implausible"));
         }
+        let ngram_rows = if magic == b"TMDL4\0" {
+            let b = take(&mut pos, 4)?;
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+        } else {
+            0
+        };
+        if ngram_rows > 4096 {
+            return Err(format!("checkpoint ngram rows {ngram_rows} is implausible"));
+        }
         let cfg = Config {
             vocab: u32s[0],
             d: u32s[1],
@@ -266,6 +291,7 @@ impl Params {
             ffn: u32s[3],
             loops,
             conv_k,
+            ngram_rows,
         };
         let ntok = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
         // Bound the header count before trusting it for allocation:
@@ -296,6 +322,7 @@ impl Params {
             Ok(v)
         };
         let emb = read_f32s(&mut pos, cfg.vocab * cfg.d)?;
+        let ngram = read_f32s(&mut pos, cfg.ngram_rows * cfg.d)?;
         let mut layers = Vec::new();
         for _ in 0..cfg.layers {
             let wq = read_f32s(&mut pos, cfg.d * cfg.d)?;
@@ -333,6 +360,7 @@ impl Params {
             cfg,
             Params {
                 emb,
+                ngram,
                 layers,
                 final_norm,
             },
@@ -446,6 +474,18 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
         s += x * y;
     }
     s
+}
+
+/// FNV-1a hash of the previous two token ids into the n-gram table.
+fn ngram_row(prev1: u32, prev2: u32, rows: usize) -> usize {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for word in [prev1, prev2] {
+        for b in word.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (h % rows as u64) as usize
 }
 
 /// Reverse the fixed k-tap causal average: token t fed conv outputs at
@@ -872,6 +912,17 @@ pub fn forward_sequence(
     for t in 0..t_len {
         let id = tokens[t] as usize;
         h.copy_from_slice(&params.emb[id * d..(id + 1) * d]);
+        if cfg.ngram_rows > 0 {
+            let prev1 = if t >= 1 { tokens[t - 1] } else { 0 };
+            let prev2 = if t >= 2 { tokens[t - 2] } else { 0 };
+            let row = ngram_row(prev1, prev2, cfg.ngram_rows);
+            for (dst, g) in h
+                .iter_mut()
+                .zip(params.ngram[row * d..(row + 1) * d].iter())
+            {
+                *dst += *g;
+            }
+        }
         for l in 0..total_layers {
             let h_src: &[f32] = if k > 0 {
                 let hist = &mut conv_hist[l];
@@ -1221,6 +1272,17 @@ pub fn loss_and_grads(
             conv_backward_into(&mut dh, cfg.conv_k, d, t_len);
         }
     }
+    if cfg.ngram_rows > 0 {
+        let rows = cfg.ngram_rows;
+        for t in 0..t_len {
+            let prev1 = if t >= 1 { tokens[t - 1] } else { 0 };
+            let prev2 = if t >= 2 { tokens[t - 2] } else { 0 };
+            let row = ngram_row(prev1, prev2, rows);
+            for j in 0..d {
+                grads.ngram[row * d + j] += dh[t * d + j];
+            }
+        }
+    }
     for t in 0..t_len {
         let id = tokens[t] as usize;
         for i in 0..d {
@@ -1403,6 +1465,7 @@ pub struct GenState {
     pub states: Vec<Vec<f32>>,
     pub conv_hist: Vec<Vec<f32>>,
     pub conv_pos: usize,
+    pub last_tokens: [u32; 2],
 }
 
 impl GenState {
@@ -1420,6 +1483,7 @@ impl GenState {
                 Vec::new()
             },
             conv_pos: 0,
+            last_tokens: [0; 2],
         }
     }
 }
@@ -1429,6 +1493,16 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
     let d = cfg.d;
     let id = token as usize;
     let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
+    if cfg.ngram_rows > 0 {
+        let row = ngram_row(state.last_tokens[0], state.last_tokens[1], cfg.ngram_rows);
+        for (dst, g) in h
+            .iter_mut()
+            .zip(params.ngram[row * d..(row + 1) * d].iter())
+        {
+            *dst += *g;
+        }
+    }
+    state.last_tokens = [token, state.last_tokens[0]];
     let mut h_next = vec![0.0f32; d];
     let k = cfg.conv_k;
     let inv_k = if k > 0 { 1.0 / k as f32 } else { 0.0 };
@@ -1489,6 +1563,7 @@ mod tests {
             ffn: 16,
             loops: 1,
             conv_k: 0,
+            ngram_rows: 0,
         }
     }
 
@@ -1587,6 +1662,7 @@ mod tests {
                 ffn: 32,
                 loops: 1,
                 conv_k: 0,
+                ngram_rows: 0,
             };
             let mut rng = Rng::new(1);
             Params::init(&cfg, &mut rng).count()
@@ -1686,6 +1762,41 @@ mod tests {
         let (lm, _) = seq_loss(&probe, &cfg, &tokens, &mask);
         let numeric = (lp - lm) / (2.0 * eps) / n as f32;
         let analytic = grads.emb[idx];
+        assert!(
+            (numeric - analytic).abs() < 0.02,
+            "numeric {numeric} vs analytic {analytic}"
+        );
+    }
+
+    #[test]
+    fn ngram_gradient_check() {
+        let mut cfg = tiny_cfg();
+        cfg.ngram_rows = 64;
+        let mut rng = Rng::new(23);
+        let params = Params::init(&cfg, &mut rng);
+        let tokens = vec![1u32, 5, 7, 3, 9, 2, 4];
+        let mask = vec![0u32, 1, 1, 0, 1, 1, 1];
+        let (ls, n) = seq_loss(&params, &cfg, &tokens, &mask);
+        assert!(n > 0 && ls.is_finite());
+        let mut grads = zero_grads(&cfg);
+        let (ls2, _) = loss_and_grads(&params, &cfg, &tokens, &mask, &mut grads, 1.0 / n as f32);
+        assert!((ls - ls2).abs() < 1e-4, "{ls} vs {ls2}");
+        let idx = grads
+            .ngram
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let orig = params.ngram[idx];
+        let eps = 1e-3f32;
+        let mut probe = params.clone();
+        probe.ngram[idx] = orig + eps;
+        let (lp, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        probe.ngram[idx] = orig - eps;
+        let (lm, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        let numeric = (lp - lm) / (2.0 * eps) / n as f32;
+        let analytic = grads.ngram[idx];
         assert!(
             (numeric - analytic).abs() < 0.02,
             "numeric {numeric} vs analytic {analytic}"

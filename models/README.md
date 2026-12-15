@@ -59,6 +59,13 @@ average after every layer. Checkpoints use TMDL3 (one extra word for the
 conv width); older TMDL1/TMDL2 checkpoints still load with conv off. `--conv-k`
 cannot be combined with `--loops > 1`.
 
+`--ngram-rows N` (default 0 = off; 192 is the B7 arm) adds a hashed bigram
+lookup table to the input embedding, indexed by FNV-1a over the previous two
+token ids. Gradients scatter back into the table only, so the recurrent
+backward is unchanged. 192 rows at d64 add 12,288 params (+1.97%), keeping
+the arm within the ±2% param-match. Checkpoints use TMDL4; older headers load
+with the table disabled.
+
 ## Architecture (v1)
 
 - Decoder-only, tied input embedding/output head, RMSNorm residuals,

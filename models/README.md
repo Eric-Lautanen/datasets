@@ -52,6 +52,13 @@ not change; compute and backwards accumulation scale with N. Looped checkpoints
 use the TMDL2 header (one extra word for the loop count); TMDL1 checkpoints
 still load as loops=1. This is the B9 architecture arm in `ARCHITECTURE_AB.md`.
 
+`--conv-k N` (default 0 = off; 4 is the B1 arm) applies a fixed k-tap causal
+average to the residual before each layer, with a per-layer token history.
+The weights are fixed, so it adds no parameters; the backward reverses the
+average after every layer. Checkpoints use TMDL3 (one extra word for the
+conv width); older TMDL1/TMDL2 checkpoints still load with conv off. `--conv-k`
+cannot be combined with `--loops > 1`.
+
 ## Architecture (v1)
 
 - Decoder-only, tied input embedding/output head, RMSNorm residuals,

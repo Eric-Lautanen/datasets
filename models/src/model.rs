@@ -67,6 +67,10 @@ pub struct Config {
     /// original gated DeltaNet; 2 is the looped-depth arm (B9). The
     /// layer weights are reused, so loops add compute, not parameters.
     pub loops: usize,
+    /// Causal convolution width on the residual stream before each layer.
+    /// 0 disables it; 4 is the B1 arm (Qwen4-style short conv). Weights are
+    /// a fixed uniform average, so the arm adds no parameters.
+    pub conv_k: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -177,8 +181,8 @@ impl Params {
         path: &std::path::Path,
     ) -> Result<(), String> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"TMDL2\0");
-        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn, cfg.loops] {
+        buf.extend_from_slice(b"TMDL3\0");
+        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn, cfg.loops, cfg.conv_k] {
             buf.extend_from_slice(&(v as u32).to_le_bytes());
         }
         buf.extend_from_slice(&(tok.vocab.len() as u32).to_le_bytes());
@@ -229,7 +233,7 @@ impl Params {
             Ok(s)
         };
         let magic = take(&mut pos, 6)?;
-        if magic != b"TMDL1\0" && magic != b"TMDL2\0" {
+        if magic != b"TMDL1\0" && magic != b"TMDL2\0" && magic != b"TMDL3\0" {
             return Err("checkpoint bad magic".into());
         }
         let mut u32s = [0usize; 4];
@@ -237,7 +241,7 @@ impl Params {
             let b = take(&mut pos, 4)?;
             *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         }
-        let loops = if magic == b"TMDL2\0" {
+        let loops = if magic == b"TMDL2\0" || magic == b"TMDL3\0" {
             let b = take(&mut pos, 4)?;
             u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
         } else {
@@ -246,12 +250,22 @@ impl Params {
         if loops == 0 || loops > 8 {
             return Err(format!("checkpoint loop count {loops} is implausible"));
         }
+        let conv_k = if magic == b"TMDL3\0" {
+            let b = take(&mut pos, 4)?;
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+        } else {
+            0
+        };
+        if conv_k > 8 {
+            return Err(format!("checkpoint conv width {conv_k} is implausible"));
+        }
         let cfg = Config {
             vocab: u32s[0],
             d: u32s[1],
             layers: u32s[2],
             ffn: u32s[3],
             loops,
+            conv_k,
         };
         let ntok = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
         // Bound the header count before trusting it for allocation:
@@ -432,6 +446,24 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
         s += x * y;
     }
     s
+}
+
+/// Reverse the fixed k-tap causal average: token t fed conv outputs at
+/// t..t+k-1, so its gradient is the mean of those output gradients.
+fn conv_backward_into(dh: &mut [f32], k: usize, d: usize, t_len: usize) {
+    let inv_k = 1.0 / k as f32;
+    let mut pre = vec![0.0f32; t_len * d];
+    for t in 0..t_len {
+        for m in 0..k {
+            let src = t + m;
+            if src < t_len {
+                for j in 0..d {
+                    pre[t * d + j] += dh[src * d + j] * inv_k;
+                }
+            }
+        }
+    }
+    dh.copy_from_slice(&pre);
 }
 
 const EPS: f32 = 1e-5;
@@ -828,17 +860,42 @@ pub fn forward_sequence(
     let mut h_next = vec![0.0f32; d];
     let mut xf = vec![0.0f32; d];
     let mut xn = vec![0.0f32; d];
+    let k = cfg.conv_k;
+    let inv_k = if k > 0 { 1.0 / k as f32 } else { 0.0 };
+    let mut conv_hist: Vec<Vec<f32>> = if k > 0 {
+        (0..total_layers).map(|_| vec![0.0f32; k * d]).collect()
+    } else {
+        Vec::new()
+    };
+    let mut h_conv = vec![0.0f32; d];
 
     for t in 0..t_len {
         let id = tokens[t] as usize;
         h.copy_from_slice(&params.emb[id * d..(id + 1) * d]);
         for l in 0..total_layers {
+            let h_src: &[f32] = if k > 0 {
+                let hist = &mut conv_hist[l];
+                let slot = (t % k) * d;
+                for j in 0..d {
+                    h_conv[j] = h[j] * inv_k;
+                }
+                for m in 1..k {
+                    let prev = ((t + k - m) % k) * d;
+                    for (dst, x) in h_conv.iter_mut().zip(hist[prev..prev + d].iter()) {
+                        *dst += x * inv_k;
+                    }
+                }
+                hist[slot..slot + d].copy_from_slice(&h);
+                &h_conv
+            } else {
+                &h
+            };
             if want_cache {
                 let c = &mut layer_caches[l];
                 layer_step(
                     cfg,
                     &params.layers[l % cfg.layers],
-                    &h,
+                    h_src,
                     &mut states[l],
                     Some(c),
                     t,
@@ -848,7 +905,7 @@ pub fn forward_sequence(
                 layer_step(
                     cfg,
                     &params.layers[l % cfg.layers],
-                    &h,
+                    h_src,
                     &mut states[l],
                     None,
                     t,
@@ -1160,6 +1217,9 @@ pub fn loss_and_grads(
             &mut dh,
             t_len,
         );
+        if cfg.conv_k > 0 {
+            conv_backward_into(&mut dh, cfg.conv_k, d, t_len);
+        }
     }
     for t in 0..t_len {
         let id = tokens[t] as usize;
@@ -1341,14 +1401,25 @@ pub fn scale_grads(g: &mut Params, factor: f32) {
 
 pub struct GenState {
     pub states: Vec<Vec<f32>>,
+    pub conv_hist: Vec<Vec<f32>>,
+    pub conv_pos: usize,
 }
 
 impl GenState {
     pub fn new(cfg: &Config) -> GenState {
+        let k = cfg.conv_k;
         GenState {
             states: (0..cfg.layers * cfg.loops)
                 .map(|_| vec![0.0; cfg.d * cfg.d])
                 .collect(),
+            conv_hist: if k > 0 {
+                (0..cfg.layers * cfg.loops)
+                    .map(|_| vec![0.0; cfg.d * k])
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            conv_pos: 0,
         }
     }
 }
@@ -1359,17 +1430,40 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
     let id = token as usize;
     let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
     let mut h_next = vec![0.0f32; d];
+    let k = cfg.conv_k;
+    let inv_k = if k > 0 { 1.0 / k as f32 } else { 0.0 };
+    let mut h_conv = vec![0.0f32; d];
     for l in 0..cfg.layers * cfg.loops {
+        let h_src: &[f32] = if k > 0 {
+            let hist = &mut state.conv_hist[l];
+            let slot = state.conv_pos % k;
+            for j in 0..d {
+                h_conv[j] = h[j] * inv_k;
+            }
+            for m in 1..k {
+                let prev = (state.conv_pos + k - m) % k;
+                for (dst, x) in h_conv.iter_mut().zip(hist[prev * d..(prev + 1) * d].iter()) {
+                    *dst += x * inv_k;
+                }
+            }
+            hist[slot * d..(slot + 1) * d].copy_from_slice(&h);
+            &h_conv
+        } else {
+            &h
+        };
         layer_step(
             cfg,
             &params.layers[l % cfg.layers],
-            &h,
+            h_src,
             &mut state.states[l],
             None,
             0,
             &mut h_next,
         );
         std::mem::swap(&mut h, &mut h_next);
+    }
+    if k > 0 {
+        state.conv_pos = state.conv_pos.wrapping_add(1);
     }
     let mut xf = vec![0.0f32; d];
     let _ = rms_hat_into(&h, &mut xf);
@@ -1394,6 +1488,7 @@ mod tests {
             layers: 2,
             ffn: 16,
             loops: 1,
+            conv_k: 0,
         }
     }
 
@@ -1491,6 +1586,7 @@ mod tests {
                 layers: 2,
                 ffn: 32,
                 loops: 1,
+                conv_k: 0,
             };
             let mut rng = Rng::new(1);
             Params::init(&cfg, &mut rng).count()
@@ -1561,6 +1657,35 @@ mod tests {
         let (lm, _) = seq_loss(&probe, &cfg, &tokens, &mask);
         let numeric = (lp - lm) / (2.0 * eps) / n as f32;
         let analytic = grads.layers[0].wq[idx];
+        assert!(
+            (numeric - analytic).abs() < 0.02,
+            "numeric {numeric} vs analytic {analytic}"
+        );
+    }
+
+    #[test]
+    fn conv_gradient_check() {
+        let mut cfg = tiny_cfg();
+        cfg.conv_k = 4;
+        let mut rng = Rng::new(19);
+        let params = Params::init(&cfg, &mut rng);
+        let tokens = vec![1u32, 5, 7, 3, 9, 2, 4];
+        let mask = vec![0u32, 1, 1, 0, 1, 1, 1];
+        let (ls, n) = seq_loss(&params, &cfg, &tokens, &mask);
+        assert!(n > 0 && ls.is_finite());
+        let mut grads = zero_grads(&cfg);
+        let (ls2, _) = loss_and_grads(&params, &cfg, &tokens, &mask, &mut grads, 1.0 / n as f32);
+        assert!((ls - ls2).abs() < 1e-4, "{ls} vs {ls2}");
+        let eps = 1e-3f32;
+        let idx = 5 * 8 + 3;
+        let orig = params.emb[idx];
+        let mut probe = params.clone();
+        probe.emb[idx] = orig + eps;
+        let (lp, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        probe.emb[idx] = orig - eps;
+        let (lm, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        let numeric = (lp - lm) / (2.0 * eps) / n as f32;
+        let analytic = grads.emb[idx];
         assert!(
             (numeric - analytic).abs() < 0.02,
             "numeric {numeric} vs analytic {analytic}"

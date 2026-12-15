@@ -46,6 +46,12 @@ for the architecture A/B (`ARCHITECTURE_AB.md` §6.1) without changing default
 training behaviour — omitting `--held-fracs` keeps the old one-point-per-epoch
 output.
 
+`--loops N` (default 1, range 1..=8) applies the layer block N times with
+shared weights and an independent fast-weight state per pass. Parameters do
+not change; compute and backwards accumulation scale with N. Looped checkpoints
+use the TMDL2 header (one extra word for the loop count); TMDL1 checkpoints
+still load as loops=1. This is the B9 architecture arm in `ARCHITECTURE_AB.md`.
+
 ## Architecture (v1)
 
 - Decoder-only, tied input embedding/output head, RMSNorm residuals,

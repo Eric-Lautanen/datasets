@@ -26,7 +26,7 @@ usage:
                 [--thinking-target] [--held-ids FILE | --freeze-held]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
-              [--held-fracs F[,F...]] [--max-steps N]
+              [--held-fracs F[,F...]] [--max-steps N] [--loops N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -360,6 +360,17 @@ fn cmd_train(cli: &Cli) -> i32 {
         eprintln!("--d and --layers must be at least 1");
         return 2;
     }
+    let loops: usize = match cli.num("loops", 1usize) {
+        Ok(v) if (1..=8).contains(&v) => v,
+        Ok(v) => {
+            eprintln!("--loops {v} must be in 1..=8");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let (d, layers, dyn_params) =
         model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
     println!(
@@ -372,6 +383,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         d,
         layers,
         ffn: d * 4,
+        loops,
     };
     // Create the output parent up front: checkpoint saves must not be
     // the first thing to discover it missing (that aborted runs with
@@ -388,7 +400,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     let mut rng = Rng::new(seed);
     let mut params = Params::init(&cfg, &mut rng);
     println!(
-        "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {}",
+        "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {} loops {}",
         cfg.vocab,
         cfg.d,
         cfg.layers,
@@ -396,7 +408,8 @@ fn cmd_train(cli: &Cli) -> i32 {
         train.len(),
         held.len(),
         epochs,
-        workers
+        workers,
+        loops
     );
     let mut adam = Adam::new(&cfg);
     let steps_per_epoch = train.len().div_ceil(bsz).max(1);

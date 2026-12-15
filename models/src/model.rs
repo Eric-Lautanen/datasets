@@ -63,6 +63,10 @@ pub struct Config {
     pub d: usize,
     pub layers: usize,
     pub ffn: usize,
+    /// Number of shared-weight passes over the layer block. 1 is the
+    /// original gated DeltaNet; 2 is the looped-depth arm (B9). The
+    /// layer weights are reused, so loops add compute, not parameters.
+    pub loops: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -173,8 +177,8 @@ impl Params {
         path: &std::path::Path,
     ) -> Result<(), String> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"TMDL1\0");
-        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn] {
+        buf.extend_from_slice(b"TMDL2\0");
+        for v in [cfg.vocab, cfg.d, cfg.layers, cfg.ffn, cfg.loops] {
             buf.extend_from_slice(&(v as u32).to_le_bytes());
         }
         buf.extend_from_slice(&(tok.vocab.len() as u32).to_le_bytes());
@@ -224,7 +228,8 @@ impl Params {
             *pos = end;
             Ok(s)
         };
-        if take(&mut pos, 6)? != b"TMDL1\0" {
+        let magic = take(&mut pos, 6)?;
+        if magic != b"TMDL1\0" && magic != b"TMDL2\0" {
             return Err("checkpoint bad magic".into());
         }
         let mut u32s = [0usize; 4];
@@ -232,11 +237,21 @@ impl Params {
             let b = take(&mut pos, 4)?;
             *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         }
+        let loops = if magic == b"TMDL2\0" {
+            let b = take(&mut pos, 4)?;
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+        } else {
+            1
+        };
+        if loops == 0 || loops > 8 {
+            return Err(format!("checkpoint loop count {loops} is implausible"));
+        }
         let cfg = Config {
             vocab: u32s[0],
             d: u32s[1],
             layers: u32s[2],
             ffn: u32s[3],
+            loops,
         };
         let ntok = u32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap()) as usize;
         // Bound the header count before trusting it for allocation:
@@ -780,11 +795,14 @@ pub fn forward_sequence(
 ) -> (Vec<f32>, Option<SeqCache>) {
     let t_len = tokens.len();
     let d = cfg.d;
-    let mut states: Vec<Vec<f32>> = (0..cfg.layers).map(|_| vec![0.0; d * d]).collect();
+    // Looped depth: the same layer weights are applied several times,
+    // each pass with its own fast-weight state and forward cache.
+    let total_layers = cfg.layers * cfg.loops;
+    let mut states: Vec<Vec<f32>> = (0..total_layers).map(|_| vec![0.0; d * d]).collect();
     let mut layer_caches: Vec<LayerCache> = if want_cache {
         let mut pooled = CACHE_POOL.with(|p| std::mem::take(&mut *p.borrow_mut()));
-        pooled.truncate(cfg.layers);
-        while pooled.len() < cfg.layers {
+        pooled.truncate(total_layers);
+        while pooled.len() < total_layers {
             pooled.push(LayerCache::zeros(0, d, cfg.ffn));
         }
         for c in pooled.iter_mut() {
@@ -814,12 +832,12 @@ pub fn forward_sequence(
     for t in 0..t_len {
         let id = tokens[t] as usize;
         h.copy_from_slice(&params.emb[id * d..(id + 1) * d]);
-        for l in 0..cfg.layers {
+        for l in 0..total_layers {
             if want_cache {
                 let c = &mut layer_caches[l];
                 layer_step(
                     cfg,
-                    &params.layers[l],
+                    &params.layers[l % cfg.layers],
                     &h,
                     &mut states[l],
                     Some(c),
@@ -829,7 +847,7 @@ pub fn forward_sequence(
             } else {
                 layer_step(
                     cfg,
-                    &params.layers[l],
+                    &params.layers[l % cfg.layers],
                     &h,
                     &mut states[l],
                     None,
@@ -1131,11 +1149,13 @@ pub fn loss_and_grads(
     // of the FIRST layer input? No: dh is grad wrt residual stream
     // entering layer 0 after backward through all layers (each layer
     // backward consumed its block output grad). Embedding scatter below.
-    for l in (0..cfg.layers).rev() {
+    // Shared weights: each pass has its own cache but accumulates into
+    // the same parameter gradients, so looping needs no new derivative.
+    for l in (0..cfg.layers * cfg.loops).rev() {
         layer_backward(
             cfg,
-            &params.layers[l],
-            &mut grads.layers[l],
+            &params.layers[l % cfg.layers],
+            &mut grads.layers[l % cfg.layers],
             &cache.layers[l],
             &mut dh,
             t_len,
@@ -1326,7 +1346,9 @@ pub struct GenState {
 impl GenState {
     pub fn new(cfg: &Config) -> GenState {
         GenState {
-            states: (0..cfg.layers).map(|_| vec![0.0; cfg.d * cfg.d]).collect(),
+            states: (0..cfg.layers * cfg.loops)
+                .map(|_| vec![0.0; cfg.d * cfg.d])
+                .collect(),
         }
     }
 }
@@ -1337,10 +1359,10 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
     let id = token as usize;
     let mut h: Vec<f32> = params.emb[id * d..(id + 1) * d].to_vec();
     let mut h_next = vec![0.0f32; d];
-    for l in 0..cfg.layers {
+    for l in 0..cfg.layers * cfg.loops {
         layer_step(
             cfg,
-            &params.layers[l],
+            &params.layers[l % cfg.layers],
             &h,
             &mut state.states[l],
             None,
@@ -1371,6 +1393,7 @@ mod tests {
             d: 8,
             layers: 2,
             ffn: 16,
+            loops: 1,
         }
     }
 
@@ -1467,6 +1490,7 @@ mod tests {
                 d: 8,
                 layers: 2,
                 ffn: 32,
+                loops: 1,
             };
             let mut rng = Rng::new(1);
             Params::init(&cfg, &mut rng).count()
@@ -1476,6 +1500,7 @@ mod tests {
     #[test]
     fn save_load_roundtrip() {
         let mut cfg = tiny_cfg();
+        cfg.loops = 2;
         let mut rng = Rng::new(7);
         // The checkpoint header vocab must equal the tokenizer size
         // (load enforces it), so size the config from the built
@@ -1492,6 +1517,7 @@ mod tests {
         params.save(&cfg, &tok, &path).expect("save");
         let (cfg2, back, tok2) = Params::load(&path).expect("load");
         assert_eq!(cfg2.vocab, cfg.vocab);
+        assert_eq!(cfg2.loops, 2);
         assert_eq!(back.emb, params.emb);
         assert_eq!(back.layers[0].wq, params.layers[0].wq);
         assert_eq!(back.layers[1].ba, params.layers[1].ba);
@@ -1508,6 +1534,37 @@ mod tests {
         let logits = step_token(&params, &cfg, BOS_ID_FOR_TEST, &mut st);
         assert_eq!(logits.len(), cfg.vocab);
         assert!(logits.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn looped_depth_gradient_check() {
+        let mut cfg = tiny_cfg();
+        cfg.loops = 2;
+        let mut rng = Rng::new(11);
+        let params = Params::init(&cfg, &mut rng);
+        let tokens = vec![1u32, 5, 7, 3, 9, 2];
+        let mask = vec![0u32, 1, 1, 0, 1, 1];
+        let (ls, n) = seq_loss(&params, &cfg, &tokens, &mask);
+        assert!(n > 0 && ls.is_finite());
+        let mut grads = zero_grads(&cfg);
+        let (ls2, _) = loss_and_grads(&params, &cfg, &tokens, &mask, &mut grads, 1.0 / n as f32);
+        assert!((ls - ls2).abs() < 1e-4, "{ls} vs {ls2}");
+        // Both passes write to the same shared weight: the analytic
+        // gradient must equal the numeric derivative of the looped loss.
+        let eps = 1e-3f32;
+        let idx = 3;
+        let orig = params.layers[0].wq[idx];
+        let mut probe = params.clone();
+        probe.layers[0].wq[idx] = orig + eps;
+        let (lp, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        probe.layers[0].wq[idx] = orig - eps;
+        let (lm, _) = seq_loss(&probe, &cfg, &tokens, &mask);
+        let numeric = (lp - lm) / (2.0 * eps) / n as f32;
+        let analytic = grads.layers[0].wq[idx];
+        assert!(
+            (numeric - analytic).abs() < 0.02,
+            "numeric {numeric} vs analytic {analytic}"
+        );
     }
 
     const BOS_ID_FOR_TEST: u32 = 1;

@@ -27,7 +27,7 @@ usage:
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
-              [--ngram-rows N]
+              [--ngram-rows N] [--init CKPT] [--best-held F]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -398,21 +398,53 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let (d, layers, dyn_params) =
-        model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
-    println!(
-        "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
-        epochs.clamp(4, 64),
-        (train_tokens / 20).max(4096)
-    );
-    let cfg = Config {
-        vocab: tok.len(),
-        d,
-        layers,
-        ffn: d * 4,
-        loops,
-        conv_k,
-        ngram_rows,
+    let init_ckpt: Option<String> = cli.get("init").map(|s| s.to_string());
+    let (cfg, mut params) = match &init_ckpt {
+        Some(path) => {
+            let (cfg, params, init_tok) = match Params::load(Path::new(path)) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("cannot load --init {path}: {e}");
+                    return 1;
+                }
+            };
+            if init_tok.len() != tok.len() {
+                eprintln!(
+                    "--init vocabulary {} does not match packed vocabulary {}",
+                    init_tok.len(),
+                    tok.len()
+                );
+                return 2;
+            }
+            println!(
+                "init from {path}: d {} layers {} params {}",
+                cfg.d,
+                cfg.layers,
+                params.count()
+            );
+            (cfg, params)
+        }
+        None => {
+            let (d, layers, dyn_params) =
+                model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
+            println!(
+                "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
+                epochs.clamp(4, 64),
+                (train_tokens / 20).max(4096)
+            );
+            let cfg = Config {
+                vocab: tok.len(),
+                d,
+                layers,
+                ffn: d * 4,
+                loops,
+                conv_k,
+                ngram_rows,
+            };
+            let mut rng = Rng::new(seed);
+            let params = Params::init(&cfg, &mut rng);
+            (cfg, params)
+        }
     };
     // Create the output parent up front: checkpoint saves must not be
     // the first thing to discover it missing (that aborted runs with
@@ -427,7 +459,6 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     }
     let mut rng = Rng::new(seed);
-    let mut params = Params::init(&cfg, &mut rng);
     println!(
         "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {} loops {} conv_k {} ngram_rows {}",
         cfg.vocab,
@@ -448,9 +479,20 @@ fn cmd_train(cli: &Cli) -> i32 {
     if max_steps > 0 {
         total_steps = total_steps.min(max_steps);
     }
-    let warmup = (total_steps / 33).max(1);
+    let warmup = if init_ckpt.is_some() {
+        1
+    } else {
+        (total_steps / 33).max(1)
+    };
+    let best_start: f32 = match cli.num("best-held", f32::INFINITY) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let mut step_no = 0usize;
-    let mut best_held = f32::INFINITY;
+    let mut best_held = best_start;
     let mut last_lr = lr_peak;
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;

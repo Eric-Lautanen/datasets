@@ -1,0 +1,357 @@
+mod avatar;
+mod brain;
+mod draw;
+mod platform;
+mod ui;
+
+use draw::Canvas;
+use platform::{Event, Key, Platform};
+use std::time::Instant;
+use ui::{AppState, Emotion, Hit, Message, Who, WINDOW_HEIGHT, WINDOW_WIDTH};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleAction {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
+    match hit {
+        Hit::TitleMin => return Some(TitleAction::Minimize),
+        Hit::TitleMax => return Some(TitleAction::Maximize),
+        Hit::TitleClose => return Some(TitleAction::Close),
+        Hit::Input | Hit::Transcript | Hit::None => {}
+        Hit::Send => state.send(),
+        Hit::Clear => state.clear(),
+        Hit::Picker => {
+            state.picker_open = !state.picker_open;
+            state.picker_scroll = 0;
+        }
+        Hit::PickerItem(index) => {
+            state.model_index = index;
+            state.load_selected();
+            state.picker_open = false;
+        }
+        Hit::PickerUp => state.picker_scroll = state.picker_scroll.saturating_sub(1),
+        Hit::PickerDown => {
+            if state.picker_scroll + 1 < state.models.len() {
+                state.picker_scroll += 1;
+            }
+        }
+    }
+    None
+}
+
+fn apply_key(state: &mut AppState, key: Key) {
+    if state.picker_open {
+        match key {
+            Key::Escape => state.picker_open = false,
+            Key::Up => state.picker_scroll = state.picker_scroll.saturating_sub(1),
+            Key::Down => {
+                if state.picker_scroll + 1 < state.models.len() {
+                    state.picker_scroll += 1;
+                }
+            }
+            Key::Enter => {
+                if let Some(entry) = state.models.get(state.picker_scroll).cloned() {
+                    state.model = match brain::Model::load(&entry.path) {
+                        Ok(model) => {
+                            state.model_status = format!("Loaded {}", entry.label);
+                            state.model_index = state.picker_scroll;
+                            Some(model)
+                        }
+                        Err(error) => {
+                            state.model_status = format!("Load failed: {error}");
+                            None
+                        }
+                    };
+                }
+                state.picker_open = false;
+            }
+            _ => {}
+        }
+        return;
+    }
+    match key {
+        Key::Enter => state.send(),
+        Key::Backspace => {
+            state.input.pop();
+        }
+        Key::Up => state.scroll = state.scroll.saturating_add(1),
+        Key::Down => state.scroll = state.scroll.saturating_sub(1),
+        Key::Escape => state.input.clear(),
+        _ => {}
+    }
+}
+
+fn demo(args: &[String]) {
+    platform::init_text();
+    let mut state = AppState::new();
+    state.messages.push(Message {
+        who: Who::User,
+        text: "Hello, how are you today?".to_string(),
+    });
+    state.messages.push(Message {
+        who: Who::Bot,
+        text: "I'm doing well, thanks for asking. What can I help you with?".to_string(),
+    });
+    state.messages.push(Message {
+        who: Who::User,
+        text: "Can you explain how a borrow works in Rust?".to_string(),
+    });
+    state.messages.push(Message {
+        who: Who::Bot,
+        text: "A borrow lets you use a value without taking ownership. The value stays with its owner, and the borrow ends when you are done with it.".to_string(),
+    });
+    let mut suffix = String::new();
+    for argument in args {
+        if let Some(mood) = argument.strip_prefix("--mood=") {
+            state.emotion = match mood {
+                "happy" => Emotion::Happy,
+                "sad" => Emotion::Sad,
+                "angry" => Emotion::Angry,
+                "surprised" => Emotion::Surprised,
+                "thinking" => Emotion::Thinking,
+                _ => Emotion::Neutral,
+            };
+            suffix.push_str(&format!("-{mood}"));
+        }
+        if argument == "--picker" {
+            state.picker_open = true;
+            suffix.push_str("-picker");
+        }
+    }
+    let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
+    ui::render(&mut canvas, &state);
+    let icon = std::env::temp_dir().join("chatcompanion-icon.ico");
+    let _ = draw::write_icon(&icon);
+    let path = std::env::temp_dir().join(format!("chat-companion-demo{suffix}.png"));
+    match canvas.save_png(&path) {
+        Ok(()) => println!("Rendered Chat Companion to {}", path.display()),
+        Err(error) => println!("Render failed: {error}"),
+    }
+}
+
+fn bench(args: &[String]) {
+    platform::init_text();
+    let mut state = AppState::new();
+    state.messages.push(Message {
+        who: Who::User,
+        text: "Can you explain how a borrow works in Rust?".to_string(),
+    });
+    state.messages.push(Message {
+        who: Who::Bot,
+        text: "A borrow lets you use a value without taking ownership.".to_string(),
+    });
+    let cold = args.iter().any(|argument| argument == "--cold");
+    let frames = 120u32;
+    let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
+    let start = Instant::now();
+    for frame in 0..frames {
+        state.tick = frame;
+        if cold {
+            state.avatar_cache = avatar::Cache::default();
+            state.reset_chrome();
+        }
+        ui::render(&mut canvas, &state);
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    println!(
+        "bench: {} frames {:.3}s {:.3} ms/frame ({})",
+        frames,
+        elapsed,
+        elapsed * 1000.0 / frames as f64,
+        if cold { "cold, no caches" } else { "cached" }
+    );
+}
+
+fn run() -> Result<(), String> {
+    let mut platform = Platform::new("Chat Companion", WINDOW_WIDTH, WINDOW_HEIGHT)?;
+    let mut state = AppState::new();
+    let mut dirty = true;
+    loop {
+        let event = platform.next_event();
+        match event {
+            Some(Event::Close) | None => {
+                platform.shutdown();
+                return Ok(());
+            }
+            Some(Event::Resize(width, height)) => {
+                platform
+                    .canvas_mut()
+                    .resize(width as usize, height as usize);
+                dirty = true;
+            }
+            Some(Event::Tick) => {
+                if state.tick() {
+                    dirty = true;
+                }
+            }
+            Some(Event::MouseMove(x, y)) => {
+                let width = platform.canvas().width as i32;
+                let height = platform.canvas().height as i32;
+                let hit = ui::hit_test(&state, x, y, width, height);
+                if hit != state.hover {
+                    state.hover = hit;
+                    dirty = true;
+                }
+            }
+            Some(Event::MouseDown(x, y)) => {
+                let width = platform.canvas().width as i32;
+                let height = platform.canvas().height as i32;
+                let hit = ui::hit_test(&state, x, y, width, height);
+                if let Some(action) = apply_click(&mut state, hit) {
+                    match action {
+                        TitleAction::Minimize => platform.minimize(),
+                        TitleAction::Maximize => platform.toggle_maximize(),
+                        TitleAction::Close => {
+                            platform.shutdown();
+                            return Ok(());
+                        }
+                    }
+                }
+                dirty = true;
+            }
+            Some(Event::Char(ch)) => {
+                if !state.picker_open {
+                    state.input.push(ch);
+                    dirty = true;
+                }
+            }
+            Some(Event::Key(key)) => {
+                apply_key(&mut state, key);
+                dirty = true;
+            }
+            Some(Event::MouseLeave) => {
+                if state.hover != Hit::None {
+                    state.hover = Hit::None;
+                    dirty = true;
+                }
+            }
+            Some(Event::MouseUp(_, _)) => {}
+        }
+        if dirty {
+            ui::render(platform.canvas_mut(), &state);
+            platform.present();
+            dirty = false;
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|argument| argument == "--demo") {
+        demo(&args);
+        return;
+    }
+    if args.iter().any(|argument| argument == "--help") {
+        println!("Chat Companion - std-only local chat with an emotional avatar");
+        println!("--demo            render a sample chat to a PNG and exit");
+        println!("--mood=happy      preview an emotion with --demo");
+        println!("--picker          preview the model selector with --demo");
+        println!("--ask TEXT        generate one reply from the selected model and exit");
+        println!("--bench           time 120 rendered frames (--cold disables caches)");
+        println!("--list-models     list checkpoints found in models/runs");
+        println!("--install         install the app on Windows");
+        println!("--uninstall       remove the Windows install");
+        println!("--help            show this text");
+        return;
+    }
+    if args.iter().any(|argument| argument == "--ask") {
+        let prompt = args
+            .iter()
+            .skip_while(|argument| argument.as_str() != "--ask")
+            .nth(1)
+            .cloned()
+            .unwrap_or_default();
+        let state = AppState::new();
+        match &state.model {
+            Some(model) => {
+                let mut generator = model.start(&prompt, 48);
+                loop {
+                    let (piece, ended) = generator.advance(8);
+                    print!("{piece}");
+                    if ended {
+                        break;
+                    }
+                }
+                println!();
+            }
+            None => println!("{}", brain::fallback(&prompt)),
+        }
+        return;
+    }
+    if args.iter().any(|argument| argument == "--bench") {
+        bench(&args);
+        return;
+    }
+    if args.iter().any(|argument| argument == "--list-models") {
+        let models = brain::list_models();
+        if models.is_empty() {
+            println!("No checkpoints found. Set DATASET_RUNS or run from the repository root.");
+        }
+        for (index, entry) in models.iter().enumerate() {
+            println!("{index}: {} -> {}", entry.label, entry.path.display());
+        }
+        return;
+    }
+    if args.iter().any(|argument| argument == "--install") {
+        match platform::install() {
+            Ok(()) => println!("install complete"),
+            Err(error) => println!("install failed: {error}"),
+        }
+        return;
+    }
+    if args.iter().any(|argument| argument == "--uninstall") {
+        match platform::uninstall() {
+            Ok(()) => println!("uninstall complete"),
+            Err(error) => println!("uninstall failed: {error}"),
+        }
+        return;
+    }
+    if let Err(error) = run() {
+        println!("Chat Companion could not start: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_sends_and_backspace_edits_the_input() {
+        let mut state = AppState::new();
+        for ch in "hello".chars() {
+            state.input.push(ch);
+        }
+        apply_key(&mut state, Key::Backspace);
+        assert_eq!(state.input, "hell");
+        apply_key(&mut state, Key::Enter);
+        assert!(state.input.is_empty());
+        assert_eq!(state.messages.first().unwrap().text, "hell");
+    }
+
+    #[test]
+    fn picker_toggles_and_selection_loads_a_model() {
+        let mut state = AppState::new();
+        let (width, height) = (WINDOW_WIDTH as i32, WINDOW_HEIGHT as i32);
+        assert_eq!(ui::hit_test(&state, 50, 75, width, height), Hit::Picker);
+        assert_eq!(apply_click(&mut state, Hit::Picker), None);
+        assert!(state.picker_open);
+        if state.models.len() > 1 {
+            assert_eq!(apply_click(&mut state, Hit::PickerItem(1)), None);
+            assert_eq!(state.model_index, 1);
+            assert!(!state.picker_open);
+        }
+    }
+
+    #[test]
+    fn clear_empties_the_transcript() {
+        let mut state = AppState::new();
+        state.input = "hi".to_string();
+        apply_key(&mut state, Key::Enter);
+        state.clear();
+        assert!(state.messages.is_empty());
+    }
+}

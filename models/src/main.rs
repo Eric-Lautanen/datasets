@@ -15,8 +15,36 @@ mod vocab;
 use model::{Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Tee every trainer stdout line to a log file as well, so a run leaves
+/// its own epoch/throughput history even when stdout is not redirected.
+struct RunLog {
+    file: Option<std::fs::File>,
+}
+
+impl RunLog {
+    fn open(path: &Path) -> RunLog {
+        match std::fs::File::create(path) {
+            Ok(f) => RunLog { file: Some(f) },
+            Err(e) => {
+                eprintln!("cannot write run log {}: {e}", path.display());
+                RunLog { file: None }
+            }
+        }
+    }
+    fn line(&mut self, text: &str) {
+        println!("{text}");
+        if let Some(f) = self.file.as_mut() {
+            if let Err(e) = writeln!(f, "{text}") {
+                eprintln!("run log write failed: {e}");
+                self.file = None;
+            }
+        }
+    }
+}
 
 const USAGE: &str = "\
 tiny-model (std-only gated DeltaNet)
@@ -27,7 +55,7 @@ usage:
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
-              [--ngram-rows N] [--init CKPT] [--best-held F]
+              [--ngram-rows N] [--init CKPT] [--best-held F] [--log FILE]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -226,6 +254,7 @@ fn emit_held_points(
     epoch_start_step: usize,
     next_frac: &mut usize,
     probe_wall: &mut f64,
+    log: &mut RunLog,
 ) {
     while *next_frac < ctx.fracs.len()
         && step_no.saturating_sub(epoch_start_step) >= ctx.frac_steps[*next_frac]
@@ -233,13 +262,13 @@ fn emit_held_points(
         let probe_start = Instant::now();
         let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held);
         *probe_wall += probe_start.elapsed().as_secs_f64();
-        println!(
+        log.line(&format!(
             "held_point epoch {} frac {:.2} step {} heldout_macro {:.6}",
             epoch + 1,
             ctx.fracs[*next_frac],
             step_no,
             loss
-        );
+        ));
         *next_frac += 1;
     }
 }
@@ -259,6 +288,20 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 2;
         }
     };
+    let out_prefix = PathBuf::from(&out_s);
+    if let Some(parent) = out_prefix.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
+    let log_path = match cli.get("log") {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(format!("{}.log", out_prefix.display())),
+    };
+    let mut log = RunLog::open(&log_path);
     let epochs: usize = match cli.num("epochs", 16) {
         Ok(v) => v,
         Err(e) => {
@@ -416,22 +459,22 @@ fn cmd_train(cli: &Cli) -> i32 {
                 );
                 return 2;
             }
-            println!(
+            log.line(&format!(
                 "init from {path}: d {} layers {} params {}",
                 cfg.d,
                 cfg.layers,
                 params.count()
-            );
+            ));
             (cfg, params)
         }
         None => {
             let (d, layers, dyn_params) =
                 model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
-            println!(
+            log.line(&format!(
                 "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
                 epochs.clamp(4, 64),
                 (train_tokens / 20).max(4096)
-            );
+            ));
             let cfg = Config {
                 vocab: tok.len(),
                 d,
@@ -446,20 +489,8 @@ fn cmd_train(cli: &Cli) -> i32 {
             (cfg, params)
         }
     };
-    // Create the output parent up front: checkpoint saves must not be
-    // the first thing to discover it missing (that aborted runs with
-    // exit 1 mid-training before this guard existed).
-    let out_prefix = PathBuf::from(&out_s);
-    if let Some(parent) = out_prefix.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                eprintln!("cannot create {}: {e}", parent.display());
-                return 1;
-            }
-        }
-    }
     let mut rng = Rng::new(seed);
-    println!(
+    log.line(&format!(
         "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {} loops {} conv_k {} ngram_rows {}",
         cfg.vocab,
         cfg.d,
@@ -472,7 +503,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         loops,
         conv_k,
         ngram_rows
-    );
+    ));
     let mut adam = Adam::new(&cfg);
     let steps_per_epoch = train.len().div_ceil(bsz).max(1);
     let mut total_steps = (steps_per_epoch * epochs).max(1);
@@ -549,6 +580,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                     epoch_start_step,
                     &mut next_frac,
                     &mut probe_wall,
+                    &mut log,
                 );
             }
             let chunk = &order[start..(start + bsz).min(order.len())];
@@ -655,6 +687,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                 epoch_start_step,
                 &mut next_frac,
                 &mut probe_wall,
+                &mut log,
             );
         }
         run_seq_tokens += epoch_seq_tokens;
@@ -667,13 +700,13 @@ fn cmd_train(cli: &Cli) -> i32 {
         } else {
             f32::NAN
         };
-        println!(
+        log.line(&format!(
             "epoch {} train_loss {:.4} heldout_macro {:.4} lr {:.6}",
             epoch + 1,
             train_loss,
             held_loss,
             last_lr
-        );
+        ));
         if held_loss.is_finite() && held_loss < best_held {
             best_held = held_loss;
             let p = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
@@ -687,7 +720,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     // Heldout evaluations are serial and independent of --workers; report
     // them separately so throughput arms compare training time, not eval.
     let train_wall_s = (wall_s - probe_wall).max(1e-9);
-    println!(
+    log.line(&format!(
         "run_stats wall_s {:.3} train_wall_s {:.3} eval_wall_s {:.3} steps {} seq_tokens {} target_tokens {} tokens_per_sec {:.1}",
         wall_s,
         train_wall_s,
@@ -696,7 +729,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         run_seq_tokens,
         run_target_tokens,
         run_seq_tokens as f64 / train_wall_s
-    );
+    ));
     if held.is_empty() {
         // No heldout signal to select on: _best mirrors _final so
         // downstream tooling always finds a best checkpoint.
@@ -709,7 +742,7 @@ fn cmd_train(cli: &Cli) -> i32 {
     let final_path = PathBuf::from(format!("{}_final.bin", out_prefix.display()));
     match params.save(&cfg, &tok, &final_path) {
         Ok(()) => {
-            println!(
+            log.line(&format!(
                 "saved {}_final.bin{} (best heldout {:.4})",
                 out_prefix.display(),
                 if best_held.is_finite() || held.is_empty() {
@@ -718,7 +751,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                     String::new()
                 },
                 best_held
-            );
+            ));
             0
         }
         Err(e) => {
@@ -1279,7 +1312,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_fracs;
+    use super::{parse_fracs, RunLog};
 
     #[test]
     fn parse_fracs_sorts_and_keeps_valid_values() {
@@ -1291,6 +1324,20 @@ mod tests {
         assert!((got[0] - 0.1).abs() < 1e-6);
         assert!((got[1] - 0.25).abs() < 1e-6);
         assert!((got[4] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn run_log_tees_lines_to_file() {
+        let dir = std::env::temp_dir().join(format!("tiny-model-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("run.log");
+        let mut log = RunLog::open(&path);
+        log.line("epoch 1 train_loss 0.5000");
+        log.line("run_stats wall_s 1.000");
+        let text = std::fs::read_to_string(&path).expect("read log");
+        assert!(text.contains("epoch 1 train_loss 0.5000"));
+        assert!(text.contains("run_stats wall_s 1.000"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

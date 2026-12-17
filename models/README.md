@@ -44,7 +44,9 @@ prints a `run_stats wall_s ... tokens_per_sec ...` line. Together these let a
 single epoch yield a five-point heldout trajectory and a throughput number
 for the architecture A/B (`ARCHITECTURE_AB.md` §6.1) without changing default
 training behaviour — omitting `--held-fracs` keeps the old one-point-per-epoch
-output.
+output. Every `train` run also tees its stdout to `<out>.log` by default
+(`--log FILE` overrides the path), so epoch, throughput and checkpoint lines
+remain readable after the process exits even when stdout was not redirected.
 
 `--loops N` (default 1, range 1..=8) applies the layer block N times with
 shared weights and an independent fast-weight state per pass. Parameters do

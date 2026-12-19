@@ -49,8 +49,8 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `category` | Must equal the file stem and a `name` in `categories.json`. |
 | `intent` | One of the `intents` listed for that category in `categories.json`. |
 | `difficulty` | `easy`, `medium` or `hard`. Keep the mix near 2 easy / 3 medium / 3 hard per 8 rows. Hard means real logic: state, multi-step flow, or several std pieces working together, not a longer block of easy lines. |
-| `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. Most rows are 1 exchange. |
-| `text` | Plain English prose plus, where the category requires it, one fenced `rust` block. ASCII only. Max 3200 characters. |
+| `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. Most rows are 1 exchange. Hard debugging or design rows may use 2 exchanges (4 turns): the first assistant turn gives code, the user reports a failure or asks for a change, and the second assistant turn gives the fix or extension. |
+| `text` | Plain English prose plus a fenced `rust` block. ASCII only. Max 6000 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
 The optional key `thinking` is enabled in `row_schema`: a short plain
@@ -60,10 +60,11 @@ repeat of the assistant text. Use it on about 1 of every 3 rows, more on
 hard and debug rows, none on a plain lookup. It is masked as context
 unless the trainer targets it.
 
-Assistant prose runs about 8 to 30 words, and the word count covers prose
-only: the fenced block is not prose. Shape per assistant turn in this
-domain: **one plain sentence first, then the fenced block, then stop.**
-No summary paragraph after the code. No "I hope this helps".
+Assistant prose runs 8 to 60 words, and the word count covers prose only:
+the fenced block is not prose. Easy and medium rows use one plain
+sentence first, then the fenced block, then stop. Hard rows may use two
+short sentences, about 20 to 50 words, when the user needs the cause and
+the change. No summary paragraph after the code. No "I hope this helps".
 
 ## 3. The target voice
 
@@ -164,10 +165,11 @@ it; never argue with the gate, fix the code.
   matches, and plain error returns. A row whose lesson is a panic says
   so in prose and puts the panic in `panics_and_assertions`.
 - **Small, but deep.** One idea per block. Easy rows aim under 30 lines.
-  A hard row may run to 60 lines and 3200 characters when real state,
-  branching, or several std pieces need the room; a block over 60 lines
-  is two rows fighting. Programs in `programs_patterns` may run longer
-  but still stay one shape. More lines alone do not make a row hard.
+  Easy rows aim under 35 lines. A hard row may run to 140 lines and 6000
+  characters when real state, branching, or several std pieces need the
+  room; a block over 160 lines is two rows fighting. Programs in
+  `programs_patterns` may run longer but still stay one shape. More lines
+  alone do not make a row hard.
 - **Real names, real std paths.** No placeholder types (`Foo`, `Bar`
   as the lesson), no invented std APIs. If `std::collections::HashMap`
   is the tool, write `std::collections::HashMap` in the import.
@@ -463,7 +465,7 @@ A file is done when it has `target_rows` rows and all of these hold:
 - No exact duplicates and no near duplicates: 3-shingle Jaccard
   similarity below 0.40 against every other row, checked at append.
 - Top opening frame below 12% of the file.
-- Assistant prose mean inside 8 to 30 words.
+- Assistant prose mean inside 8 to 60 words.
 - Zero lexical overlap between the user turn and the reply below 15%
   of rows.
 - Difficulty mix near 2/3/3 easy/medium/hard for new rows, inside the

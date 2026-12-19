@@ -57,7 +57,7 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `intent` | One of the `intents` listed for that category in `categories.json`. |
 | `difficulty` | `easy`, `medium` or `hard`. Keep the mix near 3 easy / 3 medium / 2 hard per 8 rows. |
 | `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. |
-| `text` | One line of plain English. No newlines. ASCII only. Max 1400 characters. |
+| `text` | Plain English prose. No newlines outside a fenced block in `rust_examples`. ASCII only. Max 2000 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance. Nothing
 else is.
@@ -92,7 +92,7 @@ one ordinary person to another?** If not, rewrite it.
 - Vary the frame of the first words. Do not start every reply the same way.
   No single opening frame above 12% of a file. Do not open `the <noun> is ...`
   by default.
-- Assistant turns run 8 to 80 words of prose, most near 12. A longer turn of 35 to 75 words is allowed when one ask needs two or three linked steps, a short worked example, or a cause with its fix. One idea per turn. The word count covers prose only: a fenced code block is not prose.
+- Assistant turns run 8 to 110 words of prose. Typical replies are 20 to 45 words. When one ask needs two or three linked steps, a worked example, or a cause with its fix, write 50 to 100 words. Keep replies under 15 words to at most one in four turns in a batch, except in the short-form categories (greeting, thanks, apology, small_talk). One idea per sentence. The word count covers prose only: a fenced code block is not prose.
 - Natural ending. No summary paragraph after the answer. No "I hope this
   helps". No trailing question if the answer was complete.
 
@@ -157,7 +157,7 @@ small model what a person wants.
   not guessing. The reply names what is unclear and asks one thing.
 - `refusal`, `follow_up` — decline with a next step; ask the question that
   keeps the work moving.
-- `multi_turn` — 3 to 5 exchanges that hold one topic and stay coherent.
+- `multi_turn` — 3 to 5 exchanges (6 to 10 turns) that hold one topic and stay coherent. Rows shorter than 3 exchanges are older legacy rows; new rows use the full 3 to 5 exchanges.
 - `summarization`, `comparison`, `definition`, `examples`, `explaining` —
   the teaching shapes. Short, concrete, no jargon without a plain word.
 - `troubleshooting` — narrow the fault one step at a time with the user.
@@ -181,13 +181,13 @@ plain English and still explains the result.
 
 ### data_systems (weight 1.0, 400 rows each)
 Text formats, concurrency, networks, storage, trust, and `rust_examples`.
-`rust_examples` is the only file where Rust code is expected. A row is one
-line, so the snippet stays inline in backticks, like
-`list.iter().enumerate()`, inside one plain sentence. No fenced block and no
-newline inside a row: the pipeline treats a newline in a turn as an error.
-Compilable examples that must pass `cargo fmt` and `cargo clippy` live as
-`.rs` files in a `rust/` folder at the project root and are checked with
-`pipeline check-rust rust/`. A row may name the example file it belongs to.
+`rust_examples` is the only file where Rust code is expected. A new row
+carries one fenced `rust` block with a complete, runnable unit, after one
+plain sentence that names the mechanism. The block must pass `rustfmt`,
+`rustc -D warnings` and `clippy -D warnings`, the same code law as the
+Rust lane. Rows that only name an inline call, like
+`list.iter().enumerate()`, are older legacy rows; do not copy that shape
+for new rows.
 
 ## 6b. Thinking traces (operator approved 2026-12-09)
 
@@ -254,7 +254,7 @@ read the new rows against this list. The pipeline cannot judge most of it.
 - No filler: `just`, `simply`, `actually`, `really`, `very`, `basically`.
   Keep one only when it carries meaning (`just the login flow`).
 - No spaced dash, no exclamation mark, no `it is not just X, it is Y`.
-- The length band holds: 8 to 30 words per reply, one idea per sentence.
+- The length band holds: 8 to 110 words per reply, typical 20 to 45 words, one idea per sentence. Keep replies under 15 words to at most one in four turns outside the short-form categories.
 - Numbers: zero-overlap under 15%, top two word opener under 3%.
 
 `pipeline check-voice --english data/english` runs the mechanical half of
@@ -291,7 +291,7 @@ A file is done when it has `target_rows` rows and all of these hold:
 - No exact duplicates and no near duplicates: 3-shingle Jaccard similarity
   below 0.40 against every other row.
 - Top opening frame below 12% of the file.
-- Assistant word mean inside 8 to 30.
+- Assistant word mean inside 8 to 110, with new batches aiming near 25 to 45 words and at least one reply of 50 to 100 words in five.
 - Zero lexical overlap between the user turn and the reply below 15% of rows.
 - Difficulty mix within 25 points of 3/3/2 easy/medium/hard.
 - Intent mix close to even across the category's `intents`.

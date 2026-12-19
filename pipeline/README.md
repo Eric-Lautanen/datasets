@@ -327,8 +327,9 @@ with 0 errors.
 Open decisions flagged for the room (not silently settled):
 
 1. The 8-word assistant floor warns per turn (see above) instead of
-   rejecting — agents.md §3 says "about 8 to 30 words", so this matches;
-   flip to a hard error in rules only if the operator wants it strict.
+   rejecting; the floor matches the lane agents.md and the word caps come
+   from `rules` in categories.json. Flip the floor to a hard error only if
+   the operator wants it strict.
 2. Corpus-wide near-duplicate reporting in `validate` is O(n²) shingle
    comparison with the synth2 size prune; fine at seed scale. The
    append path already uses an inverted index. Revisit validate

@@ -441,22 +441,32 @@ fn matvec_into(x: &[f32], w: &[f32], d_in: usize, d_out: usize, y: &mut [f32]) {
     }
 }
 
+/// Tokens per tile in the batched matmul helpers. A 32-column weight
+/// block for the wide FFN matrices (384 rows at d=96) is 48 KB, too big
+/// for L1, so processing 16 tokens per pass reuses each block 16 times
+/// before it is evicted instead of reloading it every token.
+const TILE_T: usize = 16;
+
 /// Batched y[t, j] = sum_i x[t, i] * W[i, j] over a whole sequence.
-/// Column blocks of W stay in L1 across tokens, so the weights are not
-/// reloaded from L2/L3 once per token.
 fn matmul_into(x: &[f32], w: &[f32], t_len: usize, d_in: usize, d_out: usize, y: &mut [f32]) {
     const JB: usize = 32;
     for jb in (0..d_out).step_by(JB) {
         let jlen = JB.min(d_out - jb);
-        for t in 0..t_len {
-            let xrow = &x[t * d_in..(t + 1) * d_in];
-            let yrow = &mut y[t * d_out + jb..t * d_out + jb + jlen];
-            yrow.fill(0.0);
+        for t0 in (0..t_len).step_by(TILE_T) {
+            let nt = TILE_T.min(t_len - t0);
+            for tt in 0..nt {
+                let t = t0 + tt;
+                y[t * d_out + jb..t * d_out + jb + jlen].fill(0.0);
+            }
             for i in 0..d_in {
-                let xi = xrow[i];
                 let wrow = &w[i * d_out + jb..i * d_out + jb + jlen];
-                for (yj, wj) in yrow.iter_mut().zip(wrow.iter()) {
-                    *yj += xi * wj;
+                for tt in 0..nt {
+                    let t = t0 + tt;
+                    let xi = x[t * d_in + i];
+                    let yrow = &mut y[t * d_out + jb..t * d_out + jb + jlen];
+                    for (yj, wj) in yrow.iter_mut().zip(wrow.iter()) {
+                        *yj += xi * wj;
+                    }
                 }
             }
         }
@@ -465,9 +475,8 @@ fn matmul_into(x: &[f32], w: &[f32], t_len: usize, d_in: usize, d_out: usize, y:
 
 /// Batched gradient wrt x: dx[t, i] = sum_j dy[t, j] * W[i, j].
 fn matmul_t_into(dy: &[f32], w: &[f32], t_len: usize, d_in: usize, d_out: usize, dx: &mut [f32]) {
-    const TB: usize = 4;
-    for t0 in (0..t_len).step_by(TB) {
-        let nt = TB.min(t_len - t0);
+    for t0 in (0..t_len).step_by(TILE_T) {
+        let nt = TILE_T.min(t_len - t0);
         for i in 0..d_in {
             let wrow = &w[i * d_out..(i + 1) * d_out];
             for tt in 0..nt {
@@ -491,14 +500,17 @@ fn outer_accum_batch(
     const JB: usize = 32;
     for jb in (0..d_out).step_by(JB) {
         let jlen = JB.min(d_out - jb);
-        for t in 0..t_len {
-            let xt = &x[t * d_in..(t + 1) * d_in];
-            let dyt = &dy[t * d_out + jb..t * d_out + jb + jlen];
+        for t0 in (0..t_len).step_by(TILE_T) {
+            let nt = TILE_T.min(t_len - t0);
             for i in 0..d_in {
-                let xi = xt[i];
                 let drow = &mut dw[i * d_out + jb..i * d_out + jb + jlen];
-                for (dd, yj) in drow.iter_mut().zip(dyt.iter()) {
-                    *dd += xi * yj;
+                for tt in 0..nt {
+                    let t = t0 + tt;
+                    let xi = x[t * d_in + i];
+                    let dyt = &dy[t * d_out + jb..t * d_out + jb + jlen];
+                    for (dd, yj) in drow.iter_mut().zip(dyt.iter()) {
+                        *dd += xi * yj;
+                    }
                 }
             }
         }

@@ -252,7 +252,9 @@ macro loss (`--split train` for the train side).
   6,498 (workers 8), 6,408 (12) and 6,452 (14), so 8 workers stays the
   default. On the v21 shape (d96 L8) 15 steps run at 5,520 vs 5,334
   seq tokens/s with the blocked head, with identical train and heldout
-  loss.
+  loss. The batched matmul helpers also process tokens in 16-token tiles
+  so each 32-column weight block is reused before eviction (bit-identical
+  loss; throughput stayed within run-to-run noise on the v21 shape).
 - V13 (35,335 rows prepared: 32,867 train / 2,468 held by
   content-component hash, 4,825,518 train tokens, vocab 1024,
   thinking masked as context, dynamic d64/L4 = 263,240 params,

@@ -33,13 +33,29 @@ while (Test-Path $queue) {
     if (Test-Path $file) {
         for ($try = 1; $try -le 200; $try++) {
             $out = cargo run --quiet --manifest-path pipeline/Cargo.toml -- add --category $cat --rows $file --by ember-4821 2>&1 | Out-String
-            if ($out -match "appended") {
+            if ($out -match "appended [1-9]") {
                 Write-Output "LANDED $cat : $($out.Trim())"
                 Remove-Item $file -ErrorAction SilentlyContinue
                 $outcome = "LANDED"
                 break
             }
             if ($out -match "locked|failed to remove|Access is denied|Blocking waiting for file lock") { Start-Sleep -Seconds 15; continue }
+            if ($out -match "is at target|target_reached") {
+                # The door now refuses a full category; drop the staged
+                # batch instead of retrying it forever.
+                Write-Output "FULL $cat : $($out.Trim())"
+                Remove-Item $file -ErrorAction SilentlyContinue
+                $outcome = "FULL"
+                break
+            }
+            if ($out -match "appended 0 row\(s\)") {
+                # Every row was skipped by a gate (template skeleton, quota,
+                # duplicate). Retrying the same file changes nothing.
+                Write-Output "REJECTED $cat : $($out.Trim())"
+                Remove-Item $file -ErrorAction SilentlyContinue
+                $outcome = "REJECTED"
+                break
+            }
             Write-Output "FAILED $cat : $($out.Trim())"
             $outcome = "FAILED"
             break

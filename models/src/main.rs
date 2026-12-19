@@ -192,18 +192,41 @@ fn target_count(mask: &[u32]) -> usize {
     mask.iter().skip(1).filter(|m| **m == 1).count()
 }
 
-fn heldout_macro(params: &Params, cfg: &Config, held: &[PackedExample]) -> f32 {
+fn heldout_macro(params: &Params, cfg: &Config, held: &[PackedExample], workers: usize) -> f32 {
     if held.is_empty() {
         return f32::NAN;
     }
+    let workers = workers.clamp(1, held.len());
+    let chunk = held.len().div_ceil(workers);
+    // Each chunk returns its (sum, count) partial; partials are added in
+    // chunk order, so the result is deterministic for a fixed worker
+    // count and the eval uses the machine instead of one thread.
+    let partials: Vec<(f32, usize)> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for grp in held.chunks(chunk) {
+            handles.push(scope.spawn(move || {
+                let mut sum = 0.0f32;
+                let mut n = 0usize;
+                for ex in grp {
+                    let (loss, cnt) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
+                    if cnt > 0 {
+                        sum += loss / cnt as f32;
+                        n += 1;
+                    }
+                }
+                (sum, n)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or((0.0, 0)))
+            .collect()
+    });
     let mut sum = 0.0f32;
     let mut n = 0usize;
-    for ex in held {
-        let (loss, cnt) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
-        if cnt > 0 {
-            sum += loss / cnt as f32;
-            n += 1;
-        }
+    for (s, c) in partials {
+        sum += s;
+        n += c;
     }
     if n == 0 {
         f32::NAN
@@ -242,6 +265,7 @@ struct HeldCtx<'a> {
     held: &'a [PackedExample],
     fracs: &'a [f32],
     frac_steps: &'a [usize],
+    workers: usize,
 }
 
 /// Emit any heldout-probe points whose step boundary has been crossed.
@@ -260,7 +284,7 @@ fn emit_held_points(
         && step_no.saturating_sub(epoch_start_step) >= ctx.frac_steps[*next_frac]
     {
         let probe_start = Instant::now();
-        let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held);
+        let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held, ctx.workers);
         *probe_wall += probe_start.elapsed().as_secs_f64();
         log.line(&format!(
             "held_point epoch {} frac {:.2} step {} heldout_macro {:.6}",
@@ -442,7 +466,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     };
     let init_ckpt: Option<String> = cli.get("init").map(|s| s.to_string());
-    let (cfg, mut params) = match &init_ckpt {
+    let (cfg, params) = match &init_ckpt {
         Some(path) => {
             let (cfg, params, init_tok) = match Params::load(Path::new(path)) {
                 Ok(v) => v,
@@ -490,6 +514,8 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     };
     let mut rng = Rng::new(seed);
+    let train = std::sync::Arc::new(train);
+    let mut params = std::sync::Arc::new(params);
     log.line(&format!(
         "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {} loops {} conv_k {} ngram_rows {}",
         cfg.vocab,
@@ -505,6 +531,84 @@ fn cmd_train(cli: &Cli) -> i32 {
         ngram_rows
     ));
     let mut adam = Adam::new(&cfg);
+    // Persistent worker pool: threads are spawned once per run, and each
+    // keeps its own reusable gradient buffer plus its thread-local
+    // scratch/cache pools. This replaces spawning and joining OS threads
+    // and allocating fresh Params on every optimizer step.
+    struct BatchJob {
+        params: std::sync::Arc<Params>,
+        train: std::sync::Arc<Vec<PackedExample>>,
+        indices: Vec<usize>,
+        batch_len: usize,
+        grads: Params,
+    }
+    struct BatchResult {
+        grads: Params,
+        loss_sum: f32,
+        cnt: usize,
+        seq_tokens: usize,
+    }
+    struct Worker {
+        job_tx: std::sync::mpsc::Sender<BatchJob>,
+        res_rx: std::sync::mpsc::Receiver<BatchResult>,
+        handle: std::thread::JoinHandle<()>,
+    }
+    let mut pool: Vec<Worker> = Vec::new();
+    let mut worker_grads: Vec<Option<Params>> = Vec::new();
+    if workers > 1 {
+        for _ in 0..workers {
+            let (job_tx, job_rx) = std::sync::mpsc::channel::<BatchJob>();
+            let (res_tx, res_rx) = std::sync::mpsc::channel::<BatchResult>();
+            let handle = std::thread::spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let BatchJob {
+                        params,
+                        train,
+                        indices,
+                        batch_len,
+                        mut grads,
+                    } = job;
+                    model::clear_grads(&mut grads);
+                    let (mut ls_sum, mut cnt_sum, mut seq_sum) = (0.0f32, 0usize, 0usize);
+                    for idx in indices {
+                        let ex = &train[idx];
+                        let n = target_count(&ex.mask);
+                        if n == 0 {
+                            continue;
+                        }
+                        let inv_n = 1.0 / (n as f32 * batch_len as f32);
+                        let (ls, cnt) = model::loss_and_grads(
+                            &params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n,
+                        );
+                        ls_sum += ls;
+                        cnt_sum += cnt;
+                        seq_sum += ex.ids.len();
+                    }
+                    // Release the shared handles before the result is
+                    // visible so the main thread can take unique
+                    // ownership of params for the optimizer step.
+                    drop(params);
+                    drop(train);
+                    let res = BatchResult {
+                        grads,
+                        loss_sum: ls_sum,
+                        cnt: cnt_sum,
+                        seq_tokens: seq_sum,
+                    };
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                }
+            });
+            pool.push(Worker {
+                job_tx,
+                res_rx,
+                handle,
+            });
+            worker_grads.push(Some(model::zero_grads(&cfg)));
+        }
+    }
+    let mut batch_grads = model::zero_grads(&cfg);
     let steps_per_epoch = train.len().div_ceil(bsz).max(1);
     let mut total_steps = (steps_per_epoch * epochs).max(1);
     if max_steps > 0 {
@@ -572,6 +676,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                     held: &held,
                     fracs: &fracs,
                     frac_steps: &frac_steps,
+                    workers,
                 };
                 emit_held_points(
                     &ctx,
@@ -584,7 +689,8 @@ fn cmd_train(cli: &Cli) -> i32 {
                 );
             }
             let chunk = &order[start..(start + bsz).min(order.len())];
-            let mut grads = model::zero_grads(&cfg);
+            model::clear_grads(&mut batch_grads);
+            let grads = &mut batch_grads;
             if workers <= 1 {
                 for &idx in chunk {
                     let ex = &train[idx];
@@ -594,59 +700,47 @@ fn cmd_train(cli: &Cli) -> i32 {
                     }
                     let inv_n = 1.0 / (n as f32 * chunk.len() as f32);
                     let (ls, cnt) =
-                        model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n);
+                        model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut *grads, inv_n);
                     epoch_loss += ls;
                     epoch_tokens += cnt;
                     epoch_seq_tokens += ex.ids.len();
                 }
             } else {
                 // Parallel accumulation: each worker owns a slice of
-                // the batch and its own grads; merged in worker order
-                // after scoped threads join (deterministic floats).
+                // the batch and its own reused grads buffer; results
+                // are merged in worker order (deterministic floats).
                 let group = chunk.len().div_ceil(workers).max(1);
-                let merged: Result<(), String> = std::thread::scope(|scope| {
-                    let mut handles = Vec::new();
-                    for grp in chunk.chunks(group) {
-                        let params_ref = &params;
-                        let cfg_ref = cfg;
-                        let train_ref = &train;
-                        let batch_len = chunk.len();
-                        handles.push(scope.spawn(move || {
-                            let mut g = model::zero_grads(&cfg_ref);
-                            let (mut ls_sum, mut cnt_sum, mut seq_sum) = (0.0f32, 0usize, 0usize);
-                            for &idx in grp {
-                                let ex = &train_ref[idx];
-                                let n = target_count(&ex.mask);
-                                if n == 0 {
-                                    continue;
-                                }
-                                let inv_n = 1.0 / (n as f32 * batch_len as f32);
-                                let (ls, cnt) = model::loss_and_grads(
-                                    params_ref, &cfg_ref, &ex.ids, &ex.mask, &mut g, inv_n,
-                                );
-                                ls_sum += ls;
-                                cnt_sum += cnt;
-                                seq_sum += ex.ids.len();
-                            }
-                            (g, ls_sum, cnt_sum, seq_sum)
-                        }));
+                let groups: Vec<&[usize]> = chunk.chunks(group).collect();
+                for (wi, grp) in groups.iter().enumerate() {
+                    let wg = worker_grads[wi].take().expect("worker grads buffer");
+                    let job = BatchJob {
+                        params: std::sync::Arc::clone(&params),
+                        train: std::sync::Arc::clone(&train),
+                        indices: grp.to_vec(),
+                        batch_len: chunk.len(),
+                        grads: wg,
+                    };
+                    if pool[wi].job_tx.send(job).is_err() {
+                        eprintln!("worker {wi} is gone");
+                        return 1;
                     }
-                    for h in handles {
-                        let (g, ls, cnt, seq) =
-                            h.join().map_err(|_| "worker thread panicked".to_string())?;
-                        model::add_grads(&mut grads, &g);
-                        epoch_loss += ls;
-                        epoch_tokens += cnt;
-                        epoch_seq_tokens += seq;
-                    }
-                    Ok(())
-                });
-                if let Err(e) = merged {
-                    eprintln!("parallel batch failed: {e}");
-                    return 1;
+                }
+                for wi in 0..groups.len() {
+                    let res = match pool[wi].res_rx.recv() {
+                        Ok(r) => r,
+                        Err(_) => {
+                            eprintln!("worker {wi} failed to return a result");
+                            return 1;
+                        }
+                    };
+                    model::add_grads(&mut *grads, &res.grads);
+                    worker_grads[wi] = Some(res.grads);
+                    epoch_loss += res.loss_sum;
+                    epoch_tokens += res.cnt;
+                    epoch_seq_tokens += res.seq_tokens;
                 }
             }
-            let gn = model::grad_norm(&grads);
+            let gn = model::grad_norm(grads);
             // A non-finite norm poisons every grad NaN-wise, and
             // scaling cannot fix it (NaN * 0 is still NaN, and
             // 1/inf * inf is NaN too), so skip the update outright.
@@ -660,7 +754,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                 continue;
             }
             if gn > 1.0 {
-                model::scale_grads(&mut grads, 1.0 / gn);
+                model::scale_grads(grads, 1.0 / gn);
             }
             step_no += 1;
             let lr = if step_no <= warmup {
@@ -670,7 +764,14 @@ fn cmd_train(cli: &Cli) -> i32 {
                 lr_peak * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
             };
             last_lr = lr;
-            adam.step(&mut params, &grads, lr, 0.01);
+            let params_mut = match std::sync::Arc::get_mut(&mut params) {
+                Some(p) => p,
+                None => {
+                    eprintln!("params still shared at optimizer step");
+                    return 1;
+                }
+            };
+            adam.step(params_mut, grads, lr, 0.01);
         }
         if emit_points {
             let ctx = HeldCtx {
@@ -679,6 +780,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                 held: &held,
                 fracs: &fracs,
                 frac_steps: &frac_steps,
+                workers,
             };
             emit_held_points(
                 &ctx,
@@ -693,7 +795,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         run_seq_tokens += epoch_seq_tokens;
         run_target_tokens += epoch_tokens;
         let held_start = Instant::now();
-        let held_loss = heldout_macro(&params, &cfg, &held);
+        let held_loss = heldout_macro(&params, &cfg, &held, workers);
         probe_wall += held_start.elapsed().as_secs_f64();
         let train_loss = if epoch_tokens > 0 {
             epoch_loss / epoch_tokens as f32
@@ -716,8 +818,12 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         }
     }
+    for w in pool.drain(..) {
+        drop(w.job_tx);
+        let _ = w.handle.join();
+    }
     let wall_s = run_start.elapsed().as_secs_f64();
-    // Heldout evaluations are serial and independent of --workers; report
+    // Heldout evaluations are independent of --workers; report
     // them separately so throughput arms compare training time, not eval.
     let train_wall_s = (wall_s - probe_wall).max(1e-9);
     log.line(&format!(
@@ -1201,7 +1307,11 @@ fn cmd_eval(cli: &Cli) -> i32 {
     } else {
         ("heldout", &held)
     };
-    let loss = heldout_macro(&params, &cfg, examples);
+    let eval_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
+    let loss = heldout_macro(&params, &cfg, examples, eval_workers);
     println!(
         "{split_name}_macro_loss={loss:.4} {split_name}_rows={}",
         examples.len()

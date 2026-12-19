@@ -17,7 +17,7 @@
     "assistant_words_min": 8,
     "assistant_words_max": 30,
     "user_words_max": 40,
-    "max_chars_per_turn": 2400,
+    "max_chars_per_turn": 3200,
     "max_turns": 10,
     "dedup_at_append": true,
     "shingle_size": 3,

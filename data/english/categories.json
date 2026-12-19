@@ -14,9 +14,9 @@
   "notes": "One jsonl file per category, flat in english/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string).",
   "rules": {
     "assistant_words_min": 8,
-    "assistant_words_max": 30,
-    "user_words_max": 40,
-    "max_chars_per_turn": 600,
+    "assistant_words_max": 80,
+    "user_words_max": 60,
+    "max_chars_per_turn": 1400,
     "max_turns": 10,
     "dedup_at_append": true,
     "shingle_size": 3,

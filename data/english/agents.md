@@ -57,7 +57,7 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `intent` | One of the `intents` listed for that category in `categories.json`. |
 | `difficulty` | `easy`, `medium` or `hard`. Keep the mix near 3 easy / 3 medium / 2 hard per 8 rows. |
 | `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. |
-| `text` | One line of plain English. No newlines. ASCII only. Max 600 characters. |
+| `text` | One line of plain English. No newlines. ASCII only. Max 1400 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance. Nothing
 else is.
@@ -92,7 +92,7 @@ one ordinary person to another?** If not, rewrite it.
 - Vary the frame of the first words. Do not start every reply the same way.
   No single opening frame above 12% of a file. Do not open `the <noun> is ...`
   by default.
-- Assistant turns run about 8 to 30 words of prose, most near 12. One idea per turn. The word count covers prose only: a fenced code block is not prose.
+- Assistant turns run 8 to 80 words of prose, most near 12. A longer turn of 35 to 75 words is allowed when one ask needs two or three linked steps, a short worked example, or a cause with its fix. One idea per turn. The word count covers prose only: a fenced code block is not prose.
 - Natural ending. No summary paragraph after the answer. No "I hope this
   helps". No trailing question if the answer was complete.
 

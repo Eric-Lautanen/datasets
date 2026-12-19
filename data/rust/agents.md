@@ -60,6 +60,47 @@ repeat of the assistant text. Use it on about 1 of every 3 rows, more on
 hard and debug rows, none on a plain lookup. It is masked as context
 unless the trainer targets it.
 
+## 2b. Template and shape law (enforced at append, 2026-12-19)
+
+The old Rust corpus is a code monoculture: 98.9% of rows print with
+`println!`, 69% are a single `fn main`, and only 26 of 53,985 rows are
+multi-turn. A tiny model learns that shape instead of the mechanism. The
+door now refuses new rows that repeat it, per category:
+
+- **Block skeleton (`template_block`).** Identifiers become `_` and
+  numbers become `#` (Rust keywords and std macro names stay), and
+  4-shingles are compared with the rows already in the category. A
+  Jaccard above 0.80 is refused, naming the repeated row. Renaming
+  variables in a known block does not pass; change the control flow or
+  the data shape.
+- **Reply skeleton (`template_skeleton`).** The prose outside the fence
+  is compared the same way as English rows (3-shingles, gate 0.60).
+  Rephrasing "spawn a thread and join it" with new nouns does not pass.
+- **Batch-shape quota** (batches of 5 or more rows). At most 50% of the
+  batch may be `main`-only blocks (`fn main` and no struct, enum, impl,
+  trait, or module); at most 25% may use `so` as a connective; at most
+  25% may open with `a`/`an`/`the`; at most 80% may be single-sentence
+  replies. User turns that are article-led topic labels with no
+  question mark and no verb in the first eight words are refused at any
+  batch size. The long-reply floor is 0 for Rust (`assistant_words_max`
+  is 60; write two sentences where the cause matters).
+- **Targets are binding.** `add` refuses a category at or past
+  `target_rows` (exit 2) and skips rows past the remaining room with
+  `target_reached`. Rust is nearly full: `next --english data/rust`
+  lists only the last few short categories (2026-12-19: `clone_copy_drop`,
+  `associated_types`, `reading_input`, `writing_with_fmt`, `borrowing`,
+  `mutability`, `arrays`, `parsing_numbers`, `ownership`, `tuples`, all
+  within 1-16 rows of target). When `next` is empty, stop adding rows
+  and edit existing ones instead.
+
+A batch recipe that passes comfortably: half the blocks as library units
+(a `pub fn`, a struct with an `impl`, a `#[test]` with assertions, a
+type that returns a `Result`), one block that prints at most, and at
+least one hard row with two exchanges (the user reports a failure or
+asks for a change; the second reply fixes or extends it).
+
+## 3. The target voice
+
 Assistant prose runs 8 to 60 words, and the word count covers prose only:
 the fenced block is not prose. Easy and medium rows use one plain
 sentence first, then the fenced block, then stop. Hard rows may use two
@@ -177,6 +218,13 @@ it; never argue with the gate, fix the code.
   what the prose says it prints. A row that compiles but panics, or
   prints something the prose does not claim, teaches the wrong thing.
   Read the row's own output once before you commit it.
+- **Vary the block shape, not only the names.** 98.9% of the old corpus
+  prints with `println!` and 69% is a bare `fn main`. A library unit that
+  returns a value, a struct with an `impl`, a `#[test]` with assertions,
+  a `Result` returned with `?`, or a `format!`/`write!` that builds text
+  teaches more per row and passes the block skeleton gate. Use a
+  printing `main` when the user asked to run something; otherwise
+  prefer a unit whose result is visible in the code.
 
 ### 5b. Edition: what changed, and what a row may use
 
@@ -429,7 +477,17 @@ cargo run --manifest-path pipeline/Cargo.toml -- validate --english data/rust
 
 # 5. numbers: coverage against targets
 cargo run --manifest-path pipeline/Cargo.toml -- status --english data/rust
+
+# 6. template shape (so%, article openers, single sentence, main-only)
+cargo run --manifest-path pipeline/Cargo.toml -- check-template --english data/rust --top 10
 ```
+
+`next --english data/rust` lists only categories below target; `add`
+refuses a category at or past `target_rows` (exit 2) and skips rows past
+the remaining room with `target_reached`. Rust is nearly full (2026-12-19:
+about 75 rows of total deficit left), so when `next` says every category
+is at target, stop writing new rows and fix existing ones instead. A
+staged batch for a full category is stale: delete it, do not retry.
 
 Rule of the loop: run `validate` before you write, and after every
 append. `pipeline add` gates each batch's code as it appends. After a
@@ -452,6 +510,26 @@ worse, stop adding and fix the rows that are there.
 A block that compiles but panics, hangs, or prints something the prose
 does not claim is a defect in the row, and no gate will find it for you.
 
+### 7b. What makes a Rust row useful to the model (suggestions, not gates)
+
+- **Multi-turn debug rows are the rarest and most valuable shape.**
+  Only 26 of 53,985 old rows have a second exchange. A hard row where
+  the first reply gives code, the user reports a failure or asks for a
+  change, and the second reply fixes or extends it teaches the model to
+  read a report and patch, not only to write from scratch.
+- **Return, do not only print.** A function that returns a value the
+  caller uses (or a test that asserts it) shows the type and the
+  contract; `println!` shows the output. Use both across a batch.
+- **Let the user's turn carry the symptom.** "it says cannot borrow as
+  mutable twice" or "the second line is missing" gives the model
+  something to condition on. A user turn that already names the fix
+  teaches paraphrase, not diagnosis.
+- **One mechanism per row.** If the block needs two unrelated std
+  pieces, split it; the second half is a good follow-up turn.
+- **The prose names the mechanism in the user's words.** "the map owns
+  the key, so remove takes it back" beats "the API is flexible". Keep
+  it to one or two sentences under the cap (60 words).
+
 ## 8. Quality bar, per file
 
 A file is done when it has `target_rows` rows and all of these hold:
@@ -466,6 +544,10 @@ A file is done when it has `target_rows` rows and all of these hold:
   similarity below 0.40 against every other row, checked at append.
 - Top opening frame below 12% of the file.
 - Assistant prose mean inside 8 to 60 words.
+- Template shape inside the append ceilings: `so` connective ≤ 25%,
+  article opener ≤ 25%, single-sentence ≤ 80%, `main`-only blocks ≤ 50%
+  of a batch, user-turn fragments ≤ 10% (`check-template` reports these
+  per file; old files may exceed them, new rows may not).
 - Zero lexical overlap between the user turn and the reply below 15%
   of rows.
 - Difficulty mix near 2/3/3 easy/medium/hard for new rows, inside the
@@ -501,3 +583,9 @@ A file is done when it has `target_rows` rows and all of these hold:
   unsafe in 2024.
 - Do not teach a crate API as if it were std, and do not teach an old
   std API as if it were the current one.
+- Do not refill a category that `next` does not list: it is at or past
+  target, and the door will refuse the batch. Delete a staged batch for
+  a full category instead of retrying it.
+- Do not write another `fn main` with a single `println!` unless that is
+  the shape the user asked for; half of every new batch must be library
+  units or multi-item programs.

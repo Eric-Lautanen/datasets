@@ -75,6 +75,38 @@ Two mechanical rules that cost the most time when they are broken:
   lists the allowed intents per category. A `debug` row in `refactoring`
   fails even when the text is good.
 
+## 2b. Template law (enforced at append, 2026-12-19)
+
+The corpus already has a style monoculture: most old replies are one
+sentence, start with `the`, and join the cause with `, so`. A tiny model
+learns that frame instead of the answer. The door now refuses new rows
+that repeat it, mechanically, per category:
+
+- **Reply skeleton.** The reply prose is reduced to function words and
+  punctuation (content words become `_`) and compared with the rows
+  already in the category. A 3-shingle Jaccard above 0.60 is refused as
+  `template_skeleton`, naming the row it repeats. Swapping nouns into a
+  known frame does not pass; change the sentence structure.
+- **Batch shape quota** (batches of 5 or more rows). At most 25% of the
+  batch may use `so` as a connective, at most 25% may open with `a`,
+  `an`, or `the`, and at most 65% may be single-sentence replies. In
+  every batch of 5 or more, at least 15% of replies (one in five) must
+  run to 45 prose words or more; a batch that misses the floor is
+  refused whole before any row is appended.
+- **User turns are messages.** A user turn led by `a`/`an`/`the`, with
+  no `?` and no verb in its first eight words ("a pot that boils over
+  on a high flame.") is a topic label, not a message. Refused as
+  `user_turn_fragment` at any batch size.
+- **Targets are binding.** `add` refuses a category that is at or past
+  `target_rows` (exit 2) and skips rows past the remaining room with
+  `target_reached`.
+
+A batch recipe that passes comfortably: 5 rows, 1 with a `, so` tail,
+1 opening with an article, 3-4 single sentences, 1 reply of 50-80
+words that walks through two or three steps, and user turns that are
+real questions or statements. Check the current corpus against the
+same ceilings with `pipeline check-template --english data/english`.
+
 ## 3. The target voice — plain, direct, everyday English
 
 This is the law the synth2 run paid for with a full corpus wipe. Follow it.
@@ -143,7 +175,9 @@ syntax as if it were universal.
 Every category has a `description` in `categories.json`. That description
 defines its scope. Do not borrow rows across categories, and do not widen a
 category with new topics: depth beats breadth at this size. A new topic is an
-operator decision.
+operator decision. The `weight` field is a priority hint for `next` and
+`atlas` only; the trainer does not read it, so a weight change does not
+change loss — more or better rows do.
 
 ### request_english (weight 1.3, 600 rows each)
 Everyday English and the shape of a request. This is the group that teaches a
@@ -161,6 +195,18 @@ small model what a person wants.
 - `summarization`, `comparison`, `definition`, `examples`, `explaining` —
   the teaching shapes. Short, concrete, no jargon without a plain word.
 - `troubleshooting` — narrow the fault one step at a time with the user.
+- **Thin now (2026-12-19), fill these first:** `mentoring`, `on_call`,
+  `privacy`, `localization`, `question_ladder`, `handoff_context`,
+  `conversation_repair`, `accessibility`, `scope_negotiation`,
+  `back_and_forth`. They are at 160-210 of 500 rows and carry the
+  highest add priority in `next`. Multi-turn is natural here: a
+  question, an answer, a correction, a follow-up, where each turn
+  visibly uses the previous one. The corpus as a whole is about 100k
+  rows against a 58.8k target, so many older categories are full or
+  over target; `add` refuses them. Do not keep filling `permissions`,
+  `package_managers`, `control_flow`, `pattern_matching`,
+  `null_safety`, `mutability` or any other category `next` does not
+  list.
 
 ### reasoning (weight 1.2, 500 rows each)
 Handling an instruction. `ambiguity`, `implicit_requirements`, `constraints`,
@@ -225,15 +271,25 @@ cargo run --quiet --manifest-path pipeline/Cargo.toml -- next --top 5
 # 2. write a batch of 5 to 20 rows as a jsonl file OUTSIDE english/
 #    (ids and category are filled in for you; turns and intent are yours)
 
-# 3. append through the pipeline: validates, dedups, assigns ids, locks
+# 3. append through the pipeline: validates, dedups, refuses templates and
+#    a full category, assigns ids, locks. --dry-run runs every gate and
+#    writes nothing.
 cargo run --quiet --manifest-path pipeline/Cargo.toml -- add --category terminal --rows tmp/batch.jsonl --by <your-name>
 
 # 4. audit the whole corpus
-cargo run --quiet --manifest-path pipeline/Cargo.toml -- validate --english english
+cargo run --quiet --manifest-path pipeline/Cargo.toml -- validate --english data/english
 
-# 5. numbers: coverage, diversity, voice metrics
-cargo run --quiet --manifest-path pipeline/Cargo.toml -- status --english english
+# 5. numbers: coverage, diversity, voice metrics, template shape
+cargo run --quiet --manifest-path pipeline/Cargo.toml -- status --english data/english
+cargo run --quiet --manifest-path pipeline/Cargo.toml -- check-template --english data/english --top 10
 ```
+
+`next` lists only categories still below target, ordered by deficit times
+weight. A category at or past target refuses the append (exit 2); when
+`next` says every category is at target, stop adding and fix existing
+rows instead. `add` skips rows past the category's remaining room with
+`target_reached`; if a whole batch is skipped, it was queued for a full
+category and the staged file should be deleted, not retried.
 
 ### 7a. Quality check, every batch, not only when a check fails
 
@@ -255,7 +311,37 @@ read the new rows against this list. The pipeline cannot judge most of it.
   Keep one only when it carries meaning (`just the login flow`).
 - No spaced dash, no exclamation mark, no `it is not just X, it is Y`.
 - The length band holds: 8 to 110 words per reply, typical 20 to 45 words, one idea per sentence. Keep replies under 15 words to at most one in four turns outside the short-form categories.
+- Shape: at most one `, so` tail per five rows, at most one reply opening with `the/a/an` per five rows, at most three single-sentence replies per five rows, and at least one reply of 45+ words (a worked example, two or three linked steps, or a cause with its fix) per five rows. If a draft trips one of these, rewrite the sentence structure, not the nouns.
 - Numbers: zero-overlap under 15%, top two word opener under 3%.
+
+### 7b. What makes a row useful to the model (suggestions, not gates)
+
+The loss says English prose is the weak domain: v15 heldout was en
+1.3509 against rs 0.8573, and the shape census above shows why — the
+model sees the same short frame thousands of times and a long,
+reasoned reply almost never. A few habits buy more than volume:
+
+- **Write the second sentence.** The first sentence answers; the second
+  names the reason, the next step, or the case where the answer
+  changes. That is where the conditioning signal lives. One in five
+  rows should carry a real 45-100 word walk-through.
+- **Let the user turn be messy.** Real requests are short, partial, or
+  slightly wrong. A user turn that already contains the answer teaches
+  the model to paraphrase, not to answer. `question_ladder`,
+  `conversation_repair`, `clarification`, `uncertainty` and
+  `troubleshooting` are where that shape is taught.
+- **Use multi-turn where it is natural.** A follow-up that changes one
+  fact ("what if the list is empty?") teaches the model to hold context
+  and answer the new turn; a lone single exchange does not. The thin
+  categories above reward this.
+- **Vary the opening.** Open with the noun, the verb, or the next step,
+  not with `the X is ...`. `check-template` and `check-voice` show the
+  current frames; do not refill them.
+- **One fact per row.** A row that teaches two things splits into two
+  rows, and the second is often a better follow-up turn.
+- **Echo the user's noun in the first clause.** If the reply still
+  reads fine under a different question, it is too generic; add the
+  concrete thing the user asked about.
 
 `pipeline check-voice --english data/english` runs the mechanical half of
 that list in Rust using only the standard library: slop words, dashes, bangs, echo gaps and formula
@@ -292,6 +378,10 @@ A file is done when it has `target_rows` rows and all of these hold:
   below 0.40 against every other row.
 - Top opening frame below 12% of the file.
 - Assistant word mean inside 8 to 110, with new batches aiming near 25 to 45 words and at least one reply of 50 to 100 words in five.
+- Template shape inside the append ceilings: `so` connective ≤ 25%,
+  article opener ≤ 25%, single-sentence ≤ 65%, long replies (45+ prose
+  words) ≥ 15%, user-turn fragments ≤ 10% (`check-template` reports
+  these per file; old files may exceed them, new rows may not).
 - Zero lexical overlap between the user turn and the reply below 15% of rows.
 - Difficulty mix within 25 points of 3/3/2 easy/medium/hard.
 - Intent mix close to even across the category's `intents`.
@@ -308,3 +398,9 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not touch another writer's file while they hold it. Post in the
   room chat before touching files you did not author, and give other
   agents a window to object.
+- Do not refill a category that `next` does not list: it is at or past
+  target, and the door will refuse the batch. Delete a staged batch for
+  a full category instead of retrying it.
+- Do not write a user turn that is only a topic label ("a pot that
+  boils over") or a reply that is the same sentence shape with new
+  nouns; the door refuses both.

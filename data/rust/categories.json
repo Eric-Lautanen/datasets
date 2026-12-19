@@ -22,7 +22,7 @@
     "dedup_at_append": true,
     "shingle_size": 3,
     "dedup_scope": "corpus",
-    "near_dup_similarity": 0.4,
+    "near_dup_similarity": 0.45,
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "min_rows_for_frame_check": 10,

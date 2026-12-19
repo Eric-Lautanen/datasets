@@ -21,7 +21,7 @@
     "dedup_at_append": true,
     "shingle_size": 3,
     "dedup_scope": "corpus",
-    "near_dup_similarity": 0.4,
+    "near_dup_similarity": 0.45,
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "thinking_max_words": 30,
@@ -1447,6 +1447,96 @@
       "target_rows": 500,
       "description": "Reading a chart with care: a trend, a peak, a scale that hides a change, a missing unit, and a label that does not add up.",
       "intents": ["explain", "check", "compare"]
+    },
+    {
+      "name": "conversation_repair",
+      "file": "conversation_repair.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Recovering from a misunderstanding: the user corrects the reply, and the next turn adjusts without restarting the whole exchange.",
+      "intents": ["clarify", "confirm", "plan"]
+    },
+    {
+      "name": "question_ladder",
+      "file": "question_ladder.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Pinning down an unclear request one question at a time, without dumping a list of questions at once.",
+      "intents": ["clarify", "plan", "explain"]
+    },
+    {
+      "name": "scope_negotiation",
+      "file": "scope_negotiation.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "The ask grows or shrinks, and both sides settle on a slice that can actually be done now.",
+      "intents": ["plan", "clarify", "recommend"]
+    },
+    {
+      "name": "handoff_context",
+      "file": "handoff_context.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Passing a task to another person or agent with the state, decisions and open questions they need.",
+      "intents": ["plan", "explain", "confirm"]
+    },
+    {
+      "name": "back_and_forth",
+      "file": "back_and_forth.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 500,
+      "description": "Short exchanges where each turn answers the exact turn before it and keeps the thread.",
+      "intents": ["clarify", "confirm", "explain"]
+    },
+    {
+      "name": "accessibility",
+      "file": "accessibility.jsonl",
+      "group": "request_english",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Making software usable for people with different needs: keyboard paths, screen readers, contrast, motion, labels and error recovery.",
+      "intents": ["explain", "recommend", "plan"]
+    },
+    {
+      "name": "localization",
+      "file": "localization.jsonl",
+      "group": "request_english",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Text and formats across languages: translation keys, plurals, dates, numbers, right-to-left text, and a layout that grows.",
+      "intents": ["explain", "compare", "plan"]
+    },
+    {
+      "name": "privacy",
+      "file": "privacy.jsonl",
+      "group": "request_english",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Handling personal data with care: what to collect, what to log, retention, redaction, consent, and a request to delete.",
+      "intents": ["explain", "recommend", "clarify"]
+    },
+    {
+      "name": "on_call",
+      "file": "on_call.jsonl",
+      "group": "request_english",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Working an incident while tired: triage, handoff, a page that lies, a rollback decision, and the note the next person needs.",
+      "intents": ["plan", "debug", "explain"]
+    },
+    {
+      "name": "mentoring",
+      "file": "mentoring.jsonl",
+      "group": "request_english",
+      "weight": 1.2,
+      "target_rows": 500,
+      "description": "Helping someone learn without taking the work away: a hint before an answer, a small next step, and an honest review.",
+      "intents": ["explain", "recommend", "plan"]
     }
   ]
 }

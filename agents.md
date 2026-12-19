@@ -46,6 +46,31 @@ not the goal.
 - A corpus that stays clean at scale: dedup at generation time, law at
   append time, no training-time surprises.
 
+### How a run is judged (measurement law, 2026-12-19)
+
+- **Headline number is `heldout_tok`** on a fresh `prepare` from the
+  corpus: it is token-weighted and comparable with train loss. Log and
+  quote `heldout_macro` beside it, but remember it is example-weighted
+  and selects `_best.bin`; do not mix the two.
+- **Only compare like with like.** Held sets are per-prepare
+  content-component splits, so rows and tokens change between runs;
+  vocab size, tokenizer atoms, and model shape also move loss. A
+  cross-run delta is protocol-level unless held ids, vocab, and shape
+  are identical. The DBllm 0.17 prior is a different recipe and
+  tokenizer: directional proof that sub-1.0 is reachable, not a target
+  to subtract from our numbers.
+- **Report the breakdown every run:** `eval --breakdown` per lane and
+  the top worst categories, and say which domain carries the loss.
+  Recent runs put English prose well above Rust (v15: en 1.3509,
+  rs 0.8573). A single macro number hides the lane that is failing.
+- **Probe with `--tokens 256`.** The default cap (48) truncates Rust
+  replies mid-fence and makes code generation look worse than the
+  checkpoint is; a probe run at 48 tokens is a smoke test, not a
+  verdict. Loss alone is never the verdict; read the probe file.
+- **`weight` in `categories.json` is not a training weight.** The
+  trainer reads rows, not category weights; weight only orders `next`
+  and `atlas` priority. Do not expect a weight change to move loss.
+
 ## Binding laws (all lanes, no exceptions)
 
 1. **Standard library only, zero deps, no crates.** Every crate in this
@@ -89,6 +114,26 @@ not the goal.
    narration, never a repeat of the answer, absent on greetings and
    pure facts. The trainer decides packing/masking; the corpus never
    teaches thinking aloud inside the assistant reply.
+8. **Template and shape law.** Hand-written rows still drift into one
+   frame, so the door refuses frames mechanically at append:
+   - Reply skeleton (`template_skeleton`): prose with content words
+     collapsed to `_`; 3-shingle Jaccard above `rules.skeleton_similarity`
+     (0.60) against the same category is refused with the repeated row
+     named. Rephrasing the same sentence shape with new nouns does not
+     pass.
+   - Rust block skeleton (`template_block`): identifiers to `_`, numbers
+     to `#`; 4-shingles, gate `rules.block_skeleton_similarity` (0.80).
+   - Batch-shape quota (`template_batch_quota`, batches of 5+): share
+     caps for `so` connective replies, article-opener replies,
+     single-sentence replies, and `main`-only Rust blocks; a long-reply
+     floor (`batch_min_long_reply_share`, 0.15 English / 0.0 Rust,
+     `batch_long_reply_words` 45) refuses a whole batch that is too
+     short. User-turn fragments (article-led topic labels with no
+     question mark and no verb) are refused at any batch size.
+   - Category targets are binding: `add` refuses a category at or past
+     `target_rows` and skips rows past `remaining` with `target_reached`.
+   All limits live in `categories.json` `rules`; `check-template` is the
+   read-only report over the existing corpus.
 
 ## Layout
 
@@ -115,6 +160,7 @@ cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
 # check-rust is for ad-hoc files and direct patches; add already gated code
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
 cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust --top 10
+cargo run --manifest-path pipeline/Cargo.toml -- check-template --english data/english --top 15
 cargo run --manifest-path pipeline/Cargo.toml -- gate
 
 # build a training run / probe a checkpoint
@@ -123,7 +169,9 @@ cargo run --release --manifest-path models/Cargo.toml -- prepare \
 cargo run --release --manifest-path models/Cargo.toml -- train \
   --data models/runs/v2 --out models/runs/v2/model --epochs 48
 cargo run --release --manifest-path models/Cargo.toml -- probe \
-  --ckpt models/runs/v2/model_best.bin --out models/runs/v2/probe.txt
+  --ckpt models/runs/v2/model_best.bin --tokens 256 --out models/runs/v2/probe.txt
+cargo run --release --manifest-path models/Cargo.toml -- eval \
+  --ckpt models/runs/v2/model_best.bin --data models/runs/v2 --split heldout --breakdown
 ```
 
 House gate in every crate after any change: `cargo fmt -- --check`,
@@ -140,7 +188,11 @@ avoid, the word rows show what is already common. `pipeline atlas` is the
 per-category counterpart: it ranks where to add rows (`add_priority`) and
 where to edit them (`clean_priority`), with `--breakdown` folding in
 heldout loss and `--detail` naming individual rows. It is a finder, not a
-verdict; see `pipeline/README.md`.
+verdict; see `pipeline/README.md`. `pipeline check-template` is the shape
+census: per-category `so%`, article openers, single-sentence share,
+long-reply share, user fragments, `main`-only Rust blocks, and exact
+reply-skeleton duplicates, flagged against the same ceilings the append
+door enforces.
 
 ## Method (from DBllm synth1 + synth2, measured there)
 
@@ -159,9 +211,19 @@ verdict; see `pipeline/README.md`.
 ## Ratios (measured priors, not law)
 
 Update the numbers as the corpus grows; the shape of the rule is what we
-keep. Last measured 2026-12-10 at about 30.5k rows (english 21793,
-rust 8758).
+keep. Last measured 2026-12-19 at about 154k rows (english 100,031,
+rust 53,985); the earlier 2026-12-10 line was about 30.5k rows.
 
+- **Reply shape (measured 2026-12-19, `check-template`)**: English is a
+  style monoculture in the old corpus — 119 of 120 English categories
+  exceed at least one template ceiling (single-sentence replies 74-99%
+  per category, `so` connectives up to 78%, article openers up to 59%,
+  replies of 45+ prose words 0.7% English and 0.04% Rust; median reply
+  20 words English, 17 Rust). The append quotas now bound new rows:
+  `so` ≤ 25%, article openers ≤ 25%, single-sentence ≤ 65% English /
+  80% Rust, long replies ≥ 15% of English batches of 5+, `main`-only
+  Rust blocks ≤ 50% of a batch. The old rows stay as they are; new
+  rows must bend the other way.
 - **Thinking traces**: about 1 in 3 rows where a decision is real, none
   on greetings, thanks or plain lookups. Measured share: english 15.9
   percent, rust 3 percent (rust enabled later). Both train as targets.
@@ -218,6 +280,17 @@ the binding constraint, and one seeder at a time cannot grow the
 corpus fast enough. Stage rows outside `data/`; the owning agent
 spot-checks each delivery, queues it for append, and spawns the
 replacement immediately on the next slice.
+
+**Seeders follow `next`, and stop at target.** Before writing a batch,
+run `pipeline next` and pick a category it lists as short. A category
+at or past `target_rows` refuses new rows (exit 2) and a lander queue
+line for a full category is stale: delete the staged batch, do not
+retry it. When `next` says every category is at target, stop writing
+new rows and edit the existing ones instead (`atlas` clean list,
+`check-template` violations). Depth beats breadth: fill the thin
+categories in `next` before widening any category or inventing topics.
+The same rule applies to `models/runs/land_queue.*`: a `FULL` result
+drops the line.
 
 ## Status
 

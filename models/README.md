@@ -91,11 +91,16 @@ with the table disabled.
 
 - Sources: every `*.jsonl` in `--data` dirs (english + rust), parsed
   rows: `[bos] user [sep] (thinking [sep]) assistant [sep] … [eos]`.
-  Loss mask is 1 only on assistant tokens, code-field tokens, and the
-  final eos; user/thinking/sep are context only.
+  A `code` field gets a context newline before its tokens. Loss mask is
+  1 only on assistant tokens, code-field tokens, and the final eos;
+  user/thinking/sep are context only.
 - Tokenizer: closed vocabulary by atom frequency (word atoms plus all
-  printable-ASCII singletons, so ASCII round-trips exactly), saved in
-  the packed dir and embedded in checkpoints. BPE is the upgrade path.
+  printable-ASCII singletons, so ASCII round-trips exactly). Leading
+  spaces join the following word (`" world"` is one atom), `.` is its
+  own atom, and `atomize` borrows `&str` slices. Vocabulary is built
+  from train rows only, after split membership is decided, so
+  heldout-only atoms never leak in. Saved in the packed dir and
+  embedded in checkpoints. BPE is the upgrade path.
 - Vocabulary size follows the corpus (`--vocab auto`, the default;
   `--vocab N` pins it). `vocab.rs` walks a ladder of sizes
   (512 … 16384) and keeps the largest rung that passes three measured
@@ -115,9 +120,12 @@ with the table disabled.
   FNV-1a of its smallest fingerprint lands in the bottom 7% — a pure
   function of content, so additions never move an existing row (the
   DBllm seal). Packed form: `train.ids/.mask/.exids`, `held.*`,
-  `meta.txt`. Each packed file splits into `.partNNN` siblings at 49 MiB
-  so no artifact exceeds git's 50 MB file cap; a single-part file keeps
-  the old name, and `load_packed` reads both forms.
+  `meta.txt`. `ids` is binary `TMB1` (per row: u32 LE length + u16 LE
+  token ids), `mask` is the same with u8 values; `exids` stays text.
+  Each packed file splits into `.partNNN` siblings at 49 MiB so no
+  artifact exceeds git's 50 MB file cap; a single-part file keeps the
+  old name, and `load_packed` still reads older text-format dirs
+  (space-separated decimals) unchanged.
 
 ## Generation
 
@@ -255,6 +263,29 @@ macro loss (`--split train` for the train side).
   loss. The batched matmul helpers also process tokens in 16-token tiles
   so each 32-column weight block is reused before eviction (bit-identical
   loss; throughput stayed within run-to-run noise on the v21 shape).
+- 2026-12-19 training-protocol + data patch (from the Gemini review of
+  prepare/tokenizer/vocab/main): batch gradients are token-weighted
+  (`inv_n = 1 / batch_target_tokens`, serial and workers) so a 3-token
+  reply no longer gets ~30x the gradient per token of a 90-token code
+  reply. Heldout logs both `heldout_macro` (example-weighted, still
+  selects `_best.bin`) and `heldout_tok` (token-weighted, comparable
+  with train loss) in the epoch line, `held_point` probes and `eval`.
+  Vocab is built from train rows only after the split is decided;
+  atomizer joins leading spaces to words and splits `.` out; the code
+  field gets a context newline before it; `dynamic_shape` prefers the
+  deepest shape within 10% of the target (d96 L8 over d128 L4, with
+  the old min-diff fallback when nothing is near); `rep_penalty` also
+  exempts Rust keywords and common prelude names (`let`, `mut`, `fn`,
+  `self`, `ok`, `err`, `some`, `none`, `std`, ...); packed ids/masks
+  are binary `TMB1` (u16 ids, u8 masks, ~3x smaller than ASCII); and
+  heap churn is trimmed (`atomize` returns `Vec<&str>`, train texts
+  borrowed, one fingerprint sketch per row, `HashSet` in vocab build).
+  House gate green (fmt, clippy `--all-targets -- -D warnings`, 24
+  tests). Old v20 text-format packed dir still loads and evals
+  (heldout_macro 1.4406, heldout_tok 1.2198). Fresh full-corpus
+  prepare: 153,069 rows (142,475 train / 10,594 held), 16.90M train
+  tokens, vocab 3072 auto, predicted d64 L12 = 789,592 params; packed
+  ids+mask now 50 MB total in single files (was ~102 MB in parts).
 - V13 (35,335 rows prepared: 32,867 train / 2,468 held by
   content-component hash, 4,825,518 train tokens, vocab 1024,
   thinking masked as context, dynamic d64/L4 = 263,240 params,

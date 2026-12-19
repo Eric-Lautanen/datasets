@@ -383,6 +383,9 @@ pub fn param_count_for(vocab: usize, d: usize, layers: usize) -> usize {
 /// small deterministic grid. Epochs are repeats of the same tokens, so
 /// they buy fitting, not capacity, and are deliberately not counted here.
 /// `fix_d`/`fix_layers` pin one dimension when the user supplied it.
+/// Among shapes within 10% of the target, prefer the deepest one: a
+/// single-head DeltaNet gets more sequential steps and a smaller d*d
+/// state per token (d96 L8 over d128 L4 for near-equal params).
 /// Returns (d, layers, params).
 pub fn dynamic_shape(
     vocab: usize,
@@ -402,18 +405,36 @@ pub fn dynamic_shape(
         Some(f) => vec![f],
         None => vec![3, 4, 6, 8, 10, 12],
     };
-    let mut best: Option<(usize, usize, usize)> = None;
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for &d in &ds {
         for &layers in &ls {
-            let params = param_count_for(vocab, d, layers);
-            let smaller =
-                best.is_none_or(|(_, _, bp)| params.abs_diff(target) < bp.abs_diff(target));
-            if smaller {
-                best = Some((d, layers, params));
-            }
+            candidates.push((d, layers, param_count_for(vocab, d, layers)));
         }
     }
-    best.expect("grid always contains the fixed values or a free dimension")
+    let window = target / 10;
+    let near: Vec<(usize, usize, usize)> = candidates
+        .iter()
+        .copied()
+        .filter(|&(_, _, p)| p.abs_diff(target) <= window)
+        .collect();
+    if near.is_empty() {
+        let mut best = candidates[0];
+        for &c in &candidates[1..] {
+            if c.2.abs_diff(target) < best.2.abs_diff(target) {
+                best = c;
+            }
+        }
+        return best;
+    }
+    near.into_iter()
+        .max_by_key(|&(d, layers, params)| {
+            (
+                layers,
+                std::cmp::Reverse(params.abs_diff(target)),
+                std::cmp::Reverse(d),
+            )
+        })
+        .expect("near set is non-empty")
 }
 
 pub fn sigmoid(x: f32) -> f32 {
@@ -1422,7 +1443,7 @@ fn layer_backward(
 
 /// Forward+backward for one sequence. Returns (loss_sum, n_targets).
 /// Gradients accumulate into `grads`, scaled by `inv_n`, which the
-/// caller sets to 1/(n_targets * batch_len).
+/// caller sets to 1/batch_target_tokens (token-weighted batch loss).
 pub fn loss_and_grads(
     params: &Params,
     cfg: &Config,
@@ -2006,6 +2027,14 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_shape_prefers_depth_near_target() {
+        // Same target as v20: d96 L8 is within 10% and deeper than
+        // d128 L4, so depth wins the tie-break.
+        let (d, layers, _) = dynamic_shape(2048, 20_340_840, 16, None, None);
+        assert_eq!((d, layers), (96, 8));
+    }
+
+    #[test]
     fn save_load_roundtrip() {
         let mut cfg = tiny_cfg();
         cfg.loops = 2;
@@ -2014,7 +2043,7 @@ mod tests {
         // (load enforces it), so size the config from the built
         // tokenizer instead of the requested build size.
         let tok = Tokenizer::build_from_counts(
-            &crate::tokenizer::atom_counts(&["hello world test".to_string()]),
+            &crate::tokenizer::atom_counts(&["hello world test"]),
             cfg.vocab,
         );
         cfg.vocab = tok.len();

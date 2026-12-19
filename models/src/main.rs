@@ -192,47 +192,70 @@ fn target_count(mask: &[u32]) -> usize {
     mask.iter().skip(1).filter(|m| **m == 1).count()
 }
 
-fn heldout_macro(params: &Params, cfg: &Config, held: &[PackedExample], workers: usize) -> f32 {
+/// Returns (example-weighted macro loss, token-weighted loss). Train
+/// loss is token-weighted, so heldout_tok compares like-for-like;
+/// heldout_macro keeps the per-example view and drives best-checkpoint
+/// selection.
+fn heldout_losses(
+    params: &Params,
+    cfg: &Config,
+    held: &[PackedExample],
+    workers: usize,
+) -> (f32, f32) {
     if held.is_empty() {
-        return f32::NAN;
+        return (f32::NAN, f32::NAN);
     }
     let workers = workers.clamp(1, held.len());
     let chunk = held.len().div_ceil(workers);
-    // Each chunk returns its (sum, count) partial; partials are added in
-    // chunk order, so the result is deterministic for a fixed worker
-    // count and the eval uses the machine instead of one thread.
-    let partials: Vec<(f32, usize)> = std::thread::scope(|scope| {
+    // Each chunk returns its partials; partials are added in chunk
+    // order, so the result is deterministic for a fixed worker count
+    // and the eval uses the machine instead of one thread.
+    let partials: Vec<(f32, usize, f32, usize)> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for grp in held.chunks(chunk) {
             handles.push(scope.spawn(move || {
-                let mut sum = 0.0f32;
-                let mut n = 0usize;
+                let mut ex_sum = 0.0f32;
+                let mut ex_n = 0usize;
+                let mut tok_sum = 0.0f32;
+                let mut tok_n = 0usize;
                 for ex in grp {
                     let (loss, cnt) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
                     if cnt > 0 {
-                        sum += loss / cnt as f32;
-                        n += 1;
+                        ex_sum += loss / cnt as f32;
+                        ex_n += 1;
+                        tok_sum += loss;
+                        tok_n += cnt;
                     }
                 }
-                (sum, n)
+                (ex_sum, ex_n, tok_sum, tok_n)
             }));
         }
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or((0.0, 0)))
+            .map(|h| h.join().unwrap_or((0.0, 0, 0.0, 0)))
             .collect()
     });
-    let mut sum = 0.0f32;
-    let mut n = 0usize;
-    for (s, c) in partials {
-        sum += s;
-        n += c;
+    let mut ex_sum = 0.0f32;
+    let mut ex_n = 0usize;
+    let mut tok_sum = 0.0f32;
+    let mut tok_n = 0usize;
+    for (es, en, ts, tn) in partials {
+        ex_sum += es;
+        ex_n += en;
+        tok_sum += ts;
+        tok_n += tn;
     }
-    if n == 0 {
+    let macro_loss = if ex_n == 0 {
         f32::NAN
     } else {
-        sum / n as f32
-    }
+        ex_sum / ex_n as f32
+    };
+    let tok_loss = if tok_n == 0 {
+        f32::NAN
+    } else {
+        tok_sum / tok_n as f32
+    };
+    (macro_loss, tok_loss)
 }
 
 /// Parse a comma-separated list of intra-epoch heldout fractions. Each
@@ -284,14 +307,15 @@ fn emit_held_points(
         && step_no.saturating_sub(epoch_start_step) >= ctx.frac_steps[*next_frac]
     {
         let probe_start = Instant::now();
-        let loss = heldout_macro(ctx.params, ctx.cfg, ctx.held, ctx.workers);
+        let (loss, tok_loss) = heldout_losses(ctx.params, ctx.cfg, ctx.held, ctx.workers);
         *probe_wall += probe_start.elapsed().as_secs_f64();
         log.line(&format!(
-            "held_point epoch {} frac {:.2} step {} heldout_macro {:.6}",
+            "held_point epoch {} frac {:.2} step {} heldout_macro {:.6} heldout_tok {:.6}",
             epoch + 1,
             ctx.fracs[*next_frac],
             step_no,
-            loss
+            loss,
+            tok_loss
         ));
         *next_frac += 1;
     }
@@ -539,7 +563,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         params: std::sync::Arc<Params>,
         train: std::sync::Arc<Vec<PackedExample>>,
         indices: Vec<usize>,
-        batch_len: usize,
+        inv_n: f32,
         grads: Params,
     }
     struct BatchResult {
@@ -565,7 +589,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                         params,
                         train,
                         indices,
-                        batch_len,
+                        inv_n,
                         mut grads,
                     } = job;
                     model::clear_grads(&mut grads);
@@ -576,7 +600,6 @@ fn cmd_train(cli: &Cli) -> i32 {
                         if n == 0 {
                             continue;
                         }
-                        let inv_n = 1.0 / (n as f32 * batch_len as f32);
                         let (ls, cnt) = model::loss_and_grads(
                             &params, &cfg, &ex.ids, &ex.mask, &mut grads, inv_n,
                         );
@@ -646,8 +669,8 @@ fn cmd_train(cli: &Cli) -> i32 {
         // and leaves roughly half the workers idle. Sorting within
         // modest blocks of the shuffled order makes batches
         // length-homogeneous; shuffling the batches afterwards keeps
-        // step order random. Step count, batch size, gradient scaling,
-        // merge order and LR schedule are unchanged.
+        // step order random. Step count, batch size, merge order and LR
+        // schedule are unchanged.
         let bucket = bsz.saturating_mul(64);
         for block in order.chunks_mut(bucket) {
             block.sort_by_key(|&idx| train[idx].ids.len());
@@ -689,6 +712,18 @@ fn cmd_train(cli: &Cli) -> i32 {
                 );
             }
             let chunk = &order[start..(start + bsz).min(order.len())];
+            // Token-weighted batch loss: each target token gets weight
+            // 1 / batch_target_tokens, so short replies no longer get
+            // ~30x more gradient per token than long code replies.
+            let batch_targets: usize = chunk
+                .iter()
+                .map(|&idx| target_count(&train[idx].mask))
+                .sum();
+            let inv_n = if batch_targets > 0 {
+                1.0 / batch_targets as f32
+            } else {
+                0.0
+            };
             model::clear_grads(&mut batch_grads);
             let grads = &mut batch_grads;
             if workers <= 1 {
@@ -698,7 +733,6 @@ fn cmd_train(cli: &Cli) -> i32 {
                     if n == 0 {
                         continue;
                     }
-                    let inv_n = 1.0 / (n as f32 * chunk.len() as f32);
                     let (ls, cnt) =
                         model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut *grads, inv_n);
                     epoch_loss += ls;
@@ -717,7 +751,7 @@ fn cmd_train(cli: &Cli) -> i32 {
                         params: std::sync::Arc::clone(&params),
                         train: std::sync::Arc::clone(&train),
                         indices: grp.to_vec(),
-                        batch_len: chunk.len(),
+                        inv_n,
                         grads: wg,
                     };
                     if pool[wi].job_tx.send(job).is_err() {
@@ -795,7 +829,7 @@ fn cmd_train(cli: &Cli) -> i32 {
         run_seq_tokens += epoch_seq_tokens;
         run_target_tokens += epoch_tokens;
         let held_start = Instant::now();
-        let held_loss = heldout_macro(&params, &cfg, &held, workers);
+        let (held_loss, held_tok) = heldout_losses(&params, &cfg, &held, workers);
         probe_wall += held_start.elapsed().as_secs_f64();
         let train_loss = if epoch_tokens > 0 {
             epoch_loss / epoch_tokens as f32
@@ -803,10 +837,11 @@ fn cmd_train(cli: &Cli) -> i32 {
             f32::NAN
         };
         log.line(&format!(
-            "epoch {} train_loss {:.4} heldout_macro {:.4} lr {:.6}",
+            "epoch {} train_loss {:.4} heldout_macro {:.4} heldout_tok {:.4} lr {:.6}",
             epoch + 1,
             train_loss,
             held_loss,
+            held_tok,
             last_lr
         ));
         if held_loss.is_finite() && held_loss < best_held {
@@ -889,9 +924,79 @@ fn penalizable(tok: &tokenizer::Tokenizer, id: u32) -> bool {
     if core.is_empty() || !core.chars().any(|c| c.is_ascii_alphabetic()) {
         return false;
     }
+    // Keep English function words and Rust keywords/common prelude
+    // names unpenalized: repeating `let`, `mut`, `fn`, `self`, `Ok`,
+    // `Err`, `Some`, `None`, `std` is required syntax in code.
     !matches!(
         core.to_ascii_lowercase().as_str(),
-        "the" | "a" | "an" | "is" | "are" | "of" | "to" | "and" | "in" | "it" | "so"
+        "the"
+            | "a"
+            | "an"
+            | "is"
+            | "are"
+            | "of"
+            | "to"
+            | "and"
+            | "in"
+            | "it"
+            | "so"
+            | "with"
+            | "for"
+            | "on"
+            | "that"
+            | "this"
+            | "as"
+            | "by"
+            | "or"
+            | "if"
+            | "not"
+            | "be"
+            | "at"
+            | "from"
+            | "let"
+            | "mut"
+            | "fn"
+            | "pub"
+            | "use"
+            | "mod"
+            | "const"
+            | "static"
+            | "struct"
+            | "enum"
+            | "impl"
+            | "trait"
+            | "type"
+            | "where"
+            | "while"
+            | "loop"
+            | "else"
+            | "match"
+            | "return"
+            | "break"
+            | "continue"
+            | "self"
+            | "super"
+            | "crate"
+            | "ref"
+            | "move"
+            | "unsafe"
+            | "extern"
+            | "async"
+            | "await"
+            | "dyn"
+            | "true"
+            | "false"
+            | "std"
+            | "core"
+            | "alloc"
+            | "ok"
+            | "err"
+            | "some"
+            | "none"
+            | "string"
+            | "vec"
+            | "option"
+            | "result"
     )
 }
 
@@ -1311,9 +1416,9 @@ fn cmd_eval(cli: &Cli) -> i32 {
         .map(|n| n.get())
         .unwrap_or(1)
         .min(8);
-    let loss = heldout_macro(&params, &cfg, examples, eval_workers);
+    let (loss, tok_loss) = heldout_losses(&params, &cfg, examples, eval_workers);
     println!(
-        "{split_name}_macro_loss={loss:.4} {split_name}_rows={}",
+        "{split_name}_macro_loss={loss:.4} {split_name}_tok_loss={tok_loss:.4} {split_name}_rows={}",
         examples.len()
     );
     if cli.get("breakdown").is_some() {

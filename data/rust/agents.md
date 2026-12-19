@@ -48,9 +48,9 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `id` | `rs_<category>_<6 digits>`. Assigned by the pipeline on append. Never reuse, never reorder. |
 | `category` | Must equal the file stem and a `name` in `categories.json`. |
 | `intent` | One of the `intents` listed for that category in `categories.json`. |
-| `difficulty` | `easy`, `medium` or `hard`. Keep the mix near 3 easy / 3 medium / 2 hard per 8 rows. |
+| `difficulty` | `easy`, `medium` or `hard`. Keep the mix near 2 easy / 3 medium / 3 hard per 8 rows. Hard means real logic: state, multi-step flow, or several std pieces working together, not a longer block of easy lines. |
 | `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. Most rows are 1 exchange. |
-| `text` | Plain English prose plus, where the category requires it, one fenced `rust` block. ASCII only. Max 2400 characters. |
+| `text` | Plain English prose plus, where the category requires it, one fenced `rust` block. ASCII only. Max 3200 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
 The optional key `thinking` is enabled in `row_schema`: a short plain
@@ -163,9 +163,11 @@ it; never argue with the gate, fix the code.
   provably present by construction in the same breath; prefer `?`,
   matches, and plain error returns. A row whose lesson is a panic says
   so in prose and puts the panic in `panics_and_assertions`.
-- **Small.** One idea per block. Aim under 30 lines; a block over 40
-  lines is two rows fighting. Programs in `programs_patterns` may run
-  longer but still stay one shape.
+- **Small, but deep.** One idea per block. Easy rows aim under 30 lines.
+  A hard row may run to 60 lines and 3200 characters when real state,
+  branching, or several std pieces need the room; a block over 60 lines
+  is two rows fighting. Programs in `programs_patterns` may run longer
+  but still stay one shape. More lines alone do not make a row hard.
 - **Real names, real std paths.** No placeholder types (`Foo`, `Bar`
   as the lesson), no invented std APIs. If `std::collections::HashMap`
   is the tool, write `std::collections::HashMap` in the import.
@@ -293,6 +295,19 @@ checked against the toolchain on this machine.
 - `LazyLock` needs `T: Sync` for a `static`, because the initializer
   can run on any thread. A row that puts a non `Sync` value in a
   `LazyLock` static does not compile.
+
+## 5e. Complexity law (operator call, 2026-12-19)
+
+The corpus has enough basic examples. New Rust rows must add depth, not
+another one call basic. For each batch: write 2 easy / 3 medium / 3 hard
+or lean harder (0 easy / 4 medium / 6 hard is fine). A hard row shows
+real logic: a small state machine, a two stage pipeline, a borrowed slice
+split across workers, a frame read in steps, a guard held to the right
+scope, or error paths handled without a shortcut. Keep the prose plain and
+one idea per block, and keep the code honest and idiomatic. Do not pad a
+row with filler lines to look hard. The validator's difficulty check still
+centres on 3/8, 3/8, 2/8 with a 25 point window; aiming at 2/3/3 or harder
+stays inside it.
 
 ## 6. What to synth, by group
 
@@ -451,7 +466,8 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Assistant prose mean inside 8 to 30 words.
 - Zero lexical overlap between the user turn and the reply below 15%
   of rows.
-- Difficulty mix within 25 points of 3/3/2 easy/medium/hard.
+- Difficulty mix near 2/3/3 easy/medium/hard for new rows, inside the
+  validator's 25 point window around its 3/3/2 centre.
 - Intent mix close to even across the category's `intents`.
 - Standard library only: every import in every block resolves under `std::` or the
   block's own items. The pipeline rejects anything else.

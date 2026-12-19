@@ -464,9 +464,13 @@ fn matvec_into(x: &[f32], w: &[f32], d_in: usize, d_out: usize, y: &mut [f32]) {
 
 /// Tokens per tile in the batched matmul helpers. A 32-column weight
 /// block for the wide FFN matrices (384 rows at d=96) is 48 KB, too big
-/// for L1, so processing 16 tokens per pass reuses each block 16 times
-/// before it is evicted instead of reloading it every token.
-const TILE_T: usize = 16;
+/// for L1, so processing 8 tokens per pass reuses each block 8 times
+/// before it is evicted instead of reloading it every token. 8 rather
+/// than 16: a 16x32 y tile needs 32 zmm registers on its own and spills
+/// y back to L1 on every i step; 8 rows fit beside wrow and the xi
+/// broadcast, and the halved dyt working set in matmul_t_into (16 KB at
+/// d_out=512) leaves L1 headroom.
+const TILE_T: usize = 8;
 
 /// Batched y[t, j] = sum_i x[t, i] * W[i, j] over a whole sequence.
 fn matmul_into(x: &[f32], w: &[f32], t_len: usize, d_in: usize, d_out: usize, y: &mut [f32]) {
@@ -1071,7 +1075,8 @@ fn head_dxn_block(emb: &[f32], d: usize, vocab: usize, dlog: &[f32], b: usize, o
 }
 
 /// grad_emb[i, j] += sum_t dlog[t, i] * xn[t, j] for a block of targets.
-/// Row blocks stay in L1 across the block's tokens.
+/// Row blocks stay in L1 across the block's tokens. 32 rows at d=128 is
+/// 16 KB, under half of a 32 KB L1d, leaving room for dlog and xt.
 fn head_emb_grad_block(
     emb_grad: &mut [f32],
     d: usize,
@@ -1080,7 +1085,7 @@ fn head_emb_grad_block(
     xn: &[f32],
     b: usize,
 ) {
-    const IB: usize = 64;
+    const IB: usize = 32;
     for ib in (0..vocab).step_by(IB) {
         let ilen = IB.min(vocab - ib);
         for t in 0..b {
@@ -1527,8 +1532,11 @@ pub fn loss_and_grads(
         w.put();
         return (0.0, 0);
     }
-    // Final RMSNorm backward (per position).
-    for t in 0..t_len {
+    // Final RMSNorm backward on target positions only: dxn_final is zero
+    // elsewhere, so skipping those positions only avoids work and a
+    // zero dgain contribution.
+    w.dh[..t_len * d].fill(0.0);
+    for &t in &w.targets {
         let sl = t * d..(t + 1) * d;
         rms_backward_into(
             &w.dxn_final[sl.clone()],
@@ -1601,6 +1609,10 @@ impl Adam {
         let b2 = 0.999f32;
         let bc1 = 1.0 - b1.powi(self.t as i32);
         let bc2 = 1.0 - b2.powi(self.t as i32);
+        // Hoist bias-correction divisions out of the per-parameter loop:
+        // two multiplies replace two divisions per parameter.
+        let lr_bc1 = lr / bc1;
+        let inv_bc2 = 1.0 / bc2;
         let upd = |p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], apply_wd: bool| {
             let wd_lr = if apply_wd { wd * lr } else { 0.0 };
             // Zip loops drop the per-element bounds checks so LLVM can
@@ -1615,9 +1627,8 @@ impl Adam {
                 let vi_new = b2 * *vi + (1.0 - b2) * *gi * *gi;
                 *mi = mi_new;
                 *vi = vi_new;
-                let mh = mi_new / bc1;
-                let vh = vi_new / bc2;
-                *pi -= lr * mh / (vh.sqrt() + 1e-8) + wd_lr * *pi;
+                let vh = vi_new * inv_bc2;
+                *pi -= lr_bc1 * mi_new / (vh.sqrt() + 1e-8) + wd_lr * *pi;
             }
         };
         upd(

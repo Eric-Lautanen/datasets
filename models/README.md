@@ -286,6 +286,17 @@ macro loss (`--split train` for the train side).
   prepare: 153,069 rows (142,475 train / 10,594 held), 16.90M train
   tokens, vocab 3072 auto, predicted d64 L12 = 789,592 params; packed
   ids+mask now 50 MB total in single files (was ~102 MB in parts).
+- 2026-12-19 hot-loop patch (Gemini read of model.rs): `TILE_T` 16 → 8
+  so the 8x32 y tile fits in registers beside wrow and the xi
+  broadcast (16 rows needed 32 zmm registers and spilled y to L1 on
+  every i step), `head_emb_grad_block` `IB` 64 → 32 (16 KB at d=128),
+  Adam bias-correction divisions hoisted to two reciprocals, and the
+  final RMSNorm backward runs only on target positions (non-target
+  `dxn_final` is zero). House gate green (fmt, clippy --all-targets
+  -- -D warnings, 24 tests). On the v20 data (20 steps from
+  model_best.bin, 8 workers, bsz 8, two runs each): `train_wall_s`
+  3.432/3.330 → 3.335/3.284 (about 2-3% faster), seq tokens/s
+  7,512/7,742 → 7,730/7,852, printed losses identical.
 - V13 (35,335 rows prepared: 32,867 train / 2,468 held by
   content-component hash, 4,825,518 train tokens, vocab 1024,
   thinking masked as context, dynamic d64/L4 = 263,240 params,

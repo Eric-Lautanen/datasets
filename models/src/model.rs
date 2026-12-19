@@ -511,11 +511,7 @@ const EPS: f32 = 1e-5;
 /// Writes xhat = x * rstd into `out`; returns rstd.
 fn rms_hat_into(x: &[f32], out: &mut [f32]) -> f32 {
     let d = x.len() as f32;
-    let mut ms = 0.0f32;
-    for v in x {
-        ms += v * v;
-    }
-    ms /= d;
+    let ms = dot(x, x) / d;
     let rstd = 1.0 / (ms + EPS).sqrt();
     for (o, v) in out.iter_mut().zip(x.iter()) {
         *o = v * rstd;
@@ -584,7 +580,7 @@ pub struct LayerCache {
     pub ffn_a: Vec<f32>,
 }
 
-type FinalCache = (Vec<f32>, Vec<f32>, Vec<f32>);
+type FinalCache = (Vec<f32>, Vec<f32>);
 
 thread_local! {
     static CACHE_POOL: std::cell::RefCell<Vec<LayerCache>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -747,24 +743,29 @@ impl LayerCache {
 pub struct SeqCache {
     pub layers: Vec<LayerCache>,
     pub xhat_final: Vec<f32>,
-    pub xn_final: Vec<f32>,
     pub rstd_final: Vec<f32>,
 }
 
 // ---------------------------------------------------------------- forward
 
+/// One position of a layer step: input residual, index, output slot.
+struct StepPos<'a> {
+    h: &'a [f32],
+    t: usize,
+    out: &'a mut [f32],
+}
+
 fn layer_step(
     cfg: &Config,
     lp: &LayerParams,
-    h: &[f32],
+    pos: StepPos<'_>,
     state: &mut [f32],
     cache: Option<&mut LayerCache>,
-    t: usize,
-    h_out: &mut [f32],
+    s: &mut Scratch,
 ) {
+    let StepPos { h, t, out: h_out } = pos;
     let d = cfg.d;
     let ffn = cfg.ffn;
-    let mut s = Scratch::take(d, ffn);
     let rstd1 = rms_hat_into(h, &mut s.xhat);
     for (xn_i, (xh, g)) in s.xn.iter_mut().zip(s.xhat.iter().zip(lp.n1.iter())) {
         *xn_i = xh * g;
@@ -850,20 +851,25 @@ fn layer_step(
     for i in 0..d {
         h_out[i] = s.h1[i] + s.f[i];
     }
-    s.put();
 }
 
-/// Forward over a token sequence. Returns logits [T][vocab] (rows for
-/// non-target positions stay zero when `logit_mask` is given: only
-/// positions whose NEXT token is a training target get computed,
-/// which is most of the head cost at large vocab), plus a cache when
-/// `want_cache` (training). States start at zero.
+/// Tied-head logits for one position: out[j] = dot(emb[j], xn).
+fn head_row(params: &Params, d: usize, xn: &[f32], out: &mut [f32]) {
+    for (j, o) in out.iter_mut().enumerate() {
+        *o = dot(&params.emb[j * d..(j + 1) * d], xn);
+    }
+}
+
+/// Forward over a token sequence. Returns the final-normed hidden rows
+/// [T][d] (input to the tied head) plus a cache when `want_cache`
+/// (training). States start at zero. Head logits are not materialized
+/// here: callers compute one target row at a time so the softmax row
+/// stays in cache and non-target positions cost nothing.
 pub fn forward_sequence(
     params: &Params,
     cfg: &Config,
     tokens: &[u32],
     want_cache: bool,
-    logit_mask: Option<&[u32]>,
 ) -> (Vec<f32>, Option<SeqCache>) {
     let t_len = tokens.len();
     let d = cfg.d;
@@ -884,18 +890,17 @@ pub fn forward_sequence(
     } else {
         Vec::new()
     };
-    let mut logits = vec![0.0f32; t_len * cfg.vocab];
-    let (mut xhat_final, mut xn_final, mut rstd_final) = if want_cache {
-        let (mut a, mut b, mut c) = FINAL_POOL
+    let (mut xhat_final, mut rstd_final) = if want_cache {
+        let (mut a, mut c) = FINAL_POOL
             .with(|p| p.borrow_mut().pop())
             .unwrap_or_default();
         a.resize(t_len * d, 0.0);
-        b.resize(t_len * d, 0.0);
         c.resize(t_len, 0.0);
-        (a, b, c)
+        (a, c)
     } else {
-        (Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new())
     };
+    let mut xn_final = vec![0.0f32; t_len * d];
     let mut h = vec![0.0f32; d];
     let mut h_next = vec![0.0f32; d];
     let mut xf = vec![0.0f32; d];
@@ -908,6 +913,7 @@ pub fn forward_sequence(
         Vec::new()
     };
     let mut h_conv = vec![0.0f32; d];
+    let mut scratch = Scratch::take(d, cfg.ffn);
 
     for t in 0..t_len {
         let id = tokens[t] as usize;
@@ -946,21 +952,27 @@ pub fn forward_sequence(
                 layer_step(
                     cfg,
                     &params.layers[l % cfg.layers],
-                    h_src,
+                    StepPos {
+                        h: h_src,
+                        t,
+                        out: &mut h_next,
+                    },
                     &mut states[l],
                     Some(c),
-                    t,
-                    &mut h_next,
+                    &mut scratch,
                 );
             } else {
                 layer_step(
                     cfg,
                     &params.layers[l % cfg.layers],
-                    h_src,
+                    StepPos {
+                        h: h_src,
+                        t,
+                        out: &mut h_next,
+                    },
                     &mut states[l],
                     None,
-                    t,
-                    &mut h_next,
+                    &mut scratch,
                 );
             }
             std::mem::swap(&mut h, &mut h_next);
@@ -971,59 +983,42 @@ pub fn forward_sequence(
         }
         if want_cache {
             xhat_final[t * d..(t + 1) * d].copy_from_slice(&xf);
-            xn_final[t * d..(t + 1) * d].copy_from_slice(&xn);
             rstd_final[t] = rstd;
         }
-        // Tied head, only where a target follows (see doc comment).
-        let want_logits = match logit_mask {
-            None => true,
-            Some(m) => t + 1 < tokens.len() && m[t + 1] == 1,
-        };
-        if want_logits {
-            for vid in 0..cfg.vocab {
-                let row = &params.emb[vid * d..(vid + 1) * d];
-                logits[t * cfg.vocab + vid] = dot(row, &xn);
-            }
-        }
+        xn_final[t * d..(t + 1) * d].copy_from_slice(&xn);
     }
+    scratch.put();
     let cache = if want_cache {
         Some(SeqCache {
             layers: layer_caches,
             xhat_final,
-            xn_final,
             rstd_final,
         })
     } else {
         None
     };
-    (logits, cache)
+    (xn_final, cache)
 }
 
 /// Cross-entropy (sum, count) over masked target positions, no grads.
 pub fn seq_loss(params: &Params, cfg: &Config, tokens: &[u32], mask: &[u32]) -> (f32, usize) {
-    let (logits, _) = forward_sequence(params, cfg, tokens, false, Some(mask));
-    loss_from_logits(&logits, cfg, tokens, mask)
-}
-
-fn loss_from_logits(logits: &[f32], cfg: &Config, tokens: &[u32], mask: &[u32]) -> (f32, usize) {
+    let (xn_final, _) = forward_sequence(params, cfg, tokens, false);
+    let d = cfg.d;
+    let mut row = vec![0.0f32; cfg.vocab];
     let mut sum = 0.0f32;
     let mut n = 0usize;
     for t in 0..tokens.len().saturating_sub(1) {
         if mask[t + 1] == 0 {
             continue;
         }
-        let row = &logits[t * cfg.vocab..(t + 1) * cfg.vocab];
+        head_row(params, d, &xn_final[t * d..(t + 1) * d], &mut row);
         let target = tokens[t + 1] as usize;
-        sum += -log_softmax_at(row, target);
+        let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let denom: f32 = row.iter().map(|x| (x - m).exp()).sum();
+        sum += m + denom.ln() - row[target];
         n += 1;
     }
     (sum, n)
-}
-
-fn log_softmax_at(row: &[f32], target: usize) -> f32 {
-    let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-    let denom: f32 = row.iter().map(|x| (x - m).exp()).sum();
-    (row[target] - m) - denom.ln()
 }
 
 // ---------------------------------------------------------------- backward
@@ -1040,17 +1035,39 @@ pub fn zero_grads(cfg: &Config) -> Params {
     g
 }
 
+/// Zero every gradient buffer in place so a persistent worker reuses
+/// one Params allocation across batches.
+pub fn clear_grads(g: &mut Params) {
+    g.emb.fill(0.0);
+    g.ngram.fill(0.0);
+    g.final_norm.fill(0.0);
+    for l in &mut g.layers {
+        l.wq.fill(0.0);
+        l.wk.fill(0.0);
+        l.wv.fill(0.0);
+        l.wo.fill(0.0);
+        l.wb.fill(0.0);
+        l.wa.fill(0.0);
+        l.n1.fill(0.0);
+        l.w1.fill(0.0);
+        l.w2.fill(0.0);
+        l.n2.fill(0.0);
+        l.bb = 0.0;
+        l.ba = 0.0;
+    }
+}
+
 fn layer_backward(
     cfg: &Config,
     lp: &LayerParams,
     gp: &mut LayerParams,
     cache: &LayerCache,
+    s: &mut Scratch,
     dh: &mut [f32],
     t_len: usize,
 ) {
     let d = cfg.d;
     let ffn = cfg.ffn;
-    let mut s = Scratch::take(d, ffn);
     s.dstate.fill(0.0); // grad wrt S at step t+1 (updated in place)
 
     for t in (0..t_len).rev() {
@@ -1175,7 +1192,6 @@ fn layer_backward(
             dh[t * d + i] = s.dh_norm[i] + s.dh1[i];
         }
     }
-    s.put();
 }
 
 /// Forward+backward for one sequence. Returns (loss_sum, n_targets).
@@ -1192,32 +1208,34 @@ pub fn loss_and_grads(
 ) -> (f32, usize) {
     let d = cfg.d;
     let t_len = tokens.len();
-    let (logits, cache) = forward_sequence(params, cfg, tokens, true, Some(mask));
+    let (xn_final, cache) = forward_sequence(params, cfg, tokens, true);
     let cache = cache.expect("cache requested");
-    let (loss_sum, n) = loss_from_logits(&logits, cfg, tokens, mask);
-    if n == 0 {
-        return (0.0, 0);
-    }
 
-    // dlogits + head grads + final-norm input grads.
+    // Fused head pass: one target at a time, computing the logit row,
+    // the cross-entropy loss, softmax and dlog in a single [vocab]
+    // buffer (L1-resident), plus head grads and final-norm inputs.
     let mut dh = vec![0.0f32; t_len * d];
     let mut dxn_final = vec![0.0f32; t_len * d];
+    let mut row = vec![0.0f32; cfg.vocab];
     let mut dlog = vec![0.0f32; cfg.vocab];
+    let mut loss_sum = 0.0f32;
+    let mut n = 0usize;
     for t in 0..t_len.saturating_sub(1) {
         if mask[t + 1] == 0 {
             continue;
         }
-        let row = &logits[t * cfg.vocab..(t + 1) * cfg.vocab];
-        let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let xn = &xn_final[t * d..(t + 1) * d];
+        head_row(params, d, xn, &mut row);
         let target = tokens[t + 1] as usize;
-        let xn = &cache.xn_final[t * d..(t + 1) * d];
-        // one exp per vocab entry (was two), reuse the dlog buffer
+        let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
         let mut denom = 0.0f32;
         for (dj, x) in dlog.iter_mut().zip(row.iter()) {
             let e = (x - m).exp();
             *dj = e;
             denom += e;
         }
+        loss_sum += m + denom.ln() - row[target];
+        n += 1;
         let inv = inv_n / denom;
         let dxn_t = &mut dxn_final[t * d..(t + 1) * d];
         for (j, dj) in dlog.iter_mut().enumerate() {
@@ -1234,6 +1252,17 @@ pub fn loss_and_grads(
                 *dx += dj * e;
             }
         }
+    }
+    if n == 0 {
+        // Return the pooled caches before the early exit.
+        let SeqCache {
+            layers,
+            xhat_final,
+            rstd_final,
+        } = cache;
+        CACHE_POOL.with(|p| *p.borrow_mut() = layers);
+        FINAL_POOL.with(|p| p.borrow_mut().push((xhat_final, rstd_final)));
+        return (0.0, 0);
     }
     // Final RMSNorm backward (per position).
     let mut dx = vec![0.0f32; d];
@@ -1259,12 +1288,14 @@ pub fn loss_and_grads(
     // backward consumed its block output grad). Embedding scatter below.
     // Shared weights: each pass has its own cache but accumulates into
     // the same parameter gradients, so looping needs no new derivative.
+    let mut scratch = Scratch::take(d, cfg.ffn);
     for l in (0..cfg.layers * cfg.loops).rev() {
         layer_backward(
             cfg,
             &params.layers[l % cfg.layers],
             &mut grads.layers[l % cfg.layers],
             &cache.layers[l],
+            &mut scratch,
             &mut dh,
             t_len,
         );
@@ -1272,6 +1303,7 @@ pub fn loss_and_grads(
             conv_backward_into(&mut dh, cfg.conv_k, d, t_len);
         }
     }
+    scratch.put();
     if cfg.ngram_rows > 0 {
         let rows = cfg.ngram_rows;
         for t in 0..t_len {
@@ -1292,13 +1324,10 @@ pub fn loss_and_grads(
     let SeqCache {
         layers,
         xhat_final,
-        xn_final,
         rstd_final,
     } = cache;
     CACHE_POOL.with(|p| *p.borrow_mut() = layers);
-    FINAL_POOL.with(|p| {
-        p.borrow_mut().push((xhat_final, xn_final, rstd_final));
-    });
+    FINAL_POOL.with(|p| p.borrow_mut().push((xhat_final, rstd_final)));
     (loss_sum, n)
 }
 
@@ -1340,6 +1369,13 @@ impl Adam {
             &grads.emb,
             &mut self.m.emb,
             &mut self.v.emb,
+            true,
+        );
+        upd(
+            &mut params.ngram,
+            &grads.ngram,
+            &mut self.m.ngram,
+            &mut self.v.ngram,
             true,
         );
         upd(
@@ -1386,11 +1422,11 @@ fn cfg_layers(p: &Params) -> usize {
 }
 
 fn sum_sq(v: &[f32]) -> f32 {
-    v.iter().map(|x| x * x).sum()
+    dot(v, v)
 }
 
 pub fn grad_norm(g: &Params) -> f32 {
-    let mut s = sum_sq(&g.emb) + sum_sq(&g.final_norm);
+    let mut s = sum_sq(&g.emb) + sum_sq(&g.ngram) + sum_sq(&g.final_norm);
     for l in &g.layers {
         s += sum_sq(&l.wq)
             + sum_sq(&l.wk)
@@ -1418,6 +1454,7 @@ pub fn add_grads(dst: &mut Params, src: &Params) {
         }
     }
     add_into(&mut dst.emb, &src.emb);
+    add_into(&mut dst.ngram, &src.ngram);
     add_into(&mut dst.final_norm, &src.final_norm);
     for (dl, sl) in dst.layers.iter_mut().zip(src.layers.iter()) {
         add_into(&mut dl.wq, &sl.wq);
@@ -1442,6 +1479,7 @@ pub fn scale_grads(g: &mut Params, factor: f32) {
         }
     };
     scale_slice(&mut g.emb);
+    scale_slice(&mut g.ngram);
     scale_slice(&mut g.final_norm);
     for l in &mut g.layers {
         scale_slice(&mut l.wq);
@@ -1507,6 +1545,7 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
     let k = cfg.conv_k;
     let inv_k = if k > 0 { 1.0 / k as f32 } else { 0.0 };
     let mut h_conv = vec![0.0f32; d];
+    let mut scratch = Scratch::take(d, cfg.ffn);
     for l in 0..cfg.layers * cfg.loops {
         let h_src: &[f32] = if k > 0 {
             let hist = &mut state.conv_hist[l];
@@ -1528,14 +1567,18 @@ pub fn step_token(params: &Params, cfg: &Config, token: u32, state: &mut GenStat
         layer_step(
             cfg,
             &params.layers[l % cfg.layers],
-            h_src,
+            StepPos {
+                h: h_src,
+                t: 0,
+                out: &mut h_next,
+            },
             &mut state.states[l],
             None,
-            0,
-            &mut h_next,
+            &mut scratch,
         );
         std::mem::swap(&mut h, &mut h_next);
     }
+    scratch.put();
     if k > 0 {
         state.conv_pos = state.conv_pos.wrapping_add(1);
     }

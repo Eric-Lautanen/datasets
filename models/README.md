@@ -221,6 +221,21 @@ macro loss (`--split train` for the train side).
   so the release binary for this machine is built natively (not
   portable, and it is a gitignored artifact). The house gate is green:
   fmt, clippy `--all-targets -- -D warnings`, tests, no allow blocks.
+- 2026-12-19 trainer speed + correctness patch (from the training-code
+  audit): `models/.cargo/config.toml` now builds with
+  `-C target-cpu=native`; the parallel batch path uses a persistent
+  worker pool (threads spawned once per run, each with a reused grads
+  buffer) instead of `thread::scope` + `zero_grads` every step;
+  `heldout_macro` runs across worker threads; `Scratch` is passed down
+  instead of taken/put per token/layer; the head pass computes one
+  target logit row, loss, softmax and dlog per position in one fused
+  `[vocab]` pass; `rms_hat_into`/`sum_sq` use the vector `dot`. Fixed:
+  `ngram` gradients now reach `Adam::step`, `grad_norm`, `add_grads`
+  and `scale_grads`, and the `n == 0` early exit returns the pooled
+  caches. House gate green (fmt, clippy `--all-targets -- -D warnings`,
+  19 tests). On the v20 data a 10-step smoke matched serial vs 8-worker
+  losses to 4 decimals and ran at ~4.0k seq tokens/s with 8 workers
+  (10 steps in 4.19s vs 146s for the full heldout eval).
 - V13 (35,335 rows prepared: 32,867 train / 2,468 held by
   content-component hash, 4,825,518 train tokens, vocab 1024,
   thinking masked as context, dynamic d64/L4 = 263,240 params,

@@ -235,18 +235,24 @@ macro loss (`--split train` for the train side).
   row/dlog), so a sequence does no per-token or per-sequence allocation.
   The parallel path uses a persistent worker pool with reused gradient
   buffers, `heldout_macro` and `print_breakdown` run across threads, the
-  head pass computes one target's logits, loss, softmax and dlog in one
-  fused `[vocab]` pass, `rms_hat_into`/`sum_sq` use the vector `dot`, and
-  the Adam update is a zip loop. Fixed: `ngram` gradients now reach
+  tied head processes target tokens in blocks of 16 (the embedding table
+  is read and its gradient updated once per block, not once per token),
+  `rms_hat_into`/`sum_sq` use the vector `dot`, and the Adam update is a
+  zip loop. One process-wide `SeqWork` pool lets eval/probe threads reuse
+  the training workers' grown workspaces, so an epoch eval does not
+  allocate a second full working set. Fixed: `ngram` gradients now reach
   `Adam::step`, `grad_norm`, `add_grads` and `scale_grads`; the `n == 0`
   early exit returns its pooled work. House gate green (fmt, clippy
-  `--all-targets -- -D warnings`, 20 tests, including a >16-token
-  checkpoint-backward gradient check). Measured on the v20 data (20
-  steps from `model_best.bin`, small held subset; the 10-step train loss
-  stayed 1.0798 and serial vs 8-worker losses matched): bsz 8 with 8
-  workers runs 6,286 seq tokens/s (20 steps in 4.10s, vs 3,998 tokens/s
-  before this patch); bsz 16 gives 6,498 (workers 8), 6,408 (12) and
-  6,452 (14), so 8 workers stays the default.
+  `--all-targets -- -D warnings`, 21 tests, including a >16-token
+  checkpoint-backward gradient check and an ngram optimizer test).
+  Measured on the v20 data (20 steps from `model_best.bin`, small held
+  subset; the 10-step train loss stayed 1.0798 and serial vs 8-worker
+  losses matched): bsz 8 with 8 workers runs 6,286 seq tokens/s (20
+  steps in 4.10s, vs 3,998 tokens/s before this patch); bsz 16 gives
+  6,498 (workers 8), 6,408 (12) and 6,452 (14), so 8 workers stays the
+  default. On the v21 shape (d96 L8) 15 steps run at 5,520 vs 5,334
+  seq tokens/s with the blocked head, with identical train and heldout
+  loss.
 - V13 (35,335 rows prepared: 32,867 train / 2,468 held by
   content-component hash, 4,825,518 train tokens, vocab 1024,
   thinking masked as context, dynamic d64/L4 = 263,240 params,

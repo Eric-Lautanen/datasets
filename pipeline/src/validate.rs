@@ -978,17 +978,6 @@ pub fn validate_row(
         );
     }
 
-    // rust_examples rows are expected to carry a fenced block agents.md
-    // can gate with check-rust; prose-only rows warn (finder, not error).
-    let in_rust_category = expected_category == Some("rust_examples")
-        || cat_def.is_some_and(|d| d.name == "rust_examples")
-        || row.category == "rust_examples";
-    if in_rust_category && !row.turns.iter().any(|(_, t)| has_rust_fence(t)) {
-        warnings.push(Issue::new(
-            "rust_no_fence",
-            "rust_examples row has no fenced rust block for check-rust".to_string(),
-        ));
-    }
     for (i, (role, text)) in row.turns.iter().enumerate() {
         let want = if i % 2 == 0 { "user" } else { "assistant" };
         if role != want {

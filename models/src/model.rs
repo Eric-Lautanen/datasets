@@ -675,12 +675,22 @@ impl LayerCache {
     }
 }
 
+/// Process-wide pool of sequence workspaces: any thread (training
+/// workers, heldout/eval threads, probe threads) takes one for the
+/// duration of a sequence and returns it. Buffers stay grown to the
+/// longest sequence seen, so an eval thread spawning next to the idle
+/// training workers reuses their workspaces instead of allocating a
+/// second full set.
+static WORK_POOL: std::sync::Mutex<Vec<SeqWork>> = std::sync::Mutex::new(Vec::new());
+
 thread_local! {
-    static WORK_POOL: std::cell::RefCell<Vec<SeqWork>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     static SCRATCH_POOL: std::cell::RefCell<Vec<Scratch>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
+
+/// Target tokens per tied-head block: the embedding table is read and
+/// its gradient updated once per block instead of once per token.
+const HEAD_BLOCK: usize = 16;
 
 /// Per-token temporaries, pooled per worker thread so the hot loop
 /// allocates nothing. Every field is overwritten before it is read;
@@ -714,7 +724,6 @@ struct Scratch {
     dstate: Vec<f32>,
     ck_state: Vec<f32>,
     row: Vec<f32>,
-    dlog: Vec<f32>,
 }
 
 impl Scratch {
@@ -762,7 +771,6 @@ impl Scratch {
         self.dstate.resize(d * d, 0.0);
         self.ck_state.resize(d * d, 0.0);
         self.row.resize(cfg.vocab, 0.0);
-        self.dlog.resize(cfg.vocab, 0.0);
     }
 }
 
@@ -796,22 +804,39 @@ struct SeqWork {
     states: Vec<Vec<f32>>,
     caches: Vec<LayerCache>,
     scratch: Scratch,
+    targets: Vec<usize>,
+    head_xn: Vec<f32>,
+    head_dxn: Vec<f32>,
+    head_logits: Vec<f32>,
+    head_dlog: Vec<f32>,
 }
 
 impl SeqWork {
     fn take(cfg: &Config) -> SeqWork {
-        let mut w = WORK_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+        let mut w = WORK_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
         w.scratch.resize_for(cfg);
+        let d = cfg.d;
         let total_layers = cfg.layers * cfg.loops;
         w.states.resize_with(total_layers, Vec::new);
         for st in w.states.iter_mut() {
-            st.resize(cfg.d * cfg.d, 0.0);
+            st.resize(d * d, 0.0);
         }
-        w.chunk_states.resize(STATE_CKPT_K * cfg.d * cfg.d, 0.0);
+        w.chunk_states.resize(STATE_CKPT_K * d * d, 0.0);
+        w.head_xn.resize(HEAD_BLOCK * d, 0.0);
+        w.head_dxn.resize(HEAD_BLOCK * d, 0.0);
+        w.head_logits.resize(HEAD_BLOCK * cfg.vocab, 0.0);
+        w.head_dlog.resize(HEAD_BLOCK * cfg.vocab, 0.0);
         w
     }
     fn put(self) {
-        WORK_POOL.with(|p| p.borrow_mut().push(self));
+        WORK_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(self);
     }
     fn resize_seq(&mut self, cfg: &Config, t_len: usize) {
         let d = cfg.d;
@@ -970,6 +995,72 @@ fn layer_forward(cfg: &Config, lp: &LayerParams, io: FwdIo<'_>) {
 fn head_row(params: &Params, d: usize, xn: &[f32], out: &mut [f32]) {
     for (j, o) in out.iter_mut().enumerate() {
         *o = dot(&params.emb[j * d..(j + 1) * d], xn);
+    }
+}
+
+/// logits[t, j] = dot(xn[t], emb[j]) for a block of target tokens;
+/// each embedding row is loaded once for the whole block.
+fn head_logits_block(
+    emb: &[f32],
+    d: usize,
+    vocab: usize,
+    xn: &[f32],
+    b: usize,
+    logits: &mut [f32],
+) {
+    for j in 0..vocab {
+        let erow = &emb[j * d..(j + 1) * d];
+        for t in 0..b {
+            logits[t * vocab + j] = dot(&xn[t * d..(t + 1) * d], erow);
+        }
+    }
+}
+
+/// dxn[t, j] = sum_i dlog[t, i] * emb[i, j] for a block of targets.
+fn head_dxn_block(emb: &[f32], d: usize, vocab: usize, dlog: &[f32], b: usize, out: &mut [f32]) {
+    const JB: usize = 32;
+    for jb in (0..d).step_by(JB) {
+        let jlen = JB.min(d - jb);
+        for t in 0..b {
+            out[t * d + jb..t * d + jb + jlen].fill(0.0);
+        }
+        for i in 0..vocab {
+            let erow = &emb[i * d + jb..i * d + jb + jlen];
+            for t in 0..b {
+                let di = dlog[t * vocab + i];
+                let orow = &mut out[t * d + jb..t * d + jb + jlen];
+                for (o, e) in orow.iter_mut().zip(erow.iter()) {
+                    *o += di * *e;
+                }
+            }
+        }
+    }
+}
+
+/// grad_emb[i, j] += sum_t dlog[t, i] * xn[t, j] for a block of targets.
+/// Row blocks stay in L1 across the block's tokens.
+fn head_emb_grad_block(
+    emb_grad: &mut [f32],
+    d: usize,
+    vocab: usize,
+    dlog: &[f32],
+    xn: &[f32],
+    b: usize,
+) {
+    const IB: usize = 64;
+    for ib in (0..vocab).step_by(IB) {
+        let ilen = IB.min(vocab - ib);
+        for t in 0..b {
+            let dl = &dlog[t * vocab + ib..t * vocab + ib + ilen];
+            let xt = &xn[t * d..(t + 1) * d];
+            for r in 0..ilen {
+                let coef = dl[r];
+                let grow = &mut emb_grad[(ib + r) * d..(ib + r + 1) * d];
+                for (g, x) in grow.iter_mut().zip(xt.iter()) {
+                    *g += coef * x;
+                }
+            }
+        }
     }
 }
 
@@ -1333,56 +1424,72 @@ pub fn loss_and_grads(
     let mut w = SeqWork::take(cfg);
     forward_into(params, cfg, tokens, &mut w);
 
-    // Fused head pass: one target at a time, computing the logit row,
-    // the cross-entropy loss, softmax and dlog in a single [vocab]
-    // buffer (L1-resident), plus head grads and final-norm inputs.
+    // Tied head in blocks of target tokens: one fused pass computes the
+    // logits block, loss, softmax and dlog, then the embedding gradient
+    // and final-norm inputs. The embedding table is read and updated
+    // once per block instead of once per target token.
     w.dxn_final.fill(0.0);
-    let mut loss_sum = 0.0f32;
-    let mut n = 0usize;
+    let mut targets = std::mem::take(&mut w.targets);
+    targets.clear();
     for t in 0..t_len.saturating_sub(1) {
-        if mask[t + 1] == 0 {
-            continue;
-        }
-        head_row(
-            params,
-            d,
-            &w.xn_final[t * d..(t + 1) * d],
-            &mut w.scratch.row,
-        );
-        let target = tokens[t + 1] as usize;
-        let m = w
-            .scratch
-            .row
-            .iter()
-            .cloned()
-            .fold(f32::NEG_INFINITY, f32::max);
-        let mut denom = 0.0f32;
-        for (dj, x) in w.scratch.dlog.iter_mut().zip(w.scratch.row.iter()) {
-            let e = (x - m).exp();
-            *dj = e;
-            denom += e;
-        }
-        loss_sum += m + denom.ln() - w.scratch.row[target];
-        n += 1;
-        let inv = inv_n / denom;
-        for (j, dj) in w.scratch.dlog.iter_mut().enumerate() {
-            *dj = (*dj * inv) - if j == target { inv_n } else { 0.0 };
-        }
-        let xn = &w.xn_final[t * d..(t + 1) * d];
-        let dxn_t = &mut w.dxn_final[t * d..(t + 1) * d];
-        for (j, &dj) in w.scratch.dlog.iter().enumerate() {
-            let erow = &params.emb[j * d..(j + 1) * d];
-            let grow = &mut grads.emb[j * d..(j + 1) * d];
-            for ((g, x), (dx, e)) in grow
-                .iter_mut()
-                .zip(xn.iter())
-                .zip(dxn_t.iter_mut().zip(erow.iter()))
-            {
-                *g += dj * x;
-                *dx += dj * e;
-            }
+        if mask[t + 1] == 1 {
+            targets.push(t);
         }
     }
+    let vocab = cfg.vocab;
+    let mut loss_sum = 0.0f32;
+    let n = targets.len();
+    for block in targets.chunks(HEAD_BLOCK) {
+        let b = block.len();
+        for (i, &t) in block.iter().enumerate() {
+            w.head_xn[i * d..(i + 1) * d].copy_from_slice(&w.xn_final[t * d..(t + 1) * d]);
+        }
+        head_logits_block(
+            &params.emb,
+            d,
+            vocab,
+            &w.head_xn[..b * d],
+            b,
+            &mut w.head_logits[..b * vocab],
+        );
+        for (i, &t) in block.iter().enumerate() {
+            let row = &w.head_logits[i * vocab..(i + 1) * vocab];
+            let target = tokens[t + 1] as usize;
+            let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let dlog = &mut w.head_dlog[i * vocab..(i + 1) * vocab];
+            let mut denom = 0.0f32;
+            for (dj, x) in dlog.iter_mut().zip(row.iter()) {
+                let e = (x - m).exp();
+                *dj = e;
+                denom += e;
+            }
+            loss_sum += m + denom.ln() - row[target];
+            let inv = inv_n / denom;
+            for (j, dj) in dlog.iter_mut().enumerate() {
+                *dj = (*dj * inv) - if j == target { inv_n } else { 0.0 };
+            }
+        }
+        head_dxn_block(
+            &params.emb,
+            d,
+            vocab,
+            &w.head_dlog[..b * vocab],
+            b,
+            &mut w.head_dxn[..b * d],
+        );
+        for (i, &t) in block.iter().enumerate() {
+            w.dxn_final[t * d..(t + 1) * d].copy_from_slice(&w.head_dxn[i * d..(i + 1) * d]);
+        }
+        head_emb_grad_block(
+            &mut grads.emb,
+            d,
+            vocab,
+            &w.head_dlog[..b * vocab],
+            &w.head_xn[..b * d],
+            b,
+        );
+    }
+    w.targets = targets;
     if n == 0 {
         w.put();
         return (0.0, 0);
@@ -1653,8 +1760,7 @@ fn layer_token_step(
 ) {
     let d = cfg.d;
     let ffn = cfg.ffn;
-    let rstd1 = rms_hat_into(h, &mut s.xhat);
-    let _ = rstd1;
+    rms_hat_into(h, &mut s.xhat);
     for (xn_i, (xh, g)) in s.xn.iter_mut().zip(s.xhat.iter().zip(lp.n1.iter())) {
         *xn_i = xh * g;
     }
@@ -1691,7 +1797,7 @@ fn layer_token_step(
     for i in 0..d {
         s.h1[i] = h[i] + s.attn[i];
     }
-    let _ = rms_hat_into(&s.h1, &mut s.x2hat);
+    rms_hat_into(&s.h1, &mut s.x2hat);
     for (xn_i, (xh, g)) in s.xn2.iter_mut().zip(s.x2hat.iter().zip(lp.n2.iter())) {
         *xn_i = xh * g;
     }
@@ -2064,6 +2170,28 @@ mod tests {
             (numeric - analytic).abs() < 0.02,
             "emb: numeric {numeric} analytic {analytic}"
         );
+    }
+
+    #[test]
+    fn ngram_grads_reach_optimizer() {
+        let mut cfg = tiny_cfg();
+        cfg.ngram_rows = 8;
+        let mut rng = Rng::new(37);
+        let mut params = Params::init(&cfg, &mut rng);
+        let mut grads = zero_grads(&cfg);
+        grads.ngram[3] = 0.5;
+        let norm = grad_norm(&grads);
+        assert!((norm - 0.5).abs() < 1e-6, "grad_norm missed ngram: {norm}");
+        let mut scaled = grads.clone();
+        scale_grads(&mut scaled, 2.0);
+        assert!((scaled.ngram[3] - 1.0).abs() < 1e-6);
+        let mut acc = zero_grads(&cfg);
+        add_grads(&mut acc, &grads);
+        assert!((acc.ngram[3] - 0.5).abs() < 1e-6);
+        let mut adam = Adam::new(&cfg);
+        let before = params.ngram.clone();
+        adam.step(&mut params, &grads, 0.01, 0.0);
+        assert_ne!(before, params.ngram, "Adam did not update ngram");
     }
 
     const BOS_ID_FOR_TEST: u32 = 1;

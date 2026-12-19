@@ -85,7 +85,7 @@ to find one that is still short), and inside a batch the rows past
 
 Per row, in order: shape/style law → target remaining → Rust gate →
 exact-duplicate check → near-duplicate check against the whole corpus
-and the batch (`similarity > rules.near_dup_similarity`, 0.40 ↔
+and the batch (`similarity > rules.near_dup_similarity`, 0.45 ↔
 Jaccard distance ≥ 0.60) → template gates → batch-shape quota. Dedup
 happens here, at append time — never deferred to training. An inverted
 index (shingle → row ids) is built once per run and kept across appends

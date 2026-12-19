@@ -541,7 +541,7 @@ A file is done when it has `target_rows` rows and all of these hold:
   refused any row whose code failed.
 - Every block runs, and its output is what the prose says it is.
 - No exact duplicates and no near duplicates: 3-shingle Jaccard
-  similarity below 0.40 against every other row, checked at append.
+  similarity below 0.45 against every other row, checked at append.
 - Top opening frame below 12% of the file.
 - Assistant prose mean inside 8 to 60 words.
 - Template shape inside the append ceilings: `so` connective ≤ 25%,

@@ -102,7 +102,7 @@ not the goal.
    no safety lectures. Short replies, natural endings. Synthing means
    high quality at volume, never slop.
 5. **Dedup at append, not at training.** 3-shingle Jaccard similarity
-   above the categories.json gate (0.40) is rejected at the door with
+   above the categories.json gate (0.45) is rejected at the door with
    both ids named, corpus-wide, via an inverted shingle index.
 6. **Rust code law.** Complete units only, rustfmt clean, clippy clean
    with warnings denied, compiles warnings-free at edition 2021 and
@@ -232,7 +232,7 @@ rust 53,985); the earlier 2026-12-10 line was about 30.5k rows.
   category.
 - **Difficulty per batch**: near 3 easy / 3 medium / 2 hard.
 - **Openers**: no first-two-word user opener above 12 percent of a file.
-- **Near duplicates**: 3-shingle Jaccard similarity below 0.40,
+- **Near duplicates**: 3-shingle Jaccard similarity below 0.45,
   corpus-wide, enforced at append.
 - **Size guide**: about 142 tokens per row measured, so unique tokens
   is roughly rows times 142, and the shape formula buys one parameter

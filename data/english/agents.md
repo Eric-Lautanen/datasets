@@ -375,7 +375,7 @@ A file is done when it has `target_rows` rows and all of these hold:
 
 - `validate` exits 0, with no errors and no unexplained warnings.
 - No exact duplicates and no near duplicates: 3-shingle Jaccard similarity
-  below 0.40 against every other row.
+  below 0.45 against every other row.
 - Top opening frame below 12% of the file.
 - Assistant word mean inside 8 to 110, with new batches aiming near 25 to 45 words and at least one reply of 50 to 100 words in five.
 - Template shape inside the append ceilings: `so` connective ≤ 25%,

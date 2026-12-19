@@ -17,6 +17,7 @@ mod freshness;
 mod json;
 mod rust_check;
 mod scrape;
+mod template;
 mod validate;
 mod voice;
 
@@ -36,6 +37,7 @@ usage:
                  [--breakdown FILE] [--top N] [--ngram N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
   pipeline check-voice [--english DIR]
+  pipeline check-template [--english DIR] [--top N]
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
   pipeline scrape-repos [--english DIR] [--repos-root DIR] [--repo NAME]
                         [--max-lines N] [--no-sync] [--dry-run]
@@ -190,6 +192,167 @@ fn cmd_voice(cli: &Cli) -> i32 {
         report.formula_files.len()
     );
     if report.is_clean() {
+        0
+    } else {
+        1
+    }
+}
+
+/// Read-only template scan: how much of each category is one frame.
+/// The append door refuses new rows past these ceilings; this reports
+/// where the landed corpus still sits. It never writes a row.
+fn cmd_template(cli: &Cli) -> i32 {
+    let loaded = match corpus::load_corpus(&cli.english) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let rules = loaded
+        .categories
+        .as_ref()
+        .map(|c| c.rules.clone())
+        .unwrap_or_default();
+    let mut by_cat: std::collections::BTreeMap<&str, Vec<&corpus::CorpusRow>> =
+        std::collections::BTreeMap::new();
+    for entry in &loaded.rows {
+        if entry.valid {
+            by_cat
+                .entry(entry.row.category.as_str())
+                .or_default()
+                .push(entry);
+        }
+    }
+    struct Line {
+        slug: String,
+        rows: usize,
+        so: f64,
+        art: f64,
+        one: f64,
+        long: f64,
+        frag: f64,
+        main: f64,
+        skel_dup: f64,
+        violations: Vec<String>,
+    }
+    let pct = |n: usize, d: usize| -> f64 {
+        if d == 0 {
+            0.0
+        } else {
+            n as f64 * 100.0 / d as f64
+        }
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    let mut checked = 0usize;
+    for (slug, group) in &by_cat {
+        if (group.len() as i64) < rules.min_rows_for_frame_check {
+            continue;
+        }
+        checked += 1;
+        let (mut so, mut art, mut one, mut long, mut frag, mut main) = (0, 0, 0, 0, 0, 0);
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut skel_dup = 0usize;
+        for entry in group {
+            let shape = template::row_shape(
+                &entry.row.turns,
+                entry.row.code.as_deref(),
+                rules.batch_long_reply_words as usize,
+            );
+            so += usize::from(shape.so);
+            art += usize::from(shape.article_opener);
+            one += usize::from(shape.sentences <= 1);
+            long += usize::from(shape.long);
+            frag += usize::from(shape.fragment_user);
+            main += usize::from(shape.main_only);
+            let key =
+                template::reply_skeleton(&template::assistant_text(&entry.row.turns)).join(" ");
+            if !seen.insert(key) {
+                skel_dup += 1;
+            }
+        }
+        let n = group.len();
+        let (so_p, art_p, one_p, long_p, frag_p, main_p, dup_p) = (
+            pct(so, n),
+            pct(art, n),
+            pct(one, n),
+            pct(long, n),
+            pct(frag, n),
+            pct(main, n),
+            pct(skel_dup, n),
+        );
+        let mut violations = Vec::new();
+        let mut flag = |label: &str, p: f64, ceiling: f64| {
+            if p / 100.0 > ceiling {
+                violations.push(format!("{label} {p:.0}% > {:.0}%", ceiling * 100.0));
+            }
+        };
+        flag("so", so_p, rules.batch_max_so_share);
+        flag(
+            "article_opener",
+            art_p,
+            rules.batch_max_article_opener_share,
+        );
+        flag(
+            "single_sentence",
+            one_p,
+            rules.batch_max_single_sentence_share,
+        );
+        flag("fragment_user", frag_p, rules.batch_max_fragment_user_share);
+        flag("main_only", main_p, rules.batch_max_main_only_share);
+        if rules.batch_min_long_reply_share > 0.0
+            && long_p / 100.0 < rules.batch_min_long_reply_share
+        {
+            violations.push(format!(
+                "long_replies {long_p:.0}% < {:.0}%",
+                rules.batch_min_long_reply_share * 100.0
+            ));
+        }
+        lines.push(Line {
+            slug: slug.to_string(),
+            rows: n,
+            so: so_p,
+            art: art_p,
+            one: one_p,
+            long: long_p,
+            frag: frag_p,
+            main: main_p,
+            skel_dup: dup_p,
+            violations,
+        });
+    }
+    let mut dirty: Vec<&Line> = lines.iter().filter(|l| !l.violations.is_empty()).collect();
+    dirty.sort_by(|a, b| b.rows.cmp(&a.rows).then_with(|| a.slug.cmp(&b.slug)));
+    println!(
+        "{:<24} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}  violations",
+        "category", "rows", "so%", "art%", "one%", "long%", "frag%", "main%", "skdup%"
+    );
+    for l in dirty.iter().take(cli.top) {
+        println!(
+            "{:<24} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>6.0}  {}",
+            l.slug,
+            l.rows,
+            l.so,
+            l.art,
+            l.one,
+            l.long,
+            l.frag,
+            l.main,
+            l.skel_dup,
+            l.violations.join(", ")
+        );
+    }
+    if dirty.len() > cli.top {
+        println!("... and {} more categories", dirty.len() - cli.top);
+    }
+    println!(
+        "{}: {} rows, {} categories checked, {} exceed a template ceiling",
+        cli.english.display(),
+        loaded.rows.len(),
+        checked,
+        dirty.len()
+    );
+    if dirty.is_empty() {
         0
     } else {
         1
@@ -712,6 +875,7 @@ fn run() -> i32 {
         "atlas" => cmd_atlas(&cli),
         "check-rust" => cmd_check_rust(&cli),
         "check-voice" => cmd_voice(&cli),
+        "check-template" => cmd_template(&cli),
         "vocab" => cmd_vocab(&cli),
         "scrape-repos" => cmd_scrape_repos(&cli),
         "gate" => cmd_gate(),

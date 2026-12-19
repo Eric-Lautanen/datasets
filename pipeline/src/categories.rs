@@ -22,6 +22,15 @@ pub struct Rules {
     pub near_dup_similarity: f64,
     pub opener_share_ceiling: f64,
     pub zero_overlap_ceiling: f64,
+    pub skeleton_similarity: f64,
+    pub block_skeleton_similarity: f64,
+    pub batch_max_so_share: f64,
+    pub batch_max_article_opener_share: f64,
+    pub batch_max_single_sentence_share: f64,
+    pub batch_min_long_reply_share: f64,
+    pub batch_long_reply_words: i64,
+    pub batch_max_fragment_user_share: f64,
+    pub batch_max_main_only_share: f64,
     pub min_rows_for_frame_check: i64,
     pub ban_is_frame_default: bool,
     pub thinking_enabled: bool,
@@ -53,6 +62,15 @@ impl Default for Rules {
             near_dup_similarity: 0.40,
             opener_share_ceiling: 0.12,
             zero_overlap_ceiling: 0.15,
+            skeleton_similarity: 0.60,
+            block_skeleton_similarity: 0.80,
+            batch_max_so_share: 0.25,
+            batch_max_article_opener_share: 0.25,
+            batch_max_single_sentence_share: 0.65,
+            batch_min_long_reply_share: 0.0,
+            batch_long_reply_words: 45,
+            batch_max_fragment_user_share: 0.10,
+            batch_max_main_only_share: 1.0,
             min_rows_for_frame_check: 10,
             ban_is_frame_default: false,
             thinking_enabled: false,
@@ -283,6 +301,15 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 "near_dup_similarity",
                 "opener_share_ceiling",
                 "zero_overlap_ceiling",
+                "skeleton_similarity",
+                "block_skeleton_similarity",
+                "batch_max_so_share",
+                "batch_max_article_opener_share",
+                "batch_max_single_sentence_share",
+                "batch_min_long_reply_share",
+                "batch_long_reply_words",
+                "batch_max_fragment_user_share",
+                "batch_max_main_only_share",
                 "min_rows_for_frame_check",
                 "ban_is_frame_default",
                 "thinking_max_words",
@@ -358,6 +385,60 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             root,
             "zero_overlap_ceiling",
             rules.zero_overlap_ceiling,
+            &mut errors,
+        );
+        rules.skeleton_similarity = rule_f64(
+            root,
+            "skeleton_similarity",
+            rules.skeleton_similarity,
+            &mut errors,
+        );
+        rules.block_skeleton_similarity = rule_f64(
+            root,
+            "block_skeleton_similarity",
+            rules.block_skeleton_similarity,
+            &mut errors,
+        );
+        rules.batch_max_so_share = rule_f64(
+            root,
+            "batch_max_so_share",
+            rules.batch_max_so_share,
+            &mut errors,
+        );
+        rules.batch_max_article_opener_share = rule_f64(
+            root,
+            "batch_max_article_opener_share",
+            rules.batch_max_article_opener_share,
+            &mut errors,
+        );
+        rules.batch_max_single_sentence_share = rule_f64(
+            root,
+            "batch_max_single_sentence_share",
+            rules.batch_max_single_sentence_share,
+            &mut errors,
+        );
+        rules.batch_min_long_reply_share = rule_f64(
+            root,
+            "batch_min_long_reply_share",
+            rules.batch_min_long_reply_share,
+            &mut errors,
+        );
+        rules.batch_long_reply_words = rule_i64(
+            root,
+            "batch_long_reply_words",
+            rules.batch_long_reply_words,
+            &mut errors,
+        );
+        rules.batch_max_fragment_user_share = rule_f64(
+            root,
+            "batch_max_fragment_user_share",
+            rules.batch_max_fragment_user_share,
+            &mut errors,
+        );
+        rules.batch_max_main_only_share = rule_f64(
+            root,
+            "batch_max_main_only_share",
+            rules.batch_max_main_only_share,
             &mut errors,
         );
         rules.min_rows_for_frame_check = rule_i64(
@@ -514,10 +595,36 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
         ("near_dup_similarity", rules.near_dup_similarity),
         ("opener_share_ceiling", rules.opener_share_ceiling),
         ("zero_overlap_ceiling", rules.zero_overlap_ceiling),
+        ("skeleton_similarity", rules.skeleton_similarity),
+        ("block_skeleton_similarity", rules.block_skeleton_similarity),
+        ("batch_max_so_share", rules.batch_max_so_share),
+        (
+            "batch_max_article_opener_share",
+            rules.batch_max_article_opener_share,
+        ),
+        (
+            "batch_max_single_sentence_share",
+            rules.batch_max_single_sentence_share,
+        ),
+        (
+            "batch_min_long_reply_share",
+            rules.batch_min_long_reply_share,
+        ),
+        (
+            "batch_max_fragment_user_share",
+            rules.batch_max_fragment_user_share,
+        ),
+        ("batch_max_main_only_share", rules.batch_max_main_only_share),
     ] {
         if !(0.0..=1.0).contains(&v) {
             err(&mut errors, format!("rules: {label} must be in 0..1"));
         }
+    }
+    if rules.batch_long_reply_words < 1 {
+        err(
+            &mut errors,
+            "rules: batch_long_reply_words must be at least 1".into(),
+        );
     }
 
     // Groups.

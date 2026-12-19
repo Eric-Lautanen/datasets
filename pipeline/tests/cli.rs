@@ -523,3 +523,175 @@ fn atlas_reports_rankings_and_writes_both_csvs() {
     assert!(out.contains("1 breakdown categories"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const CATEGORIES_SMALL: &str = r#"{
+  "version": 1,
+  "row_schema": ["id", "category", "intent", "difficulty", "turns"],
+  "default_target_rows": 2,
+  "notes": "target-cap fixture",
+  "rules": {
+    "assistant_words_min": 8, "assistant_words_max": 30,
+    "user_words_max": 40, "max_chars_per_turn": 600, "max_turns": 10,
+    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
+    "ban_is_frame_default": false
+  },
+  "groups": [{"name": "g1", "weight": 1.0, "description": "test group"}],
+  "categories": [
+    {"name": "terminal", "file": "terminal.jsonl", "group": "g1", "weight": 1.0,
+     "target_rows": 2, "description": "shell", "intents": ["explain", "how_to"]}
+  ]
+}"#;
+
+#[test]
+fn template_skeleton_gate_refuses_a_refilled_frame() {
+    let dir = temp_project("skelgate");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // Same skeleton, different nouns; word-level near-dup is far below
+    // 0.40, so only the skeleton gate can see the template.
+    let batch = r#"[
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "how do I keep a log clean?"},
+        {"role": "assistant", "text": "the log file holds one line per event, so the reader can follow the order."}]},
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "how do I keep a cache warm?"},
+        {"role": "assistant", "text": "the cache table holds one item per key, so the reader can find the value."}]}
+    ]"#;
+    write(&dir.join("batch.json"), batch);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "terminal",
+            "--rows",
+            "batch.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 1 row(s)"), "{out}");
+    assert!(
+        out.contains("template_skeleton of en_terminal_000001"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_batch_quota_caps_the_so_frame_and_fragments() {
+    let dir = temp_project("quota");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // 5 rows, 3 of them use the ", so ..." tail: the batch budget is
+    // floor(0.25 * 5) = 1, so the 2nd and 3rd are skipped. The other
+    // two are varied two-sentence replies and land.
+    let batch = r#"[
+      {"intent": "how_to", "difficulty": "medium", "turns": [
+        {"role": "user", "text": "how do I make the loop fast?"},
+        {"role": "assistant", "text": "check the length once. the bound is fixed, so the loop stays fast."}]},
+      {"intent": "how_to", "difficulty": "medium", "turns": [
+        {"role": "user", "text": "why does the build stop early?"},
+        {"role": "assistant", "text": "if the log shows a failure, stop and read the last line so you know where it broke."}]},
+      {"intent": "explain", "difficulty": "medium", "turns": [
+        {"role": "user", "text": "why is the cache slow?"},
+        {"role": "assistant", "text": "the linker stopped, so what do I check next?"}]},
+      {"intent": "explain", "difficulty": "medium", "turns": [
+        {"role": "user", "text": "where do I put the config?"},
+        {"role": "assistant", "text": "put it beside the binary. the loader reads that path first."}]},
+      {"intent": "how_to", "difficulty": "medium", "turns": [
+        {"role": "user", "text": "how do I stop a retry storm?"},
+        {"role": "assistant", "text": "cap the attempt count. back off between tries and log each failure."}]}
+    ]"#;
+    write(&dir.join("batch.json"), batch);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "terminal",
+            "--rows",
+            "batch.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 3 row(s)"), "{out}");
+    assert!(out.contains("template_batch_quota (so_connective"), "{out}");
+
+    // An article-led noun-phrase user turn is a topic label, not a
+    // message, and is refused in any batch size.
+    let fragment = r#"[
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "a pot that boils over on a high flame."},
+        {"role": "assistant", "text": "lower the heat under the pot and wait for the boil to settle."}]}
+    ]"#;
+    write(&dir.join("fragment.json"), fragment);
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "terminal",
+            "--rows",
+            "fragment.json",
+            "--by",
+            "tester",
+        ],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("template_batch_quota (user_turn_fragment"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn target_cap_fills_to_target_and_refuses_more() {
+    let dir = temp_project("targetcap");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES_SMALL);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    let batch = r#"[
+      {"intent": "how_to", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "how do I rename a branch?"},
+        {"role": "assistant", "text": "run git branch with the new name. the old branch keeps its history."}]},
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "why does my test pass alone?"},
+        {"role": "assistant", "text": "the test shares a global. run the full suite to see the clash."}]},
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "where does the build write output?"},
+        {"role": "assistant", "text": "look under the target folder. cargo puts each profile there."}]}
+    ]"#;
+    write(&dir.join("batch.json"), batch);
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "terminal", "--rows", "batch.json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 2 row(s)"), "{out}");
+    assert!(out.contains("target_reached"), "{out}");
+
+    let extra = r#"[
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "how do I read a file line by line?"},
+        {"role": "assistant", "text": "open the file and loop over its lines with a buffered reader."}]}
+    ]"#;
+    write(&dir.join("extra.json"), extra);
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "terminal", "--rows", "extra.json"],
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("is at target (2/2 rows)"), "{out}");
+    let (code, out) = run(&dir, &["next"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("every category is at target"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -20,6 +20,8 @@ pipeline next [--english DIR] [--top N]
 pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
                [--breakdown FILE] [--top N] [--ngram N]
 pipeline check-rust PATH... [--edition 2021]
+pipeline check-voice [--english DIR]
+pipeline check-template [--english DIR] [--top N]
 pipeline gate
 ```
 
@@ -75,28 +77,66 @@ or JSONL. Each input row carries `intent`, `difficulty`, and `turns`
 (objects or `[role, text]` pairs). The pipeline derives `id`,
 `category`, and `batch` — a serializer must not invent intent.
 
-Per row, in order: shape/style law → Rust gate → exact-duplicate check →
-near-duplicate check against the whole corpus and the batch
-(`similarity > rules.near_dup_similarity`, 0.40 ↔ Jaccard distance ≥
-0.60). Dedup happens here, at append time — never deferred to training.
-An inverted index (shingle → row ids) is built once per run and kept
-across appends in the run, so a candidate is compared only against rows
-sharing a shingle; the index grows with each accepted row, and a
-rejected pair names both ids. Failing rows are skipped and reported
-with reason codes; the rest land. The intended category file is pinned
-at command start; batches are never split or rerouted. Every fenced
-Rust block in a row (and every code field) must be rustfmt clean,
-compile warnings-free at the row's edition, and pass `cargo clippy --
--D warnings` before the row lands; one gate holds the shared clippy
-cache lock for the whole batch, and a failing block skips its row with
-the turn and block number named. So append is the only place code is
-checked: no later step compiles the corpus. `check-rust` stays for
-ad-hoc runs over files and for direct curation patches, which bypass
-the door. A lock file in
-the temp dir (stale after 120 s; never inside `data/english/`, which holds
-no extra files) serializes writers. `add` refuses to run over a corpus
-that `validate` would fail — fix the corpus first, never dilute.
+Before any row is read, `add` enforces the category's `target_rows`:
+a category already at or past target is refused with exit 2 (run `next`
+to find one that is still short), and inside a batch the rows past
+`remaining` are skipped with `target_reached`. The door does not read
+`weight`; weight only orders `next` and `atlas`.
+
+Per row, in order: shape/style law → target remaining → Rust gate →
+exact-duplicate check → near-duplicate check against the whole corpus
+and the batch (`similarity > rules.near_dup_similarity`, 0.40 ↔
+Jaccard distance ≥ 0.60) → template gates → batch-shape quota. Dedup
+happens here, at append time — never deferred to training. An inverted
+index (shingle → row ids) is built once per run and kept across appends
+in the run, so a candidate is compared only against rows sharing a
+shingle; the index grows with each accepted row, and a rejected pair
+names both ids. Failing rows are skipped and reported with reason codes;
+the rest land. The intended category file is pinned at command start;
+batches are never split or rerouted. Every fenced Rust block in a row
+(and every code field) must be rustfmt clean, compile warnings-free at
+the row's edition, and pass `cargo clippy -- -D warnings` before the row
+lands; one gate holds the shared clippy cache lock for the whole batch,
+and a failing block skips its row with the turn and block number named.
+So append is the only place code is checked: no later step compiles the
+corpus. `check-rust` stays for ad-hoc runs over files and for direct
+curation patches, which bypass the door. A lock file in the temp dir
+(stale after 120 s; never inside `data/english/`, which holds no extra
+files) serializes writers. `add` refuses to run over a corpus that
+`validate` would fail — fix the corpus first, never dilute.
 `--dry-run` runs every gate and writes nothing.
+
+**Template gates (append time, per category).** A hand-written corpus
+still drifts into one frame; these are the mechanical detectors, all
+driven by `rules` in `categories.json`:
+
+- `template_skeleton`: the reply prose is reduced to a skeleton (function
+  words and punctuation kept, content words collapsed to `_`) and its
+  3-shingles are compared with the accepted rows of the same category.
+  Jaccard above `rules.skeleton_similarity` (0.60) refuses the row and
+  names the row it repeats.
+- `template_block`: for Rust blocks, identifiers become `_` and numbers
+  become `#` (keywords and std macros stay), 4-shingles per category,
+  gate `rules.block_skeleton_similarity` (0.80). Same shape in code, not
+  just same words.
+- `template_batch_quota`: for batches of 5 or more rows, a batch budget
+  caps `so` connective replies (`batch_max_so_share`), replies that open
+  with an article (`batch_max_article_opener_share`), single-sentence
+  replies (`batch_max_single_sentence_share`), `main`-only Rust blocks
+  (`batch_max_main_only_share`), and article-led user fragments
+  (`batch_max_fragment_user_share`, applies at any batch size). A batch
+  with fewer than `batch_min_long_reply_share` replies of at least
+  `batch_long_reply_words` prose words is refused whole before the row
+  loop. Nothing is consumed when a row is refused.
+- A user turn with no `?`, led by `a/an/the`, and with no verb from the
+  closed fragment list in its first eight words is a topic label, not a
+  message: refused as `user_turn_fragment`.
+
+`check-template` is the read-only counterpart: it prints each
+category's `so%`, article-opener%, single-sentence%, long-reply%,
+fragment%, `main_only`% and exact reply-skeleton duplicate%, flags every
+ceiling the current corpus exceeds, and exits 1 if any do. It reports
+the old corpus as it is; the gates above only judge new rows.
 
 **The exe must be as new as its source.** Before it reads a row, `add`
 compares the running binary's time with the newest file that can change
@@ -311,8 +351,11 @@ not per model run.
 
 ## Status
 
-v1 done: validate/add/init/status/next/atlas/check-rust/check-voice/gate,
-unit + CLI tests green under `cargo test`. Multi-dataset:
+v1 done: validate/add/init/status/next/atlas/check-rust/check-voice/
+check-template/gate, unit + CLI tests green under `cargo test`. The
+append door also caps categories at `target_rows` and refuses template
+frames (reply skeleton, Rust block skeleton, batch-shape quotas, user
+fragments) as described above. Multi-dataset:
 `id_prefix`, `fence_required`, `std_only`, and the code-field rules
 all come from each dataset's `categories.json` (the data/english
 defaults). The optional `thinking` key validates only when

@@ -164,8 +164,8 @@ it; never argue with the gate, fix the code.
   provably present by construction in the same breath; prefer `?`,
   matches, and plain error returns. A row whose lesson is a panic says
   so in prose and puts the panic in `panics_and_assertions`.
-- **Small, but deep.** One idea per block. Easy rows aim under 30 lines.
-  Easy rows aim under 35 lines. A hard row may run to 140 lines and 6000
+- **Small, but deep.** One idea per block. Easy rows aim under 35 lines.
+  A hard row may run to 140 lines and 6000
   characters when real state, branching, or several std pieces need the
   room; a block over 160 lines is two rows fighting. Programs in
   `programs_patterns` may run longer but still stay one shape. More lines

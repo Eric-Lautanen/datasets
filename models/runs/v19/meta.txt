@@ -1,0 +1,9 @@
+vocab=2048
+vocab_auto=true
+vocab_plan=auto: vocab 2048 (text-only tokens 15017667, predicted d64 L12 724056 params, embedding 18.1%, exposure floor 10 occurrences, atom ceiling 12334, stopped above 2048: embedding would take 28% of 690772 params at d64)
+train_rows=98965
+held_rows=7358
+train_tokens=14304461
+held_tokens=1066555
+thinking_as_target=false
+held_source=component-hash

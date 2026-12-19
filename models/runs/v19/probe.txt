@@ -1,0 +1,78 @@
+# probe models/runs/v19/model_best.bin tokens=48 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, I will not saw the first time.
+tokens: 18 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: a fixed file is worth it, so which name did you mean?
+tokens: 25 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a mutable reference and a mut value is a new value.
+```rust
+fn main() {
+    let mut n 
+tokens: 48 specials: 0 ended_eos: false
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: the hash map counts words and the hash is one word, so the count is the shape.
+```rust
+use std
+tokens: 48 specials: 0 ended_eos: false
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler sees the same value from the compiler and the compiler can change the same value.
+tokens: 33 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+assistant: the variable is the shadoware of the variable and the value is the 
+tokens: 48 specials: 0 ended_eos: false
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: the sum adds the value into the sum, so the sum prints the sum of the size.
+```rust
+fn main(
+tokens: 48 specials: 0 ended_eos: false
+
+## 8
+prompt: what does mut mean in rust?
+assistant: a let is a value or a value of the value it is consumed.
+```rust
+fn main() {
+tokens: 48 specials: 0 ended_eos: false
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the error first, then the message and the message it stays.
+tokens: 29 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: the join runs both counts and the sum prints the same count of the two steps.
+```rust
+use std::thread
+tokens: 48 specials: 0 ended_eos: false
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure takes a new value and keeps its own data, so the caller sees the old value.
+tokens: 36 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: the char parse gives the text as text for the text.
+```rust
+fn main() {
+    let text = "a";
+    
+tokens: 48 specials: 0 ended_eos: false
+
+empty: 0/12 prompts answered with silence

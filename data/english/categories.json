@@ -21,12 +21,21 @@
     "dedup_at_append": true,
     "shingle_size": 3,
     "dedup_scope": "corpus",
-    "near_dup_similarity": 0.45,
+    "near_dup_similarity": 0.40,
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "thinking_max_words": 30,
     "min_rows_for_frame_check": 10,
-    "ban_is_frame_default": false
+    "ban_is_frame_default": false,
+    "skeleton_similarity": 0.60,
+    "block_skeleton_similarity": 0.80,
+    "batch_max_so_share": 0.25,
+    "batch_max_article_opener_share": 0.25,
+    "batch_max_single_sentence_share": 0.65,
+    "batch_min_long_reply_share": 0.15,
+    "batch_long_reply_words": 45,
+    "batch_max_fragment_user_share": 0.10,
+    "batch_max_main_only_share": 1.0
   },
   "groups": [
     {

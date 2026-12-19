@@ -11,6 +11,10 @@
 
 use crate::categories::{Categories, Rules};
 use crate::json::{self, Value};
+use crate::template::{
+    assistant_text, block_skeleton, min_long_shortfall, reply_skeleton, row_block, row_shape,
+    BatchBudget, RowShape,
+};
 use crate::validate::{
     jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate, validate_row, InputRow,
     Issue, Row,
@@ -840,6 +844,42 @@ pub fn add_rows(
         ));
     }
     let rules = &cats.rules;
+
+    // Target cap: a category stops accepting rows at target_rows. The
+    // seeders were filling categories that were already 3x-4x over
+    // target because nothing in the door read the number.
+    let current_rows = loaded.counts.get(slug).copied().unwrap_or(0);
+    let target = cat_def.target_rows;
+    if target > 0 && current_rows as i64 >= target {
+        return Err(format!(
+            "refusing to add: {slug} is at target ({current_rows}/{target} rows); run `pipeline next` and fill a category that is still short"
+        ));
+    }
+    let remaining = if target > 0 {
+        (target - current_rows as i64).max(0) as usize
+    } else {
+        usize::MAX
+    };
+
+    // Batch shape: long-reply floor is a whole-batch property, checked
+    // before any row is gated; the ceilings are spent row by row in
+    // the loop below so the writer sees exactly which rows were skipped.
+    let shapes: Vec<RowShape> = inputs
+        .iter()
+        .map(|r| {
+            row_shape(
+                &r.turns,
+                r.code.as_deref(),
+                rules.batch_long_reply_words as usize,
+            )
+        })
+        .collect();
+    let long_count = shapes.iter().filter(|s| s.long).count();
+    if let Some(msg) = min_long_shortfall(inputs.len(), long_count, rules) {
+        return Err(msg);
+    }
+    let mut budget = BatchBudget::new(inputs.len(), rules);
+
     let batch_seq = max_batch_seq(&loaded.rows) + 1;
     let batch = match by {
         Some(who) => format!("{who}-{batch_seq:04}"),
@@ -871,6 +911,39 @@ pub fn add_rows(
         sketch_map.entry(sk.clone()).or_insert_with(|| id.clone());
         for sh in set {
             shingle_index.entry(sh.clone()).or_default().push(idx);
+        }
+    }
+
+    // Template state: reply-skeleton and Rust-block-skeleton shingle
+    // indexes over this category's rows, extended as rows are accepted.
+    // The near-dup gate compares words, so a frame with swapped nouns
+    // passes it; the skeleton gate compares the frame itself.
+    let mut skel_sets: Vec<(String, BTreeSet<String>)> = Vec::new();
+    let mut skel_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut block_sets: Vec<(String, BTreeSet<String>)> = Vec::new();
+    let mut block_index: HashMap<String, Vec<usize>> = HashMap::new();
+    for r in &loaded.rows {
+        if !r.valid || r.row.category != slug {
+            continue;
+        }
+        let skel = reply_skeleton(&assistant_text(&r.row.turns));
+        let set = crate::template::shingles(&skel, 3);
+        if !set.is_empty() {
+            let idx = skel_sets.len();
+            for sh in &set {
+                skel_index.entry(sh.clone()).or_default().push(idx);
+            }
+            skel_sets.push((r.row.id.clone(), set));
+        }
+        if let Some(block) = row_block(&r.row.turns, r.row.code.as_deref()) {
+            let set = crate::template::shingles(&block_skeleton(block), 4);
+            if !set.is_empty() {
+                let idx = block_sets.len();
+                for sh in &set {
+                    block_index.entry(sh.clone()).or_default().push(idx);
+                }
+                block_sets.push((r.row.id.clone(), set));
+            }
         }
     }
 
@@ -910,6 +983,15 @@ pub fn add_rows(
                 .collect::<Vec<_>>()
                 .join("; ");
             skipped.push(format!("row {}: rejected ({why})", i + 1));
+            continue;
+        }
+        if accepted.len() >= remaining {
+            skipped.push(format!(
+                "row {}: target_reached ({slug} at {}/{} rows)",
+                i + 1,
+                current_rows + accepted.len(),
+                target
+            ));
             continue;
         }
         // Code gate at append time: code fields (pass must be clean,
@@ -987,6 +1069,83 @@ pub fn add_rows(
             ));
             continue;
         }
+        // Skeleton gate: a reply built from a frame this category
+        // already uses (function words and punctuation kept, content
+        // words collapsed to `_`) is refused no matter which nouns fill
+        // the slots. It runs after exact and lexical dedup so a true
+        // near-copy is still reported as a near duplicate.
+        let cand_skel_set =
+            crate::template::shingles(&reply_skeleton(&assistant_text(&candidate.turns)), 3);
+        if rules.skeleton_similarity > 0.0 && !cand_skel_set.is_empty() {
+            let mut best: Option<(String, f64)> = None;
+            let mut partners: BTreeSet<usize> = BTreeSet::new();
+            for sh in &cand_skel_set {
+                if let Some(idxs) = skel_index.get(sh) {
+                    partners.extend(idxs.iter().copied());
+                }
+            }
+            for idx in partners {
+                let (other_id, other_set) = &skel_sets[idx];
+                let sim = jaccard_similarity(&cand_skel_set, other_set);
+                if sim > rules.skeleton_similarity && best.as_ref().is_none_or(|(_, s)| sim > *s) {
+                    best = Some((other_id.clone(), sim));
+                }
+            }
+            if let Some((other_id, sim)) = best {
+                skipped.push(format!(
+                    "row {}: template_skeleton of {other_id} (similarity {sim:.2} > {})",
+                    i + 1,
+                    rules.skeleton_similarity
+                ));
+                continue;
+            }
+        }
+        // Block skeleton gate: a Rust snippet with the same token shape
+        // as one already in this category (identifiers collapsed to `_`,
+        // numbers to `#`) is the same example with new names.
+        let cand_block_set = match row_block(&candidate.turns, candidate.code.as_deref()) {
+            Some(block) if rules.block_skeleton_similarity > 0.0 => {
+                crate::template::shingles(&block_skeleton(block), 4)
+            }
+            _ => BTreeSet::new(),
+        };
+        if rules.block_skeleton_similarity > 0.0 && !cand_block_set.is_empty() {
+            let mut best: Option<(String, f64)> = None;
+            let mut partners: BTreeSet<usize> = BTreeSet::new();
+            for sh in &cand_block_set {
+                if let Some(idxs) = block_index.get(sh) {
+                    partners.extend(idxs.iter().copied());
+                }
+            }
+            for idx in partners {
+                let (other_id, other_set) = &block_sets[idx];
+                let sim = jaccard_similarity(&cand_block_set, other_set);
+                if sim > rules.block_skeleton_similarity
+                    && best.as_ref().is_none_or(|(_, s)| sim > *s)
+                {
+                    best = Some((other_id.clone(), sim));
+                }
+            }
+            if let Some((other_id, sim)) = best {
+                skipped.push(format!(
+                    "row {}: template_block of {other_id} (similarity {sim:.2} > {})",
+                    i + 1,
+                    rules.block_skeleton_similarity
+                ));
+                continue;
+            }
+        }
+        // Batch-shape quota: the batch as a whole may spend only its
+        // share on the frame features. This runs last so a row refused
+        // here was otherwise landable.
+        if let Err(feature) = budget.admit(&shapes[i]) {
+            skipped.push(format!(
+                "row {}: template_batch_quota ({feature}; batch of {})",
+                i + 1,
+                budget.rows()
+            ));
+            continue;
+        }
         let new_idx = corpus_sets.len();
         sketch_map
             .entry(cand_sketch.clone())
@@ -995,6 +1154,20 @@ pub fn add_rows(
             shingle_index.entry(sh.clone()).or_default().push(new_idx);
         }
         corpus_sets.push((candidate.id.clone(), cand_set, cand_sketch));
+        if !cand_skel_set.is_empty() {
+            let idx = skel_sets.len();
+            for sh in &cand_skel_set {
+                skel_index.entry(sh.clone()).or_default().push(idx);
+            }
+            skel_sets.push((candidate.id.clone(), cand_skel_set));
+        }
+        if !cand_block_set.is_empty() {
+            let idx = block_sets.len();
+            for sh in &cand_block_set {
+                block_index.entry(sh.clone()).or_default().push(idx);
+            }
+            block_sets.push((candidate.id.clone(), cand_block_set));
+        }
         accepted.push(candidate);
         next_seq += 1;
     }

@@ -1326,20 +1326,41 @@ fn cmd_eval(cli: &Cli) -> i32 {
 /// (`en_<category>_NNNNNN` / `rs_<category>_NNNNNN`), worst first,
 /// then per-domain subtotals. Shows which domain/category is weak.
 fn print_breakdown(params: &Params, cfg: &Config, examples: &[PackedExample]) {
-    let category_of = |exid: &str| -> (String, String) {
-        let (domain, rest) = exid.split_once('_').unwrap_or(("?", exid));
-        let cat = rest.rsplit_once('_').map(|(c, _)| c).unwrap_or(rest);
-        (domain.to_string(), cat.to_string())
-    };
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8)
+        .clamp(1, examples.len().max(1));
+    let chunk = examples.len().div_ceil(workers).max(1);
+    let parts: Vec<Vec<(f32, String)>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for grp in examples.chunks(chunk) {
+            handles.push(scope.spawn(move || {
+                let mut out = Vec::new();
+                for ex in grp {
+                    let (loss_sum, n) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
+                    if n > 0 {
+                        out.push((loss_sum / n as f32, ex.exid.clone()));
+                    }
+                }
+                out
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
     let mut groups: std::collections::BTreeMap<(String, String), Vec<f32>> =
         std::collections::BTreeMap::new();
-    for ex in examples {
-        let (loss_sum, n) = model::seq_loss(params, cfg, &ex.ids, &ex.mask);
-        if n > 0 {
+    for part in parts {
+        for (loss, exid) in part {
+            let (domain, rest) = exid.split_once('_').unwrap_or(("?", exid.as_str()));
+            let cat = rest.rsplit_once('_').map(|(c, _)| c).unwrap_or(rest);
             groups
-                .entry(category_of(&ex.exid))
+                .entry((domain.to_string(), cat.to_string()))
                 .or_default()
-                .push(loss_sum / n as f32);
+                .push(loss);
         }
     }
     let mut rows: Vec<((String, String), f32, usize)> = groups

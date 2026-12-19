@@ -479,7 +479,8 @@ fn corpus_checks(
                 rules.zero_overlap_ceiling * 100.0
             ));
         }
-        // Difficulty mix (agents.md targets 3 easy / 3 medium / 2 hard).
+        // Difficulty mix (validator centre 3 easy / 3 medium / 2 hard; the
+        // rust lane asks new rows for 2/3/3 or harder, inside the window).
         let mut diff_counts: HashMap<&str, usize> = HashMap::new();
         for r in group {
             *diff_counts.entry(r.row.difficulty.as_str()).or_insert(0) += 1;

@@ -13,12 +13,12 @@ coding-guru model toward sub-1.0 validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus on disk: English 56,402 rows, Rust 30,496 rows (86,898 total). v18 prepared 76,371 rows (71,041 train / 5,330 heldout by content-component hash), 10.75M train tokens, vocab 1536 picked by auto, thinking masked as context.
-- Model v18: vocab 1536, d64 L8, 493,648 params, thinking masked as context, 48 epochs with cosine LR annealed to zero. Best heldout 1.1719 (epoch 47); final epoch 48 1.1720, train loss 0.9101. Loss is not comparable to v17 (vocab 1024, 460,880 params): the heldout mix moved to n=3494 english / n=1836 rust.
-- Breakdown v18: en 1.3887 (n=3494), rs 0.7593 (n=1836) — v17 was en 1.2629 (n=2848), rs 0.7402 (n=1505).
-- Weakest v18 heldout categories: en/edge_cases 1.6527, en/clarification 1.6460, en/assumptions 1.6289, en/regex 1.6246, en/greeting 1.6141; worst Rust is rs/bit_manipulation 1.1408, as in v17. 110 english and 106 rust categories scored.
-- Probe (v18 best, 20-prompt file, 48-token cap): 0/20 empty, 0 specials, 8/20 ended EOS (v17 was 9/20). Answers use the prompt nouns and stop on short turns, but they are still loose and say little; code prompts run to the cap inside the fence. Not coherent yet.
-- Next: loss was still falling at epoch 48 (1.1725 at epoch 44, 1.1719 at 47), so v18 was short of data, not of steps. Keep the corpus growing, then rerun `prepare --vocab auto` and train longer.
+- Corpus on disk: English 94,297 rows, Rust 50,414 rows (144,711 total at last count).
+- v20 prepared from the corpus: 134,685 train / 10,020 heldout rows by content-component hash, 20.34M train tokens, vocab 2048 (auto), predicted d96/L8, thinking masked as context.
+- Model v19 (continuation): vocab 2048, d64 L12, 724,056 params. Best heldout **1.1932** (epoch 29); final epoch 32 was 1.1938 with train loss 0.8788. The run completed 395,872 steps at 3,179.6 tokens/s.
+- v19 trail: the first full run crashed at epoch 17 (best 1.3534); continuing from it reached 1.3793, then 1.2817, then 1.1932. Each continuation started from the prior best checkpoint with a fresh, lower LR schedule.
+- Probe (v19 best, 12-prompt file, 48-token cap): 0/12 empty, 0 specials, 4/12 ended EOS. Still not coherent: English replies are short and repetitive, and code prompts run to the cap mid-fence.
+- Next: v20 training is running from the freshly built release binary against the v20 snapshot.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

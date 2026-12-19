@@ -18,7 +18,7 @@ coding-guru model toward sub-1.0 validation loss.
 - Model v19 (continuation): vocab 2048, d64 L12, 724,056 params. Best heldout **1.1932** (epoch 29); final epoch 32 was 1.1938 with train loss 0.8788. The run completed 395,872 steps at 3,179.6 tokens/s.
 - v19 trail: the first full run crashed at epoch 17 (best 1.3534); continuing from it reached 1.3793, then 1.2817, then 1.1932. Each continuation started from the prior best checkpoint with a fresh, lower LR schedule.
 - Probe (v19 best, 12-prompt file, 48-token cap): 0/12 empty, 0 specials, 4/12 ended EOS. Still not coherent: English replies are short and repetitive, and code prompts run to the cap mid-fence.
-- Next: v21 prepared from the grown corpus (152,968 rows: 142,379 train / 10,589 heldout by content-component hash, 22.52M train tokens, vocab 2048 auto, dynamic d96 L8, 1,084,528 params, thinking masked as context). v21 training is running (48 epochs, 8 workers) in the background; no epoch result yet.
+- Next: v21 training was stopped and its run folder removed to land the second quality/performance patch (token-weighted batch loss, heldout_tok logging, train-only vocab, leading-space atoms and '.' split, binary packed ids/masks, depth-favoring shape pick, Rust rep-penalty exemptions). Fresh prepare of the grown corpus (153,069 rows: 142,475 train / 10,594 heldout by content-component hash, 16.90M train tokens, vocab 3072 auto, predicted d64 L12 = 789,592 params, binary packed files 50 MB total, thinking masked as context) is ready; no training run started yet.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

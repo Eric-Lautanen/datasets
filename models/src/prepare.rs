@@ -63,11 +63,13 @@ fn sketch(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn fnv1a64(s: &str) -> u64 {
+fn fnv1a64_suffix(a: &str, b: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    for s in [a, b] {
+        for byte in s.as_bytes() {
+            h ^= *byte as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
     }
     h
 }
@@ -175,6 +177,12 @@ fn pack(row: &RawRow, tok: &Tokenizer, thinking_as_target: bool) -> PackedExampl
         }
     }
     if let Some(code) = &row.code {
+        // Separate the last turn from the code block with a context
+        // newline so prose and code never run together.
+        for id in tok.encode("\n") {
+            ids.push(id);
+            mask.push(0);
+        }
         for id in tok.encode(code) {
             ids.push(id);
             mask.push(1);
@@ -198,54 +206,56 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-fn split_rows(
-    rows: &[RawRow],
-    packed: Vec<PackedExample>,
-    held_ids: Option<&HashSet<String>>,
-) -> (Vec<PackedExample>, Vec<PackedExample>) {
+/// Decide heldout membership from row content alone and return the
+/// row indices of the train and heldout splits, each in row order.
+/// Decided before tokenization so the vocab is built from train rows
+/// only and heldout-only atoms never leak into the table.
+fn split_indices(rows: &[RawRow], held_ids: Option<&HashSet<String>>) -> (Vec<usize>, Vec<usize>) {
     // Frozen membership (see prepare --freeze-held): prose edits can
     // never move a row across the boundary, by construction.
     if let Some(set) = held_ids {
         let mut train = Vec::new();
         let mut held = Vec::new();
-        for ex in packed {
-            if set.contains(&ex.exid) {
-                held.push(ex);
+        for (i, r) in rows.iter().enumerate() {
+            if set.contains(&r.id) {
+                held.push(i);
             } else {
-                train.push(ex);
+                train.push(i);
             }
         }
         return (train, held);
     }
     let n = rows.len();
     let mut parent: Vec<usize> = (0..n).collect();
-    let fingerprint = |r: &RawRow| {
-        sketch(
-            &r.turns
-                .iter()
-                .map(|(_, t)| t.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    };
-    let assistant_sketch = |r: &RawRow| {
-        sketch(
+    // Sketches are computed once per row and reused as map keys and
+    // component keys (borrowed, no per-row String clones in the maps).
+    let mut fps: Vec<String> = Vec::with_capacity(n);
+    let mut assistant: Vec<String> = Vec::with_capacity(n);
+    for r in rows {
+        let joined = r
+            .turns
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        fps.push(sketch(&joined));
+        assistant.push(sketch(
             r.turns
                 .iter()
                 .find(|(role, _)| role == "assistant")
                 .map(|(_, t)| t.as_str())
                 .unwrap_or(""),
-        )
-    };
-    let mut seen_fp: HashMap<String, usize> = HashMap::new();
-    let mut seen_as: HashMap<String, usize> = HashMap::new();
-    for (i, r) in rows.iter().enumerate() {
+        ));
+    }
+    let mut seen_fp: HashMap<&str, usize> = HashMap::new();
+    let mut seen_as: HashMap<&str, usize> = HashMap::new();
+    for i in 0..n {
         // Tag each key with its map instead of re-deriving it by
         // value comparison: an assistant sketch that happens to
         // equal the fingerprint would otherwise land in the wrong
         // map. Empty sketches are skipped so unrelated rows with
         // blank text never merge into one component.
-        for (is_fingerprint, key) in [(true, fingerprint(r)), (false, assistant_sketch(r))] {
+        for (is_fingerprint, key) in [(true, fps[i].as_str()), (false, assistant[i].as_str())] {
             if key.is_empty() {
                 continue;
             }
@@ -254,7 +264,7 @@ fn split_rows(
             } else {
                 &mut seen_as
             };
-            match map.get(&key) {
+            match map.get(key) {
                 Some(&j) => {
                     let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                     if a != b {
@@ -268,27 +278,49 @@ fn split_rows(
         }
     }
     // Component key = lexicographically smallest fingerprint.
-    let mut comp_min: HashMap<usize, String> = HashMap::new();
-    for (i, r) in rows.iter().enumerate() {
+    let mut comp_min: HashMap<usize, &str> = HashMap::new();
+    for (i, fp) in fps.iter().enumerate() {
         let root = find(&mut parent, i);
-        let fp = fingerprint(r);
         match comp_min.get(&root) {
-            Some(cur) if *cur <= fp => {}
+            Some(cur) if *cur <= fp.as_str() => {}
             _ => {
-                comp_min.insert(root, fp);
+                comp_min.insert(root, fp.as_str());
             }
         }
     }
     let mut train = Vec::new();
     let mut held = Vec::new();
-    for (i, ex) in packed.into_iter().enumerate() {
+    for i in 0..n {
         let root = find(&mut parent, i);
-        let key = comp_min.get(&root).cloned().unwrap_or_default();
-        let heldout = fnv1a64(&format!("{key}|heldout")) % 10000 < 700;
+        let key = comp_min.get(&root).copied().unwrap_or("");
+        let heldout = fnv1a64_suffix(key, "|heldout") % 10000 < 700;
         if heldout {
-            held.push(ex);
+            held.push(i);
         } else {
+            train.push(i);
+        }
+    }
+    (train, held)
+}
+
+#[cfg(test)]
+fn split_rows(
+    rows: &[RawRow],
+    packed: Vec<PackedExample>,
+    held_ids: Option<&HashSet<String>>,
+) -> (Vec<PackedExample>, Vec<PackedExample>) {
+    let (train_idx, held_idx) = split_indices(rows, held_ids);
+    let mut slots: Vec<Option<PackedExample>> = packed.into_iter().map(Some).collect();
+    let mut train = Vec::with_capacity(train_idx.len());
+    let mut held = Vec::with_capacity(held_idx.len());
+    for i in train_idx {
+        if let Some(ex) = slots[i].take() {
             train.push(ex);
+        }
+    }
+    for i in held_idx {
+        if let Some(ex) = slots[i].take() {
+            held.push(ex);
         }
     }
     (train, held)
@@ -385,6 +417,111 @@ fn read_pack_lines(path: &Path) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+const PACK_BIN_MAGIC: &[u8] = b"TMB1";
+
+/// Write packed rows as binary parts: magic header, then each row as a
+/// u32 LE length plus its values (u16 ids or u8 masks). A row never
+/// splits across parts; each part starts with its own magic header.
+fn write_pack_bin<T, F>(
+    path: &Path,
+    items: &[T],
+    max_bytes: usize,
+    mut write_row: F,
+) -> Result<(), String>
+where
+    F: FnMut(&T, &mut Vec<u8>) -> Result<(), String>,
+{
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::with_capacity(max_bytes.min(1 << 20));
+    cur.extend_from_slice(PACK_BIN_MAGIC);
+    for item in items {
+        let start = cur.len();
+        write_row(item, &mut cur)?;
+        if cur.len() > max_bytes && start > PACK_BIN_MAGIC.len() {
+            let row_bytes = cur.split_off(start);
+            parts.push(cur);
+            cur = Vec::new();
+            cur.extend_from_slice(PACK_BIN_MAGIC);
+            cur.extend_from_slice(&row_bytes);
+        }
+    }
+    parts.push(cur);
+    let stale = pack_parts(path);
+    if parts.len() == 1 {
+        atomic_write(path, &parts[0])?;
+    } else {
+        for (i, part) in parts.iter().enumerate() {
+            atomic_write(&pack_part_path(path, i), part)?;
+        }
+        if path.exists() {
+            std::fs::remove_file(path)
+                .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        }
+    }
+    for p in stale {
+        std::fs::remove_file(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Read a binary packed file (single file or `.partNNN` parts). Width
+/// is 2 for u16 token ids and 1 for u8 masks. Returns Ok(None) when the
+/// file is not binary so older text-format runs still load.
+fn read_pack_bin(path: &Path, width: usize) -> Result<Option<Vec<Vec<u32>>>, String> {
+    let paths = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        pack_parts(path)
+    };
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let first =
+        std::fs::read(&paths[0]).map_err(|e| format!("cannot read {}: {e}", paths[0].display()))?;
+    if !first.starts_with(PACK_BIN_MAGIC) {
+        return Ok(None);
+    }
+    let mut first_slot = Some(first);
+    let mut out = Vec::new();
+    for p in paths {
+        let data = match first_slot.take() {
+            Some(d) => d,
+            None => std::fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+        };
+        if !data.starts_with(PACK_BIN_MAGIC) {
+            return Err(format!("{}: bad packed binary header", p.display()));
+        }
+        let mut pos = PACK_BIN_MAGIC.len();
+        while pos < data.len() {
+            if pos + 4 > data.len() {
+                return Err(format!("{}: truncated row length", p.display()));
+            }
+            let len = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
+            pos += 4;
+            let bytes = len
+                .checked_mul(width)
+                .ok_or_else(|| format!("{}: row length overflow", p.display()))?;
+            if pos + bytes > data.len() {
+                return Err(format!("{}: truncated row data", p.display()));
+            }
+            let mut row = Vec::with_capacity(len);
+            if width == 2 {
+                for pair in data[pos..pos + bytes].as_chunks::<2>().0 {
+                    row.push(u16::from_le_bytes(*pair) as u32);
+                }
+            } else {
+                for &b in &data[pos..pos + bytes] {
+                    row.push(b as u32);
+                }
+            }
+            pos += bytes;
+            out.push(row);
+        }
+    }
+    Ok(Some(out))
+}
+
 pub fn prepare(
     data_dirs: &[PathBuf],
     out: &Path,
@@ -423,37 +560,55 @@ pub fn prepare(
             return Err(format!("duplicate row id {}", r.id));
         }
     }
-    let mut texts: Vec<String> = Vec::new();
-    for r in &rows {
-        for (_, t) in &r.turns {
-            texts.push(t.clone());
-        }
-        if let Some(th) = &r.thinking {
-            texts.push(th.clone());
-        }
-        if let Some(c) = &r.code {
-            texts.push(c.clone());
-        }
-    }
+    // Decide split membership first so the vocab is learned from the
+    // train rows only: heldout-only atoms never enter the table.
+    let (train_idx, held_idx) = split_indices(&rows, frozen.as_ref());
+    let count_pad = |s: &str| {
+        s.chars()
+            .filter(|&c| !(c.is_ascii_graphic() || c == ' ' || c == '\n' || c == '\t'))
+            .count()
+    };
     // The tokenizer maps anything outside printable ASCII (plus
     // \n and \t) to PAD, and those positions train as targets.
     // Count them so a corpus full of box-drawing comments warns
     // loudly instead of silently teaching PAD emissions.
-    let pad_chars: usize = texts
-        .iter()
-        .flat_map(|t| t.chars())
-        .filter(|&c| !(c.is_ascii_graphic() || c == ' ' || c == '\n' || c == '\t'))
-        .count();
+    let mut pad_chars = 0usize;
+    for r in &rows {
+        for (_, t) in &r.turns {
+            pad_chars += count_pad(t);
+        }
+        if let Some(th) = &r.thinking {
+            pad_chars += count_pad(th);
+        }
+        if let Some(c) = &r.code {
+            pad_chars += count_pad(c);
+        }
+    }
     if pad_chars > 0 {
         eprintln!(
             "warning: {pad_chars} non-printable/non-ASCII char(s) in corpus texts map to PAD tokens"
         );
+    }
+    // Borrow train texts instead of cloning every string in the corpus.
+    let mut texts: Vec<&str> = Vec::new();
+    for &i in &train_idx {
+        let r = &rows[i];
+        for (_, t) in &r.turns {
+            texts.push(t.as_str());
+        }
+        if let Some(th) = &r.thinking {
+            texts.push(th.as_str());
+        }
+        if let Some(c) = &r.code {
+            texts.push(c.as_str());
+        }
     }
     // Vocab size follows the corpus unless the operator pins it: the
     // plan weighs token count against embedding share and the
     // exposure floor, and a corpus change moves it (vocab.rs).
     let vocab_auto = vocab_size.is_none();
     let counts = atom_counts(&texts);
+    drop(texts);
     let planned = vocab::plan(&counts, epochs);
     let vocab_size = vocab_size.unwrap_or(planned.vocab);
     let vocab_plan = if vocab_size == planned.vocab {
@@ -469,7 +624,19 @@ pub fn prepare(
         .iter()
         .map(|r| pack(r, &tokenizer, thinking_as_target))
         .collect();
-    let (train, held) = split_rows(&rows, packed, frozen.as_ref());
+    let mut train_mask = vec![false; rows.len()];
+    for &i in &train_idx {
+        train_mask[i] = true;
+    }
+    let mut train = Vec::with_capacity(train_idx.len());
+    let mut held = Vec::with_capacity(held_idx.len());
+    for (i, ex) in packed.into_iter().enumerate() {
+        if train_mask[i] {
+            train.push(ex);
+        } else {
+            held.push(ex);
+        }
+    }
     let train_tokens: usize = train.iter().map(|e| e.ids.len()).sum();
     let held_tokens: usize = held.iter().map(|e| e.ids.len()).sum();
     let held_source = if freeze_held {
@@ -505,36 +672,35 @@ pub fn prepare(
     }
     tokenizer.save_text(&out.join("tokenizer.txt"))?;
     let write_split = |name: &str, exs: &[PackedExample]| -> Result<(), String> {
-        let mut ids_lines = Vec::new();
-        let mut mask_lines = Vec::new();
-        let mut ex_lines = Vec::new();
-        for ex in exs {
-            ids_lines.push(
-                ex.ids
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-            mask_lines.push(
-                ex.mask
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-            ex_lines.push(ex.exid.clone());
-        }
-        write_pack_file(
+        write_pack_bin(
             &out.join(format!("{name}.ids")),
-            &ids_lines,
+            exs,
             MAX_PACK_PART_BYTES,
+            |ex, buf| {
+                buf.extend_from_slice(&(ex.ids.len() as u32).to_le_bytes());
+                for &v in &ex.ids {
+                    let v16 = u16::try_from(v)
+                        .map_err(|_| format!("{name}: token id {v} exceeds u16"))?;
+                    buf.extend_from_slice(&v16.to_le_bytes());
+                }
+                Ok(())
+            },
         )?;
-        write_pack_file(
+        write_pack_bin(
             &out.join(format!("{name}.mask")),
-            &mask_lines,
+            exs,
             MAX_PACK_PART_BYTES,
+            |ex, buf| {
+                buf.extend_from_slice(&(ex.mask.len() as u32).to_le_bytes());
+                for &v in &ex.mask {
+                    let v8 = u8::try_from(v)
+                        .map_err(|_| format!("{name}: mask value {v} exceeds u8"))?;
+                    buf.push(v8);
+                }
+                Ok(())
+            },
         )?;
+        let ex_lines: Vec<String> = exs.iter().map(|e| e.exid.clone()).collect();
         write_pack_file(
             &out.join(format!("{name}.exids")),
             &ex_lines,
@@ -556,35 +722,39 @@ pub fn prepare(
 pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
     let tokenizer = Tokenizer::load_text(&dir.join("tokenizer.txt"))?;
     let load_split = |name: &str| -> Result<Vec<PackedExample>, String> {
-        let read_lines = |suffix: &str| -> Result<Vec<String>, String> {
-            read_pack_lines(&dir.join(format!("{name}.{suffix}")))
-        };
-        let ids_lines = read_lines("ids")?;
-        let mask_lines = read_lines("mask")?;
-        let ex_lines = read_lines("exids")?;
-        if ids_lines.len() != mask_lines.len() || ids_lines.len() != ex_lines.len() {
-            return Err(format!("{name}: ids/mask/exids line counts differ"));
-        }
-        let mut out = Vec::new();
-        for i in 0..ids_lines.len() {
-            let parse_line = |s: &str| -> Result<Vec<u32>, String> {
-                s.split_whitespace()
+        let read_text_rows = |suffix: &str| -> Result<Vec<Vec<u32>>, String> {
+            let lines = read_pack_lines(&dir.join(format!("{name}.{suffix}")))?;
+            let mut out = Vec::with_capacity(lines.len());
+            for line in &lines {
+                let row = line
+                    .split_whitespace()
                     .map(|w| {
                         w.parse::<u32>()
                             .map_err(|_| format!("bad token id {w:?} in {name}"))
                     })
-                    .collect()
-            };
-            let ids = parse_line(&ids_lines[i])?;
-            let mask = parse_line(&mask_lines[i])?;
-            if ids.len() != mask.len() {
-                return Err(format!("{name} line {}: ids/mask length differ", i + 1));
+                    .collect::<Result<Vec<u32>, String>>()?;
+                out.push(row);
             }
-            out.push(PackedExample {
-                ids,
-                mask,
-                exid: ex_lines[i].clone(),
-            });
+            Ok(out)
+        };
+        let ids = match read_pack_bin(&dir.join(format!("{name}.ids")), 2)? {
+            Some(rows) => rows,
+            None => read_text_rows("ids")?,
+        };
+        let masks = match read_pack_bin(&dir.join(format!("{name}.mask")), 1)? {
+            Some(rows) => rows,
+            None => read_text_rows("mask")?,
+        };
+        let ex_lines = read_pack_lines(&dir.join(format!("{name}.exids")))?;
+        if ids.len() != masks.len() || ids.len() != ex_lines.len() {
+            return Err(format!("{name}: ids/mask/exids row counts differ"));
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for ((ids, mask), exid) in ids.into_iter().zip(masks).zip(ex_lines) {
+            if ids.len() != mask.len() {
+                return Err(format!("{name}: ids/mask row length differ"));
+            }
+            out.push(PackedExample { ids, mask, exid });
         }
         Ok(out)
     };
@@ -623,7 +793,7 @@ mod tests {
             ),
         ];
         let tok = Tokenizer::build_from_counts(
-            &atom_counts(&["hello there friend hello to you too friend completely different topic here nothing alike at all now".to_string()]),
+            &atom_counts(&["hello there friend hello to you too friend completely different topic here nothing alike at all now"]),
             200,
         );
         let packed: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
@@ -654,7 +824,7 @@ mod tests {
             turns: vec![("user".into(), u.into()), ("assistant".into(), a.into())],
         };
         let tok = Tokenizer::build_from_counts(
-            &atom_counts(&["hello there friend hello to you too friend".to_string()]),
+            &atom_counts(&["hello there friend hello to you too friend"]),
             200,
         );
         let mut rows = vec![
@@ -696,6 +866,36 @@ mod tests {
         assert!(path.is_file());
         assert!(pack_parts(&path).is_empty());
         assert_eq!(read_pack_lines(&path).expect("single read"), lines[..2]);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn pack_bin_roundtrip_and_parts() {
+        let dir = std::env::temp_dir().join(format!("tiny-model-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let rows: Vec<Vec<u32>> = (0..20).map(|i| vec![i as u32, i as u32 + 1, 7]).collect();
+        let path = dir.join("train.ids");
+        let write = |small: &[Vec<u32>], max_bytes: usize| {
+            write_pack_bin(&path, small, max_bytes, |row, buf| {
+                buf.extend_from_slice(&(row.len() as u32).to_le_bytes());
+                for &v in row {
+                    buf.extend_from_slice(&(v as u16).to_le_bytes());
+                }
+                Ok(())
+            })
+        };
+        write(&rows, 40).expect("chunked bin write");
+        assert!(pack_parts(&path).len() > 1);
+        let back = read_pack_bin(&path, 2).expect("bin read").expect("binary");
+        assert_eq!(back, rows);
+        write(&rows[..2], 4096).expect("single bin write");
+        assert!(path.is_file());
+        assert!(pack_parts(&path).is_empty());
+        let back = read_pack_bin(&path, 2).expect("bin read").expect("binary");
+        assert_eq!(back, rows[..2]);
+        // A text file is reported as non-binary so the legacy reader runs.
+        std::fs::write(&path, "1 2 3\n4 5\n").expect("text write");
+        assert_eq!(read_pack_bin(&path, 2).expect("text probe"), None);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

@@ -1,14 +1,16 @@
 //! Closed-vocabulary tokenizer: word atoms with single-character
 //! fallback. Deterministic, trained by frequency on the corpus.
 //!
-//! Atoms: runs of alphanumeric/`_`/`'`/`.` characters, runs of spaces,
-//! single newlines/tabs, and every other char alone. The vocabulary
-//! always contains every printable ASCII char, so any ASCII text
-//! round-trips exactly; frequent multi-char atoms join up to the
-//! requested vocab size. A BPE trainer can replace the frequency
+//! Atoms: runs of alphanumeric/`_`/`'` characters, optionally preceded
+//! by spaces (so `" world"` is one atom and most words cost one token),
+//! runs of spaces, single newlines/tabs, and every other char alone
+//! (`.` is its own atom, so `foo` and `foo.bar` share the `foo` row).
+//! The vocabulary always contains every printable ASCII char, so any
+//! ASCII text round-trips exactly; frequent multi-char atoms join up to
+//! the requested vocab size. A BPE trainer can replace the frequency
 //! selection later without changing the wire format (ids file).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const PAD: &str = "<pad>";
 pub const BOS: &str = "<bos>";
@@ -38,14 +40,20 @@ pub struct Tokenizer {
     map: HashMap<String, u32>,
 }
 
-pub fn atom_counts(texts: &[String]) -> AtomCounts {
+pub fn atom_counts(texts: &[&str]) -> AtomCounts {
     let mut freq: HashMap<String, usize> = HashMap::new();
     let mut total = 0usize;
     for t in texts {
         for a in atomize(t) {
-            total += a.chars().count();
-            if a.chars().count() > 1 {
-                *freq.entry(a).or_insert(0) += 1;
+            let len = a.chars().count();
+            total += len;
+            if len > 1 {
+                match freq.get_mut(a) {
+                    Some(c) => *c += 1,
+                    None => {
+                        freq.insert(a.to_string(), 1);
+                    }
+                }
             }
         }
     }
@@ -55,30 +63,37 @@ pub fn atom_counts(texts: &[String]) -> AtomCounts {
     AtomCounts { freq: atoms, total }
 }
 
-pub fn atomize(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<String> = Vec::new();
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'\''
+}
+
+/// Split text into atoms borrowed from `text`. Leading spaces join a
+/// following word run (`" world"`), `.` stands alone, and non-ASCII
+/// chars fall back to single chars.
+pub fn atomize(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<&str> = Vec::new();
     let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '\'' | '.') {
-            let start = i;
-            while i < chars.len()
-                && matches!(chars[i], 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '\'' | '.')
-            {
+    while i < bytes.len() {
+        let start = i;
+        if bytes[i] == b' ' {
+            while i < bytes.len() && bytes[i] == b' ' {
                 i += 1;
             }
-            out.push(chars[start..i].iter().collect());
-        } else if c == ' ' {
-            let start = i;
-            while i < chars.len() && chars[i] == ' ' {
+            if i < bytes.len() && is_word_byte(bytes[i]) {
+                while i < bytes.len() && is_word_byte(bytes[i]) {
+                    i += 1;
+                }
+            }
+        } else if is_word_byte(bytes[i]) {
+            while i < bytes.len() && is_word_byte(bytes[i]) {
                 i += 1;
             }
-            out.push(chars[start..i].iter().collect());
         } else {
-            out.push(c.to_string());
-            i += 1;
+            let ch = text[i..].chars().next().expect("char boundary in bounds");
+            i += ch.len_utf8();
         }
+        out.push(&text[start..i]);
     }
     out
 }
@@ -99,11 +114,12 @@ impl Tokenizer {
         vocab.push("\n".to_string());
         vocab.push("\t".to_string());
 
+        let mut seen: HashSet<String> = vocab.iter().cloned().collect();
         for (atom, _) in &counts.freq {
             if vocab.len() >= vocab_size {
                 break;
             }
-            if !vocab.contains(atom) {
+            if seen.insert(atom.clone()) {
                 vocab.push(atom.clone());
             }
         }
@@ -135,7 +151,7 @@ impl Tokenizer {
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         for atom in atomize(text) {
-            if let Some(&id) = self.map.get(&atom) {
+            if let Some(&id) = self.map.get(atom) {
                 out.push(id);
             } else {
                 // Fall back to single characters; unknown char -> pad.
@@ -222,7 +238,8 @@ mod tests {
             "fn main() {\n    println!(\"hi\");\n}\n".to_string(),
             "threads and channels and threads".to_string(),
         ];
-        let tok = Tokenizer::build_from_counts(&atom_counts(&texts), 160);
+        let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
+        let tok = Tokenizer::build_from_counts(&atom_counts(&refs), 160);
         for t in &texts {
             assert_eq!(tok.decode(&tok.encode(t)), *t);
         }
@@ -233,8 +250,23 @@ mod tests {
     }
 
     #[test]
+    fn atoms_join_leading_space_and_split_dots() {
+        assert_eq!(atomize("hello world"), vec!["hello", " world"]);
+        assert_eq!(atomize("foo.bar"), vec!["foo", ".", "bar"]);
+        assert_eq!(atomize("a  b "), vec!["a", "  b", " "]);
+        let texts = ["let x = foo.bar();\nlet y = foo.baz();"];
+        let tok = Tokenizer::build_from_counts(&atom_counts(&texts), 200);
+        let enc = tok.encode(texts[0]);
+        assert_eq!(tok.decode(&enc), texts[0]);
+        // " foo" atoms are shared between both calls; "foo." is not an atom.
+        assert!(tok.map.contains_key(" foo"));
+        assert!(!tok.map.contains_key("foo."));
+    }
+
+    #[test]
     fn save_load_roundtrip() {
-        let tok = Tokenizer::build_from_counts(&atom_counts(&["a b c\n\td".to_string()]), 128);
+        let texts = ["a b c\n\td"];
+        let tok = Tokenizer::build_from_counts(&atom_counts(&texts), 128);
         let dir = std::env::temp_dir().join(format!("tiny-model-tok-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("tokenizer.txt");

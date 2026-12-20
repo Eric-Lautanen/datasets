@@ -311,7 +311,7 @@ Aliases accepted for the agents.md loop spelling: `append` for `add`
 
 ## scrape-repos: operator repos -> rust rows
 
-Operator-directed exception to the hand-written rule (room #482):
+Operator-directed exception to the hand-written rule:
 code from the operator's own zero-dependency repos is real
 hand-written code; the script only selects, gates, and lands it.
 
@@ -367,7 +367,7 @@ execution-checked (rustfmt + rustc `-D warnings`, plus clippy under
 clean, reject rows must not be. Corpora now live in `data/english/`
 (default) and `data/rust/` (`--english data/rust`); both validate
 with 0 errors.
-Open decisions flagged for the room (not silently settled):
+Open decisions flagged for the operator (not silently settled):
 
 1. The 8-word assistant floor warns per turn (see above) instead of
    rejecting; the floor matches the lane agents.md and the word caps come

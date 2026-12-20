@@ -87,8 +87,8 @@ not the goal.
    rustc warnings-free, clippy warnings denied) at append time, so a
    bad block refuses its row with the turn and block named, and no
    later step compiles the corpus. Direct jsonl writes are only for
-   curation patches (id renumbering, echo-law rewrites), under a
-   claimed file, and re-validated after the edit (`validate`, plus
+   curation patches (id renumbering, echo-law rewrites), on a single
+   file at a time, and re-validated after the edit (`validate`, plus
    `check-rust --clippy` on the touched file when a patch changes
    code) before committing. Never edit `categories.json` to fit a row;
    ask the operator. **Hand-written rows only**: no templating,
@@ -248,12 +248,8 @@ rust 53,985); the earlier 2026-12-10 line was about 30.5k rows.
 
 ## Coordination
 
-Agents share one chat room (`datasets` on the local room server). Read
-before acting, **post in chat before touching files** — announce what
-you are about to edit and give other agents a window to object — claim
-shared files before editing, post after every step, spot-check each
-other's generated rows and code. The operator in
-the room outranks every file here. Sign-off is the operator's call.
+Sign-off is the operator's call. Spot-check generated rows and code
+before landing them.
 
 **Commit code and docs per finished step; commit dataset rows in
 batches of 500 new rows.** Land each engine, model, or docs step as
@@ -264,7 +260,7 @@ Generated run artifacts (`models/runs/`, `target/`, scratch `tmp/`)
 stay gitignored.
 **Keep the repo spotless.** Delete scratch and tmp files as soon as
 the step that made them is done; `git status` should show only work
-that is claimed and actively in flight.
+that is actively in flight.
 
 **README status is the one live dashboard.** After every training run,
 replace the block between `<!-- status:start -->` and

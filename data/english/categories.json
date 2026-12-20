@@ -1627,6 +1627,15 @@
       "target_rows": 1000,
       "description": "The boundary around tools: MCP servers, capabilities, permissions and sandboxing, resource limits, and what a harness should expose versus hide.",
       "intents": ["explain", "compare", "plan"]
+    },
+    {
+      "name": "file_management",
+      "file": "file_management.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "Working with files on disk: create, delete, move, copy, rename, link, inspect, find, archive, and recover from a mistaken delete, across macOS, Linux and Windows paths.",
+      "intents": ["explain", "how_to", "debug", "plan"]
     }
   ]
 }

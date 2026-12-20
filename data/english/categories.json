@@ -1591,6 +1591,15 @@
       "target_rows": 1000,
       "description": "Reviewing someone's work so they grow: name one strength, one blocking issue, and one next step they can own.",
       "intents": ["explain", "recommend", "plan"]
+    },
+    {
+      "name": "agent_coordination",
+      "file": "agent_coordination.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "Agents working one task without colliding: claiming a file, splitting work, handing off context, reporting status, and resolving a conflicting edit.",
+      "intents": ["plan", "clarify", "confirm", "debug"]
     }
   ]
 }

@@ -326,6 +326,45 @@ mod tests {
     }
 
     #[test]
+    fn picker_and_scroll_keys_drive_the_state() {
+        let mut state = AppState::new();
+        state.models = vec![
+            brain::ModelEntry {
+                label: "v2".to_string(),
+                path: "missing-v2.bin".into(),
+            },
+            brain::ModelEntry {
+                label: "v1".to_string(),
+                path: "missing-v1.bin".into(),
+            },
+        ];
+        state.model_index = 0;
+        state.toggle_picker();
+        assert!(state.picker_open);
+        apply_key(&mut state, Key::Up);
+        assert_eq!(state.picker_scroll, 0);
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Down);
+        assert_eq!(state.picker_scroll, 1);
+        apply_key(&mut state, Key::Escape);
+        assert!(!state.picker_open);
+        state.toggle_picker();
+        assert_eq!(state.picker_scroll, state.model_index);
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Enter);
+        assert!(!state.picker_open);
+        assert_eq!(state.model_index, 1);
+        apply_key(&mut state, Key::Up);
+        apply_key(&mut state, Key::Up);
+        assert_eq!(state.scroll, 2);
+        apply_key(&mut state, Key::Down);
+        assert_eq!(state.scroll, 1);
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Down);
+        assert_eq!(state.scroll, 0);
+    }
+
+    #[test]
     fn clear_empties_the_transcript() {
         let mut state = AppState::new();
         state.input = "hi".to_string();

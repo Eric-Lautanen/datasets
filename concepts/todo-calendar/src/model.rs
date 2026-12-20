@@ -134,6 +134,15 @@ impl Priority {
             Self::Orange => 0xffffa321,
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "High",
+            Self::Purple => "Medium",
+            Self::Green => "Low",
+            Self::Orange => "Urgent",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

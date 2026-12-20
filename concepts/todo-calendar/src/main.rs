@@ -139,7 +139,6 @@ fn demo(args: &[String]) {
         Ok(()) => println!("Rendered TodoFlow dashboard to {}", path.display()),
         Err(error) => println!("Render failed: {error}"),
     }
-    state.tick += 1;
 }
 
 fn run() -> Result<(), String> {

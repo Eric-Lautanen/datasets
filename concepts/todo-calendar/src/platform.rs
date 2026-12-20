@@ -31,7 +31,7 @@ mod windows {
     use crate::draw::{BG_TOP, TEXT_MEASURE, TEXT_RENDERER};
     use crate::ui::{title_hit, TITLE_H};
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::ffi::c_void;
     use std::fs;
     use std::mem;
@@ -92,6 +92,9 @@ mod windows {
 
     impl Drop for GdiText {
         fn drop(&mut self) {
+            if self.dc.is_null() {
+                return;
+            }
             unsafe {
                 if !self.dib.is_null() {
                     SelectObject(self.dc, self.old_bitmap);
@@ -100,9 +103,7 @@ mod windows {
                 for (font, _) in self.fonts.values() {
                     DeleteObject(*font);
                 }
-                if !self.dc.is_null() {
-                    DeleteDC(self.dc);
-                }
+                DeleteDC(self.dc);
             }
         }
     }
@@ -161,8 +162,6 @@ mod windows {
         fn SetTimer(window: Handle, id: usize, interval: u32, proc: Option<WndProc>) -> usize;
         fn KillTimer(window: Handle, id: usize) -> i32;
         fn DestroyWindow(window: Handle) -> i32;
-        fn GetDC(window: Handle) -> Handle;
-        fn ReleaseDC(window: Handle, dc: Handle) -> i32;
         fn BeginPaint(window: Handle, paint: *mut c_void) -> Handle;
         fn EndPaint(window: Handle, paint: *const c_void) -> i32;
         fn InvalidateRect(window: Handle, rect: *const c_void, erase: i32) -> i32;
@@ -299,7 +298,7 @@ mod windows {
     const SRCCOPY: u32 = 0x00cc_0020;
 
     struct State {
-        events: Vec<Event>,
+        events: VecDeque<Event>,
         canvas: Canvas,
         tracking: bool,
     }
@@ -362,7 +361,7 @@ mod windows {
                     let width = lparam as u32 & 0xffff;
                     let height = (lparam as u32 >> 16) & 0xffff;
                     state.canvas.resize(width as usize, height as usize);
-                    state.events.push(Event::Resize(width, height));
+                    state.events.push_back(Event::Resize(width, height));
                     0
                 }
                 WM_NCHITTEST => {
@@ -382,7 +381,7 @@ mod windows {
                 }
                 WM_MOUSELEAVE => {
                     state.tracking = false;
-                    state.events.push(Event::MouseLeave);
+                    state.events.push_back(Event::MouseLeave);
                     0
                 }
                 WM_PAINT => {
@@ -405,24 +404,24 @@ mod windows {
                         TrackMouseEvent(&mut track);
                         state.tracking = true;
                     }
-                    state.events.push(Event::MouseMove(x, y));
+                    state.events.push_back(Event::MouseMove(x, y));
                     0
                 }
                 WM_LBUTTONDOWN => {
                     let x = (lparam as u32 & 0xffff) as i16 as i32;
                     let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
-                    state.events.push(Event::MouseDown(x, y));
+                    state.events.push_back(Event::MouseDown(x, y));
                     0
                 }
                 WM_LBUTTONUP => {
                     let x = (lparam as u32 & 0xffff) as i16 as i32;
                     let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
-                    state.events.push(Event::MouseUp(x, y));
+                    state.events.push_back(Event::MouseUp(x, y));
                     0
                 }
                 WM_CHAR => {
                     if let Some(ch) = char::from_u32(wparam as u32) {
-                        state.events.push(Event::Char(ch));
+                        state.events.push_back(Event::Char(ch));
                     }
                     0
                 }
@@ -437,11 +436,11 @@ mod windows {
                         0x08 => Key::Backspace,
                         _ => Key::Other,
                     };
-                    state.events.push(Event::Key(key));
+                    state.events.push_back(Event::Key(key));
                     0
                 }
                 WM_TIMER => {
-                    state.events.push(Event::Tick);
+                    state.events.push_back(Event::Tick);
                     0
                 }
                 _ => DefWindowProcW(window, message, wparam, lparam),
@@ -499,6 +498,11 @@ mod windows {
             if !state.dib.is_null() {
                 SelectObject(state.dc, state.old_bitmap);
                 DeleteObject(state.dib);
+                state.dib = ptr::null_mut();
+                state.old_bitmap = ptr::null_mut();
+                state.bits = ptr::null_mut();
+                state.width = 0;
+                state.height = 0;
             }
             let info = BitmapInfo {
                 size: mem::size_of::<BitmapInfo>() as u32,
@@ -582,38 +586,43 @@ mod windows {
             if bits.is_null() {
                 return;
             }
+            let stride = state.width;
+            let canvas_width = canvas.width as i32;
+            let canvas_height = canvas.height as i32;
+            let clip_start = if x < 0 { (-x) as usize } else { 0 };
+            let clip_end = (canvas_width - x).clamp(0, width as i32) as usize;
             for row in 0..height {
-                for col in 0..width {
-                    let source_x = x + col as i32;
-                    let source_y = top + row as i32;
-                    let pixel = if source_x >= 0
-                        && source_y >= 0
-                        && source_x < canvas.width as i32
-                        && source_y < canvas.height as i32
-                    {
-                        canvas.pixels[source_y as usize * canvas.width + source_x as usize]
-                    } else {
-                        BG_TOP
-                    };
-                    unsafe {
-                        bits.add(row * state.width + col).write(pixel | 0xff00_0000);
-                    }
+                let destination =
+                    unsafe { std::slice::from_raw_parts_mut(bits.add(row * stride), width) };
+                destination.fill(BG_TOP);
+                let source_y = top + row as i32;
+                if source_y >= 0 && source_y < canvas_height && clip_end > clip_start {
+                    let source_start =
+                        source_y as usize * canvas.width + (x + clip_start as i32) as usize;
+                    let count = clip_end - clip_start;
+                    destination[clip_start..clip_end]
+                        .copy_from_slice(&canvas.pixels[source_start..source_start + count]);
                 }
             }
             unsafe {
                 TextOutW(state.dc, 0, 2, wide.as_ptr(), wide.len() as i32);
             }
-            for row in 0..height {
-                for col in 0..width {
-                    let source_x = x + col as i32;
+            if clip_end > clip_start {
+                for row in 0..height {
                     let source_y = top + row as i32;
-                    if source_x >= 0
-                        && source_y >= 0
-                        && source_x < canvas.width as i32
-                        && source_y < canvas.height as i32
-                    {
-                        canvas.pixels[source_y as usize * canvas.width + source_x as usize] =
-                            unsafe { bits.add(row * state.width + col).read() } | 0xff00_0000;
+                    if source_y >= 0 && source_y < canvas_height {
+                        let target_start =
+                            source_y as usize * canvas.width + (x + clip_start as i32) as usize;
+                        let count = clip_end - clip_start;
+                        let source = unsafe {
+                            std::slice::from_raw_parts(bits.add(row * stride + clip_start), count)
+                        };
+                        for (target, pixel) in canvas.pixels[target_start..target_start + count]
+                            .iter_mut()
+                            .zip(source)
+                        {
+                            *target = *pixel | 0xff00_0000;
+                        }
                     }
                 }
             }
@@ -771,7 +780,7 @@ mod windows {
             init_text();
             unsafe {
                 let state = Box::into_raw(Box::new(State {
-                    events: Vec::new(),
+                    events: VecDeque::new(),
                     canvas: Canvas::new(width as usize, height as usize),
                     tracking: false,
                 }));
@@ -857,8 +866,8 @@ mod windows {
 
         pub fn next_event(&mut self) -> Option<Event> {
             loop {
-                if !unsafe { (*self.state).events.is_empty() } {
-                    return Some(unsafe { (*self.state).events.remove(0) });
+                if let Some(event) = unsafe { (*self.state).events.pop_front() } {
+                    return Some(event);
                 }
                 let mut message = Message {
                     window: ptr::null_mut(),
@@ -882,10 +891,8 @@ mod windows {
 
         pub fn present(&mut self) {
             unsafe {
-                let dc = GetDC(self.window);
-                paint(dc, &(*self.state).canvas);
-                ReleaseDC(self.window, dc);
                 InvalidateRect(self.window, ptr::null(), 0);
+                UpdateWindow(self.window);
             }
         }
 
@@ -906,24 +913,22 @@ mod windows {
         }
 
         pub fn shutdown(&mut self) {
+            if self.state.is_null() {
+                return;
+            }
             unsafe {
                 KillTimer(self.window, 1);
                 SetWindowLongPtrW(self.window, -21, 0);
                 DestroyWindow(self.window);
                 drop(Box::from_raw(self.state));
             }
+            self.state = ptr::null_mut();
         }
     }
 
     impl Drop for Platform {
         fn drop(&mut self) {
-            if !self.state.is_null() {
-                unsafe {
-                    SetWindowLongPtrW(self.window, -21, 0);
-                    drop(Box::from_raw(self.state));
-                }
-                self.state = ptr::null_mut();
-            }
+            self.shutdown();
         }
     }
 }
@@ -936,6 +941,7 @@ mod macos {
     use super::{Canvas, Event, Key};
     use crate::ui::{title_hit, TITLE_H};
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::ptr;
 
@@ -980,7 +986,7 @@ mod macos {
     }
 
     thread_local! {
-        static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+        static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     }
 
     unsafe fn class(name: &[u8]) -> Id {
@@ -1034,8 +1040,6 @@ mod macos {
         app: Id,
         window: Id,
         view: Id,
-        width: u32,
-        height: u32,
         canvas: Canvas,
     }
 
@@ -1058,7 +1062,7 @@ mod macos {
                     *cell.borrow_mut() = Some((point.x, point.y, origin.0, origin.1));
                 });
             }
-            EVENTS.with(|queue| queue.borrow_mut().push(Event::MouseDown(x, y)));
+            EVENTS.with(|queue| queue.borrow_mut().push_back(Event::MouseDown(x, y)));
             let _ = view;
         }
     }
@@ -1070,7 +1074,7 @@ mod macos {
             EVENTS.with(|queue| {
                 queue
                     .borrow_mut()
-                    .push(Event::MouseMove(point.x as i32, (height - point.y) as i32));
+                    .push_back(Event::MouseMove(point.x as i32, (height - point.y) as i32));
             });
             let _ = view;
         }
@@ -1094,7 +1098,7 @@ mod macos {
 
     unsafe extern "C" fn mouse_exited(_view: Id, _selector: Sel, _event: Id) {
         DRAG.with(|cell| *cell.borrow_mut() = None);
-        EVENTS.with(|queue| queue.borrow_mut().push(Event::MouseLeave));
+        EVENTS.with(|queue| queue.borrow_mut().push_back(Event::MouseLeave));
     }
 
     unsafe extern "C" fn mouse_up(_view: Id, _selector: Sel, event: Id) {
@@ -1105,15 +1109,28 @@ mod macos {
             EVENTS.with(|queue| {
                 queue
                     .borrow_mut()
-                    .push(Event::MouseUp(point.x as i32, (height - point.y) as i32));
+                    .push_back(Event::MouseUp(point.x as i32, (height - point.y) as i32));
             });
         }
     }
 
     unsafe extern "C" fn did_resize(_view: Id, _selector: Sel, _notification: Id) {
-        let width = WINDOW_WIDTH.load(std::sync::atomic::Ordering::Relaxed);
-        let height = WINDOW_HEIGHT.load(std::sync::atomic::Ordering::Relaxed);
-        EVENTS.with(|queue| queue.borrow_mut().push(Event::Resize(width, height)));
+        unsafe {
+            let window = WINDOW.load(std::sync::atomic::Ordering::Relaxed) as Id;
+            if window.is_null() {
+                return;
+            }
+            let content = send(window, b"contentView\0");
+            if content.is_null() {
+                return;
+            }
+            let frame = send_rect(content, b"frame\0");
+            let width = frame.size.x.max(1.0) as u32;
+            let height = frame.size.y.max(1.0) as u32;
+            WINDOW_WIDTH.store(width, std::sync::atomic::Ordering::Relaxed);
+            WINDOW_HEIGHT.store(height, std::sync::atomic::Ordering::Relaxed);
+            EVENTS.with(|queue| queue.borrow_mut().push_back(Event::Resize(width, height)));
+        }
     }
 
     unsafe extern "C" fn key_down(_view: Id, _selector: Sel, event: Id) {
@@ -1130,7 +1147,7 @@ mod macos {
                 _ => Key::Other,
             };
             if key != Key::Other {
-                EVENTS.with(|queue| queue.borrow_mut().push(Event::Key(key)));
+                EVENTS.with(|queue| queue.borrow_mut().push_back(Event::Key(key)));
             }
             let chars = send(event, b"characters\0");
             if !chars.is_null() {
@@ -1141,7 +1158,7 @@ mod macos {
                         .ok()
                         .and_then(|value| value.chars().next());
                     if let Some(ch) = decoded {
-                        EVENTS.with(|queue| queue.borrow_mut().push(Event::Char(ch)));
+                        EVENTS.with(|queue| queue.borrow_mut().push_back(Event::Char(ch)));
                     }
                 }
             }
@@ -1149,11 +1166,11 @@ mod macos {
     }
 
     unsafe extern "C" fn tick(_view: Id, _selector: Sel) {
-        EVENTS.with(|queue| queue.borrow_mut().push(Event::Tick));
+        EVENTS.with(|queue| queue.borrow_mut().push_back(Event::Tick));
     }
 
     unsafe extern "C" fn will_close(_view: Id, _selector: Sel, _notification: Id) {
-        EVENTS.with(|queue| queue.borrow_mut().push(Event::Close));
+        EVENTS.with(|queue| queue.borrow_mut().push_back(Event::Close));
     }
 
     static WINDOW_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1312,8 +1329,6 @@ mod macos {
                     app,
                     window,
                     view,
-                    width,
-                    height,
                     canvas: Canvas::new(width as usize, height as usize),
                 })
             }
@@ -1329,14 +1344,7 @@ mod macos {
 
         pub fn next_event(&mut self) -> Option<Event> {
             loop {
-                let event = EVENTS.with(|queue| {
-                    let mut queue = queue.borrow_mut();
-                    if queue.is_empty() {
-                        None
-                    } else {
-                        Some(queue.remove(0))
-                    }
-                });
+                let event = EVENTS.with(|queue| queue.borrow_mut().pop_front());
                 if event.is_some() {
                     return event;
                 }
@@ -1361,6 +1369,8 @@ mod macos {
 
         pub fn present(&mut self) {
             let canvas = &self.canvas;
+            let width = canvas.width;
+            let height = canvas.height;
             unsafe {
                 let pool = objc_msgSend(class(b"NSAutoreleasePool\0"), selector(b"alloc\0"));
                 objc_msgSend(pool, selector(b"init\0"));
@@ -1370,31 +1380,32 @@ mod macos {
                         b"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:\0",
                     ),
                     ptr::null::<*mut u8>(),
-                    self.width as usize,
-                    self.height as usize,
+                    width,
+                    height,
                     8usize,
                     4usize,
                     1,
                     0,
                     NSDeviceRGBColorSpace,
-                    (self.width * 4) as usize,
+                    width * 4,
                     32usize,
                 );
                 let data = send(representation, b"bitmapData\0") as *mut u8;
                 if !data.is_null() {
+                    let bytes = std::slice::from_raw_parts_mut(data, canvas.pixels.len() * 4);
                     for (index, pixel) in canvas.pixels.iter().enumerate() {
-                        let target = data.add(index * 4);
-                        *target = ((pixel >> 16) & 0xff) as u8;
-                        *target.add(1) = ((pixel >> 8) & 0xff) as u8;
-                        *target.add(2) = (pixel & 0xff) as u8;
-                        *target.add(3) = ((pixel >> 24) & 0xff) as u8;
+                        let target = index * 4;
+                        bytes[target] = ((pixel >> 16) & 0xff) as u8;
+                        bytes[target + 1] = ((pixel >> 8) & 0xff) as u8;
+                        bytes[target + 2] = (pixel & 0xff) as u8;
+                        bytes[target + 3] = ((pixel >> 24) & 0xff) as u8;
                     }
                 }
                 let image = objc_msgSend(
                     objc_msgSend(class(b"NSImage\0"), selector(b"alloc\0")),
                     selector(b"initWithSize:\0"),
-                    self.width as f64,
-                    self.height as f64,
+                    width as f64,
+                    height as f64,
                 );
                 objc_msgSend(image, selector(b"addRepresentation:\0"), representation);
                 objc_msgSend(self.view, selector(b"setImage:\0"), image);
@@ -1531,6 +1542,27 @@ mod x11 {
         fn XIconifyWindow(display: *mut c_void, window: c_ulong, screen: c_int) -> c_int;
         fn XDisplayWidth(display: *mut c_void, screen: c_int) -> c_int;
         fn XDisplayHeight(display: *mut c_void, screen: c_int) -> c_int;
+        fn XConnectionNumber(display: *mut c_void) -> c_int;
+    }
+
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
+
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
+    }
+
+    #[repr(C)]
+    struct XImageHead {
+        width: c_int,
+        height: c_int,
+        xoffset: c_int,
+        format: c_int,
+        data: *mut c_char,
     }
 
     const EXPOSE: c_int = 12;
@@ -1620,6 +1652,10 @@ mod x11 {
         win_y: i32,
         drag: Option<(i32, i32, i32, i32)>,
         restore: Option<(i32, i32, u32, u32)>,
+        image: *mut c_void,
+        image_w: usize,
+        image_h: usize,
+        pixels_bgrx: Vec<u8>,
     }
 
     impl Platform {
@@ -1680,6 +1716,10 @@ mod x11 {
                     win_y: start_y,
                     drag: None,
                     restore: None,
+                    image: ptr::null_mut(),
+                    image_w: 0,
+                    image_h: 0,
+                    pixels_bgrx: Vec::new(),
                 })
             }
         }
@@ -1695,8 +1735,17 @@ mod x11 {
         pub fn next_event(&mut self) -> Option<Event> {
             loop {
                 if unsafe { XPending(self.display) } == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    return Some(Event::Tick);
+                    let mut descriptor = PollFd {
+                        fd: unsafe { XConnectionNumber(self.display) },
+                        events: 1,
+                        revents: 0,
+                    };
+                    unsafe {
+                        poll(&mut descriptor, 1, 60);
+                    }
+                    if unsafe { XPending(self.display) } == 0 {
+                        return Some(Event::Tick);
+                    }
                 }
                 let mut buffer = [0u8; 192];
                 unsafe { XNextEvent(self.display, buffer.as_mut_ptr()) };
@@ -1776,12 +1825,11 @@ mod x11 {
                         if key != Key::Other {
                             return Some(Event::Key(key));
                         }
-                        let bytes: Vec<u8> = text
-                            .iter()
-                            .take_while(|byte| **byte != 0)
-                            .map(|byte| *byte as u8)
-                            .collect();
-                        if let Some(ch) = std::str::from_utf8(&bytes)
+                        let length = text.iter().take_while(|byte| **byte != 0).count();
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts(text.as_ptr().cast::<u8>(), length)
+                        };
+                        if let Some(ch) = std::str::from_utf8(bytes)
                             .ok()
                             .and_then(|value| value.chars().next())
                         {
@@ -1799,38 +1847,75 @@ mod x11 {
             }
         }
 
+        fn destroy_image(&mut self) {
+            if !self.image.is_null() {
+                let head = self.image.cast::<XImageHead>();
+                unsafe {
+                    (*head).data = ptr::null_mut();
+                    XDestroyImage(self.image);
+                }
+                self.image = ptr::null_mut();
+                self.image_w = 0;
+                self.image_h = 0;
+            }
+        }
+
         fn paint(&mut self) {
             let width = self.canvas.width;
             let height = self.canvas.height;
-            let bits = self.canvas.pixels.as_mut_ptr().cast::<c_char>();
+            let byte_len = width * height * 4;
+            if self.pixels_bgrx.len() != byte_len {
+                self.pixels_bgrx.resize(byte_len, 0);
+            }
+            {
+                let source = &self.canvas.pixels;
+                let target = &mut self.pixels_bgrx;
+                for (index, pixel) in source.iter().enumerate() {
+                    let offset = index * 4;
+                    target[offset] = (pixel & 0xff) as u8;
+                    target[offset + 1] = ((pixel >> 8) & 0xff) as u8;
+                    target[offset + 2] = ((pixel >> 16) & 0xff) as u8;
+                    target[offset + 3] = 0;
+                }
+            }
+            let pixels = self.pixels_bgrx.as_mut_ptr().cast::<c_char>();
             unsafe {
-                let image = XCreateImage(
-                    self.display,
-                    self.visual,
-                    24,
-                    Z_PIXMAP,
-                    0,
-                    bits,
-                    width as c_uint,
-                    height as c_uint,
-                    32,
-                    (width * 4) as c_int,
-                );
-                if !image.is_null() {
-                    XPutImage(
+                if self.image.is_null() || self.image_w != width || self.image_h != height {
+                    self.destroy_image();
+                    let image = XCreateImage(
                         self.display,
-                        self.window,
-                        self.gc,
-                        image,
+                        self.visual,
+                        24,
+                        Z_PIXMAP,
                         0,
-                        0,
-                        0,
-                        0,
+                        pixels,
                         width as c_uint,
                         height as c_uint,
+                        32,
+                        (width * 4) as c_int,
                     );
-                    XDestroyImage(image);
+                    if image.is_null() {
+                        return;
+                    }
+                    self.image = image;
+                    self.image_w = width;
+                    self.image_h = height;
                 }
+                let head = self.image.cast::<XImageHead>();
+                (*head).data = pixels;
+                XPutImage(
+                    self.display,
+                    self.window,
+                    self.gc,
+                    self.image,
+                    0,
+                    0,
+                    0,
+                    0,
+                    width as c_uint,
+                    height as c_uint,
+                );
+                (*head).data = ptr::null_mut();
                 XFlush(self.display);
             }
         }
@@ -1873,23 +1958,24 @@ mod x11 {
         }
 
         pub fn shutdown(&mut self) {
+            if self.display.is_null() {
+                return;
+            }
+            self.destroy_image();
             unsafe {
                 XDestroyWindow(self.display, self.window);
                 XFreeGC(self.display, self.gc);
                 XCloseDisplay(self.display);
             }
+            self.display = ptr::null_mut();
+            self.window = 0;
+            self.gc = ptr::null_mut();
         }
     }
 
     impl Drop for Platform {
         fn drop(&mut self) {
-            if !self.display.is_null() {
-                unsafe {
-                    XFreeGC(self.display, self.gc);
-                    XCloseDisplay(self.display);
-                }
-                self.display = ptr::null_mut();
-            }
+            self.shutdown();
         }
     }
 }

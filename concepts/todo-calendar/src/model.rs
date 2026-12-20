@@ -97,12 +97,19 @@ pub fn weekday_name(weekday: u32) -> &'static str {
 }
 
 pub fn days_in_month(year: i32, month: u32) -> u32 {
-    let next = if month == 12 {
-        Date::new(year + 1, 1, 1)
-    } else {
-        Date::new(year, month + 1, 1)
-    };
-    (next.serial() - Date::new(year, month, 1).serial()) as u32
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
 }
 
 pub fn month_rows(year: i32, month: u32) -> usize {
@@ -155,6 +162,20 @@ impl Task {
             priority,
             done: false,
         }
+    }
+}
+
+fn title_matches(title: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.is_ascii() && title.is_ascii() {
+        title
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    } else {
+        title.to_lowercase().contains(needle)
     }
 }
 
@@ -235,29 +256,60 @@ impl Store {
 
     pub fn indices_for_query(&self, date: Date, query: &str) -> Vec<usize> {
         let needle = query.trim().to_lowercase();
-        self.indices_for(date)
-            .into_iter()
-            .filter(|index| {
-                needle.is_empty() || self.tasks[*index].title.to_lowercase().contains(&needle)
-            })
-            .collect()
-    }
-
-    pub fn dots_for(&self, date: Date) -> Vec<Priority> {
         self.tasks
             .iter()
-            .filter(|task| task.date == date && !task.done)
-            .take(3)
-            .map(|task| task.priority)
+            .enumerate()
+            .filter(|(_, task)| task.date == date && title_matches(&task.title, &needle))
+            .map(|(index, _)| index)
             .collect()
     }
 
+    pub fn count_for_query(&self, date: Date, query: &str) -> usize {
+        let needle = query.trim().to_lowercase();
+        self.tasks
+            .iter()
+            .filter(|task| task.date == date && title_matches(&task.title, &needle))
+            .count()
+    }
+
+    pub fn dots_into(&self, date: Date, out: &mut [Priority; 3]) -> usize {
+        let mut count = 0;
+        for task in &self.tasks {
+            if count == out.len() {
+                break;
+            }
+            if task.date == date && !task.done {
+                out[count] = task.priority;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[cfg(test)]
+    pub fn dots_for(&self, date: Date) -> Vec<Priority> {
+        let mut dots = [Priority::Blue; 3];
+        let count = self.dots_into(date, &mut dots);
+        dots[..count].to_vec()
+    }
+
+    #[cfg(test)]
     pub fn upcoming(&self, after: Date) -> Vec<usize> {
+        self.upcoming_query(after, "")
+    }
+
+    pub fn upcoming_query(&self, after: Date, query: &str) -> Vec<usize> {
+        let needle = query.trim().to_lowercase();
+        let after_serial = after.serial();
         let mut indices: Vec<usize> = self
             .tasks
             .iter()
             .enumerate()
-            .filter(|(_, task)| task.date.serial() > after.serial() && !task.done)
+            .filter(|(_, task)| {
+                task.date.serial() > after_serial
+                    && !task.done
+                    && title_matches(&task.title, &needle)
+            })
             .map(|(index, _)| index)
             .collect();
         indices.sort_by_key(|index| self.tasks[*index].date.serial());
@@ -321,6 +373,14 @@ mod tests {
     fn month_rows_cover_six_week_months() {
         assert_eq!(month_rows(2026, 11), 5);
         assert_eq!(month_rows(2026, 5), 6);
+    }
+
+    #[test]
+    fn upcoming_query_filters_before_the_limit() {
+        let store = Store::seeded();
+        let matches = store.upcoming_query(TODAY, "design");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(store.tasks[matches[0]].title, "Design system");
     }
 
     #[test]

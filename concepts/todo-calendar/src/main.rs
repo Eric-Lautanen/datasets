@@ -30,7 +30,12 @@ fn apply_click(state: &mut AppState, hit: Hit) {
         Hit::Day(date) => state.select_day(date),
         Hit::Task(index) => state.store.toggle(index),
         Hit::UpcomingMore => {
-            if let Some(index) = state.store.upcoming(state.selected).into_iter().next() {
+            if let Some(index) = state
+                .store
+                .upcoming_query(state.selected, &state.search)
+                .into_iter()
+                .next()
+            {
                 let date = state.store.tasks[index].date;
                 state.select_day(date);
             }
@@ -103,6 +108,9 @@ fn apply_key(state: &mut AppState, key: Key) {
 }
 
 fn apply_char(state: &mut AppState, ch: char) {
+    if ch.is_control() {
+        return;
+    }
     if let Some(form) = state.add.as_mut() {
         form.title.push(ch);
     } else if state.search_active {
@@ -281,6 +289,30 @@ mod tests {
         apply_key(&mut state, Key::Escape);
         assert!(state.add.is_none());
         assert_eq!(state.store.tasks.len(), before);
+    }
+
+    #[test]
+    fn control_characters_do_not_edit_text_fields() {
+        let mut state = AppState::new();
+        apply_click(&mut state, Hit::Add);
+        apply_char(&mut state, 'A');
+        apply_char(&mut state, '\r');
+        apply_char(&mut state, '\u{8}');
+        apply_char(&mut state, 'B');
+        assert_eq!(state.add.as_ref().expect("dialog").title, "AB");
+        apply_key(&mut state, Key::Escape);
+        apply_click(&mut state, Hit::Search);
+        apply_char(&mut state, 'x');
+        apply_char(&mut state, '\t');
+        assert_eq!(state.search, "x");
+    }
+
+    #[test]
+    fn upcoming_more_respects_the_search_filter() {
+        let mut state = AppState::new();
+        state.search = "Design".to_string();
+        apply_click(&mut state, Hit::UpcomingMore);
+        assert_eq!(state.selected, model::Date::new(2026, 12, 19));
     }
 
     #[test]

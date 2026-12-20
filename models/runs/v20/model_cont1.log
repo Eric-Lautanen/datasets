@@ -1,0 +1,2 @@
+init from models/runs/v20/model_best.bin: d 128 layers 4 params 1050760
+train: vocab 2048 d 128 layers 4 params 1050760 train_rows 134685 held_rows 10020 epochs 41 workers 4 loops 1 conv_k 0 ngram_rows 0

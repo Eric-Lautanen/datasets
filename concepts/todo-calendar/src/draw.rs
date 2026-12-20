@@ -21,22 +21,6 @@ pub fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
     ((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | blue as u32
 }
 
-// Source-over against an opaque canvas keeps glow layers from darkening the panel.
-fn blend(dst: u32, src: u32) -> u32 {
-    let alpha = (src >> 24) & 0xff;
-    if alpha == 0xff {
-        return src;
-    }
-    if alpha == 0 {
-        return dst;
-    }
-    let inverse = 0xff - alpha;
-    let red = (((src >> 16) & 0xff) * alpha + ((dst >> 16) & 0xff) * inverse) / 0xff;
-    let green = (((src >> 8) & 0xff) * alpha + ((dst >> 8) & 0xff) * inverse) / 0xff;
-    let blue = ((src & 0xff) * alpha + (dst & 0xff) * inverse) / 0xff;
-    0xff000000 | (red << 16) | (green << 8) | blue
-}
-
 pub struct Canvas {
     pub width: usize,
     pub height: usize,
@@ -64,40 +48,63 @@ impl Canvas {
         }
     }
 
-    fn put(&mut self, x: i32, y: i32, color: u32) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+    fn row_span(&mut self, x: i32, y: i32, width: i32, color: u32) {
+        if width <= 0 || y < 0 || y >= self.height as i32 {
             return;
         }
-        let index = y as usize * self.width + x as usize;
-        self.pixels[index] = blend(self.pixels[index], color);
+        let x0 = x.max(0) as usize;
+        let x1 = (x + width).min(self.width as i32).max(0) as usize;
+        if x1 <= x0 {
+            return;
+        }
+        let row = y as usize * self.width;
+        let alpha = (color >> 24) & 0xff;
+        if alpha == 0xff {
+            self.pixels[row + x0..row + x1].fill(color);
+        } else if alpha != 0 {
+            let inverse = 0xff - alpha;
+            let source_red = (color >> 16) & 0xff;
+            let source_green = (color >> 8) & 0xff;
+            let source_blue = color & 0xff;
+            for pixel in &mut self.pixels[row + x0..row + x1] {
+                let destination = *pixel;
+                let red = (source_red * alpha + ((destination >> 16) & 0xff) * inverse) / 0xff;
+                let green = (source_green * alpha + ((destination >> 8) & 0xff) * inverse) / 0xff;
+                let blue = (source_blue * alpha + (destination & 0xff) * inverse) / 0xff;
+                *pixel = 0xff000000 | (red << 16) | (green << 8) | blue;
+            }
+        }
     }
 
     pub fn gradient(&mut self, x: i32, y: i32, width: i32, height: i32, top: u32, bottom: u32) {
-        for row in y..y + height {
-            if row < 0 || row >= self.height as i32 {
-                continue;
-            }
+        let row_start = y.max(0);
+        let row_end = (y + height).min(self.height as i32);
+        for row in row_start..row_end {
             let ratio = if height <= 1 {
                 0.0
             } else {
                 (row - y) as f32 / (height - 1) as f32
             };
             let color = mix(top, bottom, ratio);
-            for col in x..x + width {
-                self.put(col, row, color);
-            }
+            self.row_span(x, row, width, color);
         }
     }
 
     pub fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        for row in y..y + height {
-            for col in x..x + width {
-                self.put(col, row, color);
-            }
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let row_start = y.max(0);
+        let row_end = (y + height).min(self.height as i32);
+        for row in row_start..row_end {
+            self.row_span(x, row, width, color);
         }
     }
 
     pub fn round_rect(&mut self, x: i32, y: i32, width: i32, height: i32, radius: i32, color: u32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
         let radius = radius.min(width / 2).min(height / 2).max(0);
         let inner_top = y + radius;
         let inner_bottom = y + height - radius;
@@ -118,16 +125,32 @@ impl Canvas {
     pub fn ring(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, thickness: i32, color: u32) {
         let rx = rx.max(1);
         let ry = ry.max(1);
-        let outer = (thickness as f64) / 2.0;
-        for y in cy - ry - thickness..=cy + ry + thickness {
-            for x in cx - rx - thickness..=cx + rx + thickness {
-                let dx = (x - cx) as f64 / rx as f64;
-                let dy = (y - cy) as f64 / ry as f64;
-                let distance = (dx * dx + dy * dy).sqrt();
-                let edge = 1.0 - outer / rx.min(ry) as f64;
-                if distance <= 1.0 && distance >= edge {
-                    self.put(x, y, color);
-                }
+        let thickness = thickness.max(1);
+        let outer = thickness as f64 / 2.0;
+        let edge = 1.0 - outer / rx.min(ry) as f64;
+        let rx_f = rx as f64;
+        let ry_f = ry as f64;
+        for dy in -ry..=ry {
+            let t = 1.0 - (dy * dy) as f64 / (ry_f * ry_f);
+            if t < 0.0 {
+                continue;
+            }
+            let outer_span = (rx_f * t.sqrt()) as i32;
+            let inner_t = edge * edge - (dy * dy) as f64 / (ry_f * ry_f);
+            if inner_t <= 0.0 {
+                self.row_span(cx - outer_span, cy + dy, outer_span * 2 + 1, color);
+                continue;
+            }
+            let inner_span = (rx_f * inner_t.sqrt()).ceil() as i32;
+            if inner_span > outer_span {
+                continue;
+            }
+            if inner_span <= 0 {
+                self.row_span(cx - outer_span, cy + dy, outer_span * 2 + 1, color);
+            } else {
+                let width = outer_span - inner_span + 1;
+                self.row_span(cx - outer_span, cy + dy, width, color);
+                self.row_span(cx + inner_span, cy + dy, width, color);
             }
         }
     }
@@ -166,31 +189,28 @@ impl Canvas {
 
     fn disk(&mut self, cx: i32, cy: i32, radius: i32, color: u32) {
         if radius <= 0 {
-            self.put(cx, cy, color);
+            self.row_span(cx, cy, 1, color);
             return;
         }
-        for y in cy - radius..=cy + radius {
-            for x in cx - radius..=cx + radius {
-                let dx = x - cx;
-                let dy = y - cy;
-                if dx * dx + dy * dy <= radius * radius {
-                    self.put(x, y, color);
-                }
-            }
+        let radius_squared = radius * radius;
+        for dy in -radius..=radius {
+            let span = ((radius_squared - dy * dy) as f64).sqrt() as i32;
+            self.row_span(cx - span, cy + dy, span * 2 + 1, color);
         }
     }
 
     pub fn ellipse(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: u32) {
         let rx = rx.max(1);
         let ry = ry.max(1);
-        for y in cy - ry..=cy + ry {
-            for x in cx - rx..=cx + rx {
-                let dx = (x - cx) as f64 / rx as f64;
-                let dy = (y - cy) as f64 / ry as f64;
-                if dx * dx + dy * dy <= 1.0 {
-                    self.put(x, y, color);
-                }
+        let rx_f = rx as f64;
+        let ry_f = ry as f64;
+        for dy in -ry..=ry {
+            let t = 1.0 - (dy * dy) as f64 / (ry_f * ry_f);
+            if t < 0.0 {
+                continue;
             }
+            let span = (rx_f * t.sqrt()) as i32;
+            self.row_span(cx - span, cy + dy, span * 2 + 1, color);
         }
     }
 
@@ -214,15 +234,78 @@ impl Canvas {
         scale: u32,
         color: u32,
     ) -> i32 {
-        let mut fitted = String::new();
-        for ch in text.chars() {
-            let next = format!("{fitted}{ch}");
-            if Self::text_width(&next, scale) + Self::text_width("..", scale) > max_width {
-                fitted.push_str("..");
-                break;
-            }
-            fitted.push(ch);
+        let width = Self::text_width(text, scale);
+        if width <= max_width {
+            self.text(text, x, y, scale, color);
+            return width;
         }
+        if max_width <= 0 {
+            return 0;
+        }
+        let mut bounds: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        bounds.push(text.len());
+        let count = bounds.len() - 1;
+        let mut low = 0usize;
+        let mut high = count;
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            let prefix = &text[..bounds[mid]];
+            let mut candidate = String::with_capacity(prefix.len() + 2);
+            candidate.push_str(prefix);
+            candidate.push_str("..");
+            if Self::text_width(&candidate, scale) <= max_width {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let prefix = &text[..bounds[low]];
+        let mut fitted = String::with_capacity(prefix.len() + 2);
+        fitted.push_str(prefix);
+        fitted.push_str("..");
+        let width = Self::text_width(&fitted, scale);
+        self.text(&fitted, x, y, scale, color);
+        width
+    }
+
+    pub fn fit_text_end(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_width: i32,
+        scale: u32,
+        color: u32,
+    ) -> i32 {
+        let width = Self::text_width(text, scale);
+        if width <= max_width {
+            self.text(text, x, y, scale, color);
+            return width;
+        }
+        if max_width <= 0 {
+            return 0;
+        }
+        let mut bounds: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        bounds.push(text.len());
+        let count = bounds.len() - 1;
+        let mut low = 0usize;
+        let mut high = count;
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            let suffix = &text[bounds[count - mid]..];
+            let mut candidate = String::with_capacity(suffix.len() + 2);
+            candidate.push_str("..");
+            candidate.push_str(suffix);
+            if Self::text_width(&candidate, scale) <= max_width {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let suffix = &text[bounds[count - low]..];
+        let mut fitted = String::with_capacity(suffix.len() + 2);
+        fitted.push_str("..");
+        fitted.push_str(suffix);
         let width = Self::text_width(&fitted, scale);
         self.text(&fitted, x, y, scale, color);
         width
@@ -289,12 +372,8 @@ impl Canvas {
             compressed.extend_from_slice(&(!size).to_le_bytes());
             compressed.extend_from_slice(chunk);
         }
-        let mut adler = (1u32, 0u32);
-        for byte in raw.iter().copied().enumerate() {
-            adler.0 = (adler.0 + byte.1 as u32) % 65521;
-            adler.1 = (adler.1 + adler.0) % 65521;
-        }
-        compressed.extend_from_slice(&((adler.1 << 16) | adler.0).to_be_bytes());
+        let checksum = adler32(&raw);
+        compressed.extend_from_slice(&checksum.to_be_bytes());
 
         let mut png = Vec::new();
         png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
@@ -354,29 +433,55 @@ pub fn write_icon(path: &Path) -> Result<(), std::io::Error> {
     fs::write(path, icon)
 }
 
-fn push_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    output.extend_from_slice(kind);
-    output.extend_from_slice(data);
-    let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(kind);
-    crc_input.extend_from_slice(data);
-    output.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in bytes {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 1 != 0 {
                 (crc >> 1) ^ 0xedb8_8320
             } else {
                 crc >> 1
             };
+            bit += 1;
         }
+        table[index] = crc;
+        index += 1;
     }
-    !crc
+    table
+};
+
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        let slot = ((crc ^ byte as u32) & 0xff) as usize;
+        crc = CRC_TABLE[slot] ^ (crc >> 8);
+    }
+    crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for chunk in data.chunks(5552) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    (b << 16) | a
+}
+
+fn push_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    output.extend_from_slice(kind);
+    output.extend_from_slice(data);
+    let mut crc = crc32_update(0xffff_ffff, kind);
+    crc = crc32_update(crc, data);
+    output.extend_from_slice(&(!crc).to_be_bytes());
 }
 
 fn mix(top: u32, bottom: u32, ratio: f32) -> u32 {

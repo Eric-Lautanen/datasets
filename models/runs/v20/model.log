@@ -2,3 +2,8 @@ dynamic shape: train_tokens=20340858 epochs=48 target_params=1017042 chosen d=12
 train: vocab 2048 d 128 layers 4 params 1050760 train_rows 134685 held_rows 10020 epochs 48 workers 6 loops 1 conv_k 0 ngram_rows 0
 epoch 1 train_loss 2.0121 heldout_macro 1.7716 lr 0.002063
 epoch 2 train_loss 1.4500 heldout_macro 1.5886 lr 0.002999
+epoch 3 train_loss 1.3191 heldout_macro 1.5178 lr 0.002992
+epoch 4 train_loss 1.2646 heldout_macro 1.4753 lr 0.002978
+epoch 5 train_loss 1.2367 heldout_macro 1.4478 lr 0.002957
+epoch 6 train_loss 1.2193 heldout_macro 1.4584 lr 0.002930
+epoch 7 train_loss 1.2077 heldout_macro 1.4406 lr 0.002896

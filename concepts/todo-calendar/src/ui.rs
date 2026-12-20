@@ -185,6 +185,17 @@ fn centered_text(canvas: &mut Canvas, text: &str, rect: Rect, scale: u32, color:
     canvas.text(text, rect.x + (rect.w - width) / 2, y, scale, color);
 }
 
+fn day_text(day: u32, buffer: &mut [u8; 2]) -> &str {
+    if day < 10 {
+        buffer[0] = b'0' + day as u8;
+        std::str::from_utf8(&buffer[..1]).unwrap_or("?")
+    } else {
+        buffer[0] = b'0' + (day / 10) as u8;
+        buffer[1] = b'0' + (day % 10) as u8;
+        std::str::from_utf8(&buffer[..2]).unwrap_or("?")
+    }
+}
+
 fn chevron_down(canvas: &mut Canvas, x: i32, y: i32, color: u32) {
     canvas.line(x, y, x + 5, y + 5, 2, color);
     canvas.line(x + 5, y + 5, x + 10, y, 2, color);
@@ -224,6 +235,19 @@ fn search_rect(header: Rect) -> Rect {
         y: header.y + 18,
         w: 44,
         h: 36,
+    }
+}
+
+fn search_field_rect(header: Rect, active: bool) -> Rect {
+    if active {
+        Rect {
+            x: header.x + header.w - 480,
+            y: header.y + 18,
+            w: 300,
+            h: 36,
+        }
+    } else {
+        search_rect(header)
     }
 }
 
@@ -300,38 +324,35 @@ fn task_rows(right: Rect, state: &AppState) -> Vec<(Rect, usize)> {
 
 // Render and hit testing share this offset so the Upcoming rows sit under their heading.
 fn divider_y(right: Rect, state: &AppState) -> i32 {
-    let rows = task_rows(right, state);
-    if rows.is_empty() {
+    let count = state
+        .store
+        .count_for_query(state.selected, &state.search)
+        .min(4);
+    if count == 0 {
         right.y + 80
     } else {
-        rows[rows.len() - 1].0.y + rows[rows.len() - 1].0.h + 12
-    }
-}
-
-fn upcoming_rect(right: Rect, state: &AppState, slot: usize) -> Rect {
-    Rect {
-        x: right.x + 14,
-        y: divider_y(right, state) + 34 + slot as i32 * 52,
-        w: right.w - 28,
-        h: 48,
+        right.y + 82 + count as i32 * 66
     }
 }
 
 fn upcoming_rows(right: Rect, state: &AppState) -> Vec<(Rect, usize)> {
-    let needle = state.search.trim().to_lowercase();
+    let divider = divider_y(right, state);
     state
         .store
-        .upcoming(state.selected)
+        .upcoming_query(state.selected, &state.search)
         .into_iter()
-        .filter(|index| {
-            needle.is_empty()
-                || state.store.tasks[*index]
-                    .title
-                    .to_lowercase()
-                    .contains(&needle)
-        })
         .enumerate()
-        .map(|(slot, index)| (upcoming_rect(right, state, slot), index))
+        .map(|(slot, index)| {
+            (
+                Rect {
+                    x: right.x + 14,
+                    y: divider + 34 + slot as i32 * 52,
+                    w: right.w - 28,
+                    h: 48,
+                },
+                index,
+            )
+        })
         .collect()
 }
 
@@ -402,7 +423,7 @@ fn modal_rects(width: i32, height: i32) -> (Rect, Rect, Rect, Rect, Rect, Rect) 
 
 pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hit {
     if state.add.is_some() {
-        let (base, input, time, priority, save, cancel) = modal_rects(width, height);
+        let (_, _, time, priority, save, cancel) = modal_rects(width, height);
         if save.contains(x, y) {
             return Hit::AddSave;
         }
@@ -417,9 +438,6 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
             if (0..4).contains(&slot) {
                 return Hit::AddPriority(slot as usize);
             }
-        }
-        if input.contains(x, y) || base.contains(x, y) {
-            return Hit::AddSave;
         }
         return Hit::None;
     }
@@ -459,13 +477,15 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
     {
         return Hit::Next;
     }
-    for index in 0..VIEW_ITEMS.len() {
-        if view_rect(l.header, index).contains(x, y) {
-            return Hit::View(index);
-        }
-    }
-    if search_rect(l.header).contains(x, y) {
+    if search_field_rect(l.header, state.search_active).contains(x, y) {
         return Hit::Search;
+    }
+    if !state.search_active {
+        for index in 0..VIEW_ITEMS.len() {
+            if view_rect(l.header, index).contains(x, y) {
+                return Hit::View(index);
+            }
+        }
     }
     if add_rect(l.header).contains(x, y) {
         return Hit::Add;
@@ -478,6 +498,27 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
     for (rect, date) in day_cells {
         if rect.contains(x, y) {
             return Hit::Day(date);
+        }
+    }
+    if state.view == View::Day {
+        let list_x = l.cal.x + 272;
+        let list_w = l.cal.w - 296;
+        for (slot, index) in state
+            .store
+            .indices_for(state.selected)
+            .into_iter()
+            .take(6)
+            .enumerate()
+        {
+            let rect = Rect {
+                x: list_x,
+                y: l.cal.y + 66 + slot as i32 * 76,
+                w: list_w,
+                h: 68,
+            };
+            if rect.contains(x, y) {
+                return Hit::Task(index);
+            }
         }
     }
     for (rect, index) in task_rows(l.right, state) {
@@ -771,21 +812,52 @@ fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         );
     }
 
-    let search = search_rect(l.header);
-    if state.hover == Hit::Search || state.search_active {
+    let search = search_field_rect(l.header, state.search_active);
+    if state.search_active {
+        canvas.round_rect(search.x, search.y, search.w, search.h, 9, draw::BORDER);
+        canvas.round_rect(
+            search.x + 1,
+            search.y + 1,
+            search.w - 2,
+            search.h - 2,
+            8,
+            draw::PANEL_ALT,
+        );
+    } else if state.hover == Hit::Search {
         canvas.round_rect(search.x, search.y, search.w, search.h, 9, draw::PANEL_ALT);
     }
-    canvas.ellipse(search.x + 18, search.y + 15, 7, 7, draw::MUTED);
+    let icon_color = if state.search_active {
+        draw::CYAN
+    } else {
+        draw::MUTED
+    };
+    canvas.ellipse(search.x + 18, search.y + 15, 7, 7, icon_color);
     canvas.line(
         search.x + 23,
         search.y + 20,
         search.x + 30,
         search.y + 27,
         2,
-        draw::MUTED,
+        icon_color,
     );
     if state.search_active {
-        canvas.text(&state.search, search.x + 38, search.y + 12, 1, draw::CYAN);
+        let blink = state.tick % 28 < 14;
+        if state.search.is_empty() && !blink {
+            canvas.text("Search tasks", search.x + 36, search.y + 12, 1, draw::MUTED);
+        } else {
+            let mut text = state.search.clone();
+            if blink {
+                text.push('|');
+            }
+            canvas.fit_text_end(
+                &text,
+                search.x + 36,
+                search.y + 12,
+                search.w - 48,
+                1,
+                draw::CYAN,
+            );
+        }
     }
 
     let add = add_rect(l.header);
@@ -867,7 +939,9 @@ fn draw_month(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         let in_month = date.year == state.year && date.month == state.month;
         let hovered = state.hover == Hit::Day(date);
         if selected {
-            let glow = draw::rgba(61, 141, 255, (40 + state.tick % 12) as u8);
+            let phase = state.tick % 24;
+            let pulse = if phase < 12 { phase } else { 24 - phase };
+            let glow = draw::rgba(61, 141, 255, (38 + pulse) as u8);
             canvas.round_rect(rect.x + 6, rect.y + 6, rect.w - 12, rect.h - 12, 10, glow);
             canvas.round_rect(
                 rect.x + 9,
@@ -894,25 +968,24 @@ fn draw_month(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         } else {
             draw::rgba(112, 135, 165, 120)
         };
-        canvas.text(
-            &date.day.to_string(),
-            rect.x + 14,
-            rect.y + 12,
-            2,
-            number_color,
-        );
+        let mut day_buffer = [0u8; 2];
+        let day_label = day_text(date.day, &mut day_buffer);
+        canvas.text(day_label, rect.x + 14, rect.y + 12, 2, number_color);
 
-        let dots = state.store.dots_for(date);
-        let total_width = dots.len() as i32 * 12 - 4;
-        let start_x = rect.x + (rect.w - total_width) / 2;
-        for (slot, priority) in dots.iter().enumerate() {
-            canvas.ellipse(
-                start_x + slot as i32 * 12 + 4,
-                rect.y + rect.h - 22,
-                3,
-                3,
-                priority.color(),
-            );
+        let mut dots = [Priority::Blue; 3];
+        let count = state.store.dots_into(date, &mut dots);
+        if count > 0 {
+            let total_width = count as i32 * 12 - 4;
+            let start_x = rect.x + (rect.w - total_width) / 2;
+            for (slot, priority) in dots[..count].iter().enumerate() {
+                canvas.ellipse(
+                    start_x + slot as i32 * 12 + 4,
+                    rect.y + rect.h - 22,
+                    3,
+                    3,
+                    priority.color(),
+                );
+            }
         }
     }
 }
@@ -1009,8 +1082,10 @@ fn draw_week(canvas: &mut Canvas, state: &AppState, l: &Layout) {
             if selected { draw::TEXT } else { draw::MUTED },
             l.cal.y + 14,
         );
+        let mut day_buffer = [0u8; 2];
+        let day_label = day_text(date.day, &mut day_buffer);
         canvas.text(
-            &date.day.to_string(),
+            day_label,
             rect.x + 12,
             rect.y + 8,
             2,
@@ -1053,13 +1128,9 @@ fn draw_day(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         draw::PANEL_ALT,
     );
     canvas.round_rect(l.cal.x + 20, l.cal.y + 24, 230, 6, 3, draw::BLUE);
-    canvas.text(
-        &date.day.to_string(),
-        l.cal.x + 44,
-        l.cal.y + 60,
-        4,
-        draw::TEXT,
-    );
+    let mut day_buffer = [0u8; 2];
+    let day_label = day_text(date.day, &mut day_buffer);
+    canvas.text(day_label, l.cal.x + 44, l.cal.y + 60, 4, draw::TEXT);
     canvas.text(
         model::weekday_name(date.weekday()),
         l.cal.x + 44,
@@ -1074,7 +1145,11 @@ fn draw_day(canvas: &mut Canvas, state: &AppState, l: &Layout) {
     let list_w = l.cal.w - 296;
     canvas.text("Schedule", list_x, l.cal.y + 28, 2, draw::TEXT);
     canvas.rect(list_x, l.cal.y + 54, list_w, 1, draw::BORDER);
-    for (slot, index) in state.store.indices_for(date).iter().enumerate().take(6) {
+    let indices = state.store.indices_for(date);
+    if indices.is_empty() {
+        canvas.text("No tasks scheduled", list_x, l.cal.y + 72, 2, draw::MUTED);
+    }
+    for (slot, index) in indices.iter().enumerate().take(6) {
         let rect = Rect {
             x: list_x,
             y: l.cal.y + 66 + slot as i32 * 76,
@@ -1087,8 +1162,13 @@ fn draw_day(canvas: &mut Canvas, state: &AppState, l: &Layout) {
 
 fn draw_right(canvas: &mut Canvas, state: &AppState, l: &Layout) {
     panel(canvas, l.right, draw::PANEL);
+    let heading = if state.selected == TODAY {
+        "Today"
+    } else {
+        model::weekday_name(state.selected.weekday())
+    };
     let title = format!(
-        "Today \u{2022} {} {}",
+        "{heading} \u{2022} {} {}",
         model::short_month(state.selected.month),
         state.selected.day
     );
@@ -1102,7 +1182,17 @@ fn draw_right(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         draw::BORDER,
     );
 
-    for (rect, index) in task_rows(l.right, state) {
+    let rows = task_rows(l.right, state);
+    if rows.is_empty() {
+        canvas.text(
+            "No tasks scheduled",
+            l.right.x + 18,
+            l.right.y + 64,
+            1,
+            draw::MUTED,
+        );
+    }
+    for (rect, index) in rows {
         draw_task_row(canvas, rect, index, state, false);
     }
     let divider = divider_y(l.right, state);
@@ -1271,12 +1361,30 @@ fn draw_modal(canvas: &mut Canvas, state: &AppState, width: i32, height: i32) {
         draw::PANEL_ALT,
     );
     let form = state.add.as_ref().expect("modal is open");
-    let mut title = form.title.clone();
     let blink = state.tick % 28 < 14;
-    if blink {
-        title.push('|');
+    if form.title.is_empty() && !blink {
+        canvas.text(
+            "Task title",
+            input.x + 12,
+            input.y + 12,
+            2,
+            draw::rgba(112, 135, 165, 150),
+        );
+    } else {
+        let mut title = String::with_capacity(form.title.len() + 1);
+        title.push_str(&form.title);
+        if blink {
+            title.push('|');
+        }
+        canvas.fit_text_end(
+            &title,
+            input.x + 12,
+            input.y + 12,
+            input.w - 24,
+            2,
+            draw::TEXT,
+        );
     }
-    canvas.text(&title, input.x + 12, input.y + 12, 2, draw::TEXT);
     canvas.text("Time", time.x, base.y + 132, 1, draw::MUTED);
     canvas.round_rect(time.x, time.y, time.w, time.h, 8, draw::PANEL_ALT);
     canvas.text(
@@ -1425,6 +1533,71 @@ mod tests {
         assert_eq!(
             hit_test(&state, cancel.x + 4, cancel.y + 4, width, height),
             Hit::AddCancel
+        );
+    }
+
+    #[test]
+    fn modal_input_click_does_not_save_or_close() {
+        let width = WINDOW_WIDTH as i32;
+        let height = WINDOW_HEIGHT as i32;
+        let mut state = state();
+        state.add = Some(AddForm {
+            title: "Draft".to_string(),
+            time_index: 0,
+            priority: Priority::Blue,
+        });
+        let (base, input, _, _, save, _) = modal_rects(width, height);
+        assert_eq!(
+            hit_test(&state, input.x + 8, input.y + 8, width, height),
+            Hit::None
+        );
+        assert_eq!(
+            hit_test(&state, base.x + 4, base.y + base.h - 4, width, height),
+            Hit::None
+        );
+        assert_eq!(
+            hit_test(&state, save.x + 4, save.y + 4, width, height),
+            Hit::AddSave
+        );
+    }
+
+    #[test]
+    fn day_view_schedule_rows_are_clickable_tasks() {
+        let width = WINDOW_WIDTH as i32;
+        let height = WINDOW_HEIGHT as i32;
+        let mut state = state();
+        let l = layout(width, height);
+        state.view = View::Day;
+        let indices = state.store.indices_for(state.selected);
+        assert!(!indices.is_empty());
+        let rect = Rect {
+            x: l.cal.x + 272,
+            y: l.cal.y + 66,
+            w: l.cal.w - 296,
+            h: 68,
+        };
+        assert_eq!(
+            hit_test(&state, rect.x + 4, rect.y + 4, width, height),
+            Hit::Task(indices[0])
+        );
+    }
+
+    #[test]
+    fn active_search_field_expands_over_the_view_buttons() {
+        let width = WINDOW_WIDTH as i32;
+        let height = WINDOW_HEIGHT as i32;
+        let mut state = state();
+        state.search_active = true;
+        let l = layout(width, height);
+        let view = view_rect(l.header, 0);
+        assert_eq!(
+            hit_test(&state, view.x + 8, view.y + 8, width, height),
+            Hit::Search
+        );
+        let add = add_rect(l.header);
+        assert_eq!(
+            hit_test(&state, add.x + 8, add.y + 8, width, height),
+            Hit::Add
         );
     }
 

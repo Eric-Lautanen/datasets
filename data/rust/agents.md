@@ -20,6 +20,11 @@ toolchain on this machine is **Rust 1.100.1**, the current stable release
 beta). Section 4 and section 5b are the parts that were stale before. If
 you write a row that uses an API newer than 1.100, the gate will catch it.
 
+**UI law refreshed 2026-12-20.** The `ui_*` categories may show platform
+FFI and `unsafe` when the example clears the gates, examples with
+`#[test]` now get a tests gate, and a batch must carry its share of
+tested examples. Sections 2b, 3b, 4, 5, 6c, 8 and 9 carry the details.
+
 ---
 
 ## 1. Layout
@@ -80,10 +85,12 @@ door now refuses new rows that repeat it, per category:
   batch may be `main`-only blocks (`fn main` and no struct, enum, impl,
   trait, or module); at most 25% may use `so` as a connective; at most
   25% may open with `a`/`an`/`the`; at most 80% may be single-sentence
-  replies. User turns that are article-led topic labels with no
-  question mark and no verb in the first eight words are refused at any
-  batch size. The long-reply floor is 0 for Rust (`assistant_words_max`
-  is 60; write two sentences where the cause matters).
+  replies. At least 20% of the rows in a batch of 5 or more must carry
+  a `#[test]` in their example (`batch_min_test_share`), and the tests
+  gate runs every test it declares. User turns that are article-led topic
+  labels with no question mark and no verb in the first eight words are
+  refused at any batch size. The long-reply floor is 0 for Rust
+  (`assistant_words_max` is 60; write two sentences where the cause matters).
 - **Targets are binding.** `add` refuses a category at or past
   `target_rows` (exit 2) and skips rows past the remaining room with
   `target_reached`. Rust is nearly full: `next --english data/rust`
@@ -135,8 +142,9 @@ dedicated pipeline step, one app per multi-turn row. That is the only
 category where a tool assembles rows, and the tool may only serialize what
 the operator approved. Read `concepts/agents.md` before touching that lane:
 it also governs which UI forms and which `unsafe` FFI are permitted there.
-Every other Rust category stays hand-written, terminal/ASCII where it has a
-UI, and keeps `unsafe` in `unsafe_foundation` only.
+Every other Rust category stays hand-written. The `ui_*` categories may
+show platform FFI and `unsafe` when the example clears every gate (see
+section 6c); every other category keeps the keyword out of its code.
 
 ## 4. Standard-library-only law, and what the standard library gives you now
 
@@ -150,10 +158,16 @@ UI, and keeps `unsafe` in `unsafe_foundation` only.
   does it by hand and says so).
 - Citing a crate name to say "the wider world uses X, std does Y" is
   allowed in prose. Cargo.toml examples still declare zero dependencies.
-- `unsafe` appears only in `unsafe_foundation.jsonl`, in the smallest
-  honest form, with a `// SAFETY:` comment stating the invariant. Every
-  other category: the word `unsafe` may be discussed, the keyword may
-  not be used in code.
+- **`unsafe` and platform FFI are allowed in three places**:
+  `unsafe_foundation.jsonl` (the smallest honest form), `concepts.jsonl`
+  (a graphical app's platform module), and the `ui_*` categories (see
+  section 6c). Elsewhere the word `unsafe` may be discussed, the keyword
+  may not be used in code. A new row that uses `unsafe` or declares an
+  `extern` block must carry a `// SAFETY:` comment stating the invariant
+  and a `#[test]` that checks the safe side of the boundary; the append
+  door refuses it otherwise. Platform calls are still std-only: direct
+  `extern` declarations, `std::ffi`, and the operating system's own
+  libraries, never a crate and never a dependency in a manifest.
 - **Do not answer a crate question with a crate.** Several crates that
   used to be the only way now live in std, and a row that says "use the
   once_cell crate" is teaching yesterday. The std answers:
@@ -218,6 +232,15 @@ it; never argue with the gate, fix the code.
   what the prose says it prints. A row that compiles but panics, or
   prints something the prose does not claim, teaches the wrong thing.
   Read the row's own output once before you commit it.
+- **Tests in an example are gated.** When a block declares a `#[test]`,
+  the append door compiles it as a test harness with `rustc --test -D
+  warnings` and runs every test under a wall-clock timeout. A failing,
+  hanging, or non-compiling test refuses the row with its turn and block
+  named. Do not add a `#[test]` that only exists to fill the quota: it
+  must check the mechanism the row teaches. `check-rust` runs the same
+  gate for ad-hoc files and curation patches (`--run-timeout N` sets
+  the cap). At least 20% of the rows in a batch of 5 or more must carry
+  such a test; every FFI or `unsafe` row must carry one.
 - **Vary the block shape, not only the names.** 98.9% of the old corpus
   prints with `println!` and 69% is a bare `fn main`. A library unit that
   returns a value, a struct with an `impl`, a `#[test]` with assertions,
@@ -457,6 +480,42 @@ gap either. They are listed here so the operator can decide.
 - `let_else_and_guards`: could stay inside `option` and `match_guards`
   as rows. Only worth a category if those two get crowded.
 
+### 6c. UI categories, FFI and unsafe (operator call, 2026-12-20)
+
+The ten `ui_*` categories are empty files that will teach the platform
+side of a real UI: window chrome, widget trees, layout, events, focus,
+rendering, accessibility, tray and startup, settings persistence, and
+updates and packaging. Their descriptions name the platform boundary,
+so a row may show the FFI across it instead of stopping at an ASCII
+model of a window.
+
+- **FFI and `unsafe` are allowed here**, in the `unsafe_foundation` and
+  `concepts` files too, as long as the example clears every gate:
+  rustfmt clean, `rustc -D warnings` clean, `cargo clippy -D warnings`
+  clean, no allow blocks, std-only imports, both editions, and the
+  tests gate. That permission is data in `rules.ffi_allowed_categories`;
+  a row in any other category that uses `unsafe` or `extern` is refused
+  as `ffi_out_of_category`.
+- **Keep the boundary small.** FFI declarations live in one platform
+  module behind `#[cfg(target_os = "...")]`, and `unsafe` stays in the
+  calls that cross it; the rest of the block is safe Rust. Write
+  `unsafe extern "C" { ... }` (or `"system"`), which compiles at the
+  pinned edition 2021 and at 2024. State the invariant in a
+  `// SAFETY:` comment next to the call; the door refuses a new FFI
+  block without it (`unsafe_without_safety`).
+- **Every FFI or `unsafe` example needs a `#[test]`** that checks the
+  safe side of the boundary: a layout pass, a hit test, a focus order,
+  a config round trip. The tests gate runs it, and the door refuses the
+  row without it (`ffi_without_tests`). Across a batch, at least 20%
+  of rows (one in five) must carry `#[test]` in the example; that floor
+  is `rules.batch_min_test_share` and `check-template` reports the
+  share per category.
+- The rest of the lane law still applies: hand-written rows only,
+  one idea per block, plain prose answering the user's turn, echo of
+  the user's nouns, complete units that compile and run, no crate and
+  no dependency in a manifest. A terminal example in these categories
+  stays ASCII; a graphical example may draw what its own canvas gives.
+
 ## 7. The loop
 
 Do not hand-write ids and do not edit a jsonl file directly. One door:
@@ -469,7 +528,7 @@ cargo run --manifest-path pipeline/Cargo.toml -- next --english data/rust --top 
 #    category are filled in for you; turns, intent and difficulty are yours)
 
 # 3. append through the pipeline: validates, gates the rust code (fmt, rustc,
-#    clippy), dedups, assigns rs_* ids, locks — a bad block refuses the row
+#    clippy, tests gate), dedups, assigns rs_* ids, locks — a bad block refuses the row
 cargo run --manifest-path pipeline/Cargo.toml -- add --english data/rust --category threads_spawn_join --rows tmp/batch.jsonl --by <your-name>
 
 # 4. audit the whole corpus (add already gated the code in the batch)
@@ -506,9 +565,11 @@ Write, then measure. `next` tells you the thinnest category. Fill that.
 If two batches in a row add rows and the voice or code metrics get
 worse, stop adding and fix the rows that are there.
 
-**Run the snippet once.** The gates compile a row, they do not run it.
-A block that compiles but panics, hangs, or prints something the prose
-does not claim is a defect in the row, and no gate will find it for you.
+**Run the snippet once.** The gates compile a row and run its `#[test]`
+units; they do not execute a `fn main` program at append time
+(`check-rust --run` is the tool for that). A block whose main panics,
+hangs, or prints something the prose does not claim is a defect in the
+row, and no gate will find it for you.
 
 ### 7b. What makes a Rust row useful to the model (suggestions, not gates)
 
@@ -536,7 +597,8 @@ A file is done when it has `target_rows` rows and all of these hold:
 
 - `validate` exits 0, with no errors and no unexplained warnings.
 - Every block passed the append gate when its row landed: fmt clean,
-  warnings-denied clean, clippy clean, zero allow blocks. `check-rust`
+  warnings-denied clean, clippy clean, zero allow blocks, and every
+  `#[test]` in a block compiled and passed the tests gate. `check-rust`
   on the whole file re-runs that sweep if you want one; the door already
   refused any row whose code failed.
 - Every block runs, and its output is what the prose says it is.
@@ -546,8 +608,12 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Assistant prose mean inside 8 to 60 words.
 - Template shape inside the append ceilings: `so` connective ≤ 25%,
   article opener ≤ 25%, single-sentence ≤ 80%, `main`-only blocks ≤ 50%
-  of a batch, user-turn fragments ≤ 10% (`check-template` reports these
-  per file; old files may exceed them, new rows may not).
+  of a batch, user-turn fragments ≤ 10%, tested examples ≥ 20% of a
+  batch of 5 or more (`check-template` reports these per file; old
+  files may exceed them, new rows may not).
+- FFI and `unsafe` only in the categories named in
+  `rules.ffi_allowed_categories`, with a `// SAFETY:` comment and a
+  `#[test]` that the tests gate ran (section 6c).
 - Zero lexical overlap between the user turn and the reply below 15%
   of rows.
 - Difficulty mix near 2/3/3 easy/medium/hard for new rows, inside the
@@ -569,8 +635,10 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not add a second row that says the same thing in different code.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.
-- Do not use a crate, an allow block, or `unsafe` outside its one file
-  to make a row easier to write.
+- Do not use a crate, an allow block, or `unsafe` outside
+  `unsafe_foundation`, `concepts`, or the `ui_*` categories to make a
+  row easier to write, and do not use it even there without a
+  `// SAFETY:` comment, a `#[test]`, and clean gates (section 6c).
 - Do not use edition 2024 only syntax (let chains) while the gate
   compiles at edition 2021.
 - Do not use `static mut`. It is an error in edition 2024, and

@@ -554,17 +554,20 @@ fn paint(canvas: &mut Canvas, layers: &[Layer]) {
 fn blank_sprite() -> Canvas {
     let mut canvas = Canvas::new(SPRITE_W, SPRITE_H);
     canvas.pixels.fill(0);
+    // The arms hang in front of the torso but behind the hair, so the order is:
+    // legs, torso, arms (sleeves + outlines), hair/skin and their outlines, then the hands on top.
     paint(&mut canvas, L_SOCKS);
     paint(&mut canvas, L_PANTS);
+    paint(&mut canvas, L_INK_SOCKS);
+    paint(&mut canvas, L_INK_PANTS);
     paint(&mut canvas, L_SWEATER);
+    paint(&mut canvas, L_INK_SWEATER);
+    paint(&mut canvas, L_ARM_SWEATER);
+    paint(&mut canvas, L_ARM_INK_SWEATER);
     paint(&mut canvas, L_WARM);
-    for ink in [L_INK_SOCKS, L_INK_PANTS, L_INK_SWEATER, L_INK_WARM] {
-        paint(&mut canvas, ink);
-    }
-    // The arms hang in front of the body, so they (and their outlines) go on last.
-    for arm in [L_ARM_SWEATER, L_ARM_INK_SWEATER, L_ARM_WARM, L_ARM_INK_WARM] {
-        paint(&mut canvas, arm);
-    }
+    paint(&mut canvas, L_INK_WARM);
+    paint(&mut canvas, L_ARM_WARM);
+    paint(&mut canvas, L_ARM_INK_WARM);
     canvas
 }
 

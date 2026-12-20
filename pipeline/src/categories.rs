@@ -830,6 +830,16 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
     if categories.is_empty() {
         err(&mut errors, "categories.json: no categories".into());
     }
+    // The FFI allow-list names real categories: a typo must not leave
+    // a category silently unable to gate its own FFI rows.
+    for name in &rules.ffi_allowed_categories {
+        if !categories.iter().any(|c| &c.name == name) {
+            err(
+                &mut errors,
+                format!("rules: ffi_allowed_categories names unknown category {name:?}"),
+            );
+        }
+    }
 
     if errors.is_empty() {
         Ok(Categories { rules, categories })
@@ -884,7 +894,9 @@ mod tests {
               "groups": [{"name": "g1", "weight": 1.0, "description": "d"}],
               "categories": [
                 {"name": "ui_widget_tree", "file": "ui_widget_tree.jsonl", "group": "g1",
-                 "weight": 1.1, "description": "widgets", "intents": ["explain"]}
+                 "weight": 1.1, "description": "widgets", "intents": ["explain"]},
+                {"name": "unsafe_foundation", "file": "unsafe_foundation.jsonl", "group": "g1",
+                 "weight": 1.1, "description": "invariants", "intents": ["explain"]}
               ]
             }"#,
         )
@@ -895,6 +907,27 @@ mod tests {
         assert_eq!(
             cats.rules.ffi_allowed_categories,
             vec!["unsafe_foundation", "ui_widget_tree"]
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_ffi_category() {
+        let mut v = fixture();
+        if let Value::Obj(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut() {
+                if k == "rules" {
+                    *val = crate::json::parse(
+                        r#"{"assistant_words_min": 8, "assistant_words_max": 30, "ffi_allowed_categories": ["not_a_category"]}"#,
+                    )
+                    .expect("rules parse");
+                }
+            }
+        }
+        let errs = parse(&v).expect_err("must reject");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("ffi_allowed_categories names unknown category")),
+            "{errs:?}"
         );
     }
 

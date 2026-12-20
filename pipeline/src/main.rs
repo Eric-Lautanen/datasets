@@ -358,7 +358,7 @@ fn cmd_template(cli: &Cli) -> i32 {
         println!("... and {} more categories", dirty.len() - cli.top);
     }
     println!(
-        "{}: {} rows, {} categories checked, {} exceed a template ceiling",
+        "{}: {} rows, {} categories checked, {} exceed a template ceiling or miss a floor",
         cli.english.display(),
         loaded.rows.len(),
         checked,

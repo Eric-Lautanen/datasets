@@ -258,7 +258,7 @@ rust 53,985); the earlier 2026-12-10 line was about 30.5k rows.
   law pairwise, O(n squared). The append path is already indexed. Make
   validate indexed before the corpus reaches 100k rows.
 
-## Coordination
+## Landing work
 
 Sign-off is the operator's call. Spot-check generated rows and code
 before landing them.
@@ -303,5 +303,5 @@ drops the line.
 ## Status
 
 Current corpus and training numbers live in the `README.md` status
-block, updated by string replace after every training run (see
-Coordination). This file is the charter and the law; it is not a ledger.
+block, updated by string replace after every training run. This file is
+the charter and the law; it is not a ledger.

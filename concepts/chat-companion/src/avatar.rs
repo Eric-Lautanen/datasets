@@ -561,6 +561,10 @@ fn blank_sprite() -> Canvas {
     for ink in [L_INK_SOCKS, L_INK_PANTS, L_INK_SWEATER, L_INK_WARM] {
         paint(&mut canvas, ink);
     }
+    // The arms hang in front of the body, so they (and their outlines) go on last.
+    for arm in [L_ARM_SWEATER, L_ARM_INK_SWEATER, L_ARM_WARM, L_ARM_INK_WARM] {
+        paint(&mut canvas, arm);
+    }
     canvas
 }
 
@@ -602,19 +606,8 @@ fn compose(figure: &mut Canvas, neutral: &Canvas, pose: Pose) {
     });
 }
 
-fn render(pose: Pose) -> Canvas {
-    let neutral = neutral_sprite();
-    let mut figure = neutral.clone();
-    compose(&mut figure, &neutral, pose);
-    figure
-}
-
-/// The sprite exactly as `Cache` would show it at `tick` (for tools and previews).
-pub fn frame(emotion: Emotion, talking: bool, tick: u32) -> Canvas {
-    render(pose_at(emotion, talking, tick))
-}
-
-/// Convenience used by tests and tools: one still frame.
+/// Convenience used by tests: one still frame.
+#[cfg(test)]
 pub fn sprite(emotion: Emotion, talking: bool, phase: u32, blink: bool) -> Canvas {
     let viseme = if talking {
         [AH, EE, OO, OH][(phase % 4) as usize]
@@ -631,6 +624,14 @@ pub fn sprite(emotion: Emotion, talking: bool, phase: u32, blink: bool) -> Canva
         brow_lift: 0,
     };
     render(pose)
+}
+
+#[cfg(test)]
+fn render(pose: Pose) -> Canvas {
+    let neutral = neutral_sprite();
+    let mut figure = neutral.clone();
+    compose(&mut figure, &neutral, pose);
+    figure
 }
 
 #[derive(Clone, Copy, Debug)]

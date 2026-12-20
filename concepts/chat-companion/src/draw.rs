@@ -9,18 +9,28 @@ pub type Rings<'a> = &'a [&'a [(i32, i32)]];
 pub static TEXT_RENDERER: OnceLock<TextRenderFn> = OnceLock::new();
 pub static TEXT_MEASURE: OnceLock<fn(&str, u32) -> i32> = OnceLock::new();
 
-pub const BG_TOP: u32 = 0xff060d1a;
-pub const BG_BOTTOM: u32 = 0xff0b1a33;
-pub const PANEL: u32 = 0xff0d1a2c;
-pub const PANEL_ALT: u32 = 0xff11223b;
-pub const BORDER: u32 = 0xff1c3657;
-pub const TEXT: u32 = 0xffe8f1ff;
-pub const MUTED: u32 = 0xff7087a5;
-pub const BLUE: u32 = 0xff3d8dff;
-pub const CYAN: u32 = 0xff36d4ff;
+pub const BG_TOP: u32 = 0xff060b16;
+pub const BG_BOTTOM: u32 = 0xff0a1526;
+pub const PANEL_ALT: u32 = 0xff13233b;
+pub const TEXT: u32 = 0xffeef4ff;
+pub const MUTED: u32 = 0xff8a9fbd;
+pub const BLUE: u32 = 0xff3b82f6;
+pub const CYAN: u32 = 0xff38bdf8;
 
 pub fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
     ((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | blue as u32
+}
+
+/// Font pixel height for a text scale. Scales 1..=4 are the UI sizes
+/// (caption, body, heading, display); larger values keep the old growth.
+pub fn text_pixels(scale: u32) -> usize {
+    match scale {
+        1 => 12,
+        2 => 15,
+        3 => 20,
+        4 => 26,
+        other => (other as usize * 11).max(1),
+    }
 }
 
 // Source-over. Against an opaque canvas this keeps glow layers from darkening
@@ -160,6 +170,7 @@ pub struct Canvas {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+    clip: Option<Region>,
 }
 
 impl Canvas {
@@ -170,7 +181,27 @@ impl Canvas {
             width,
             height,
             pixels: vec![BG_TOP; width * height],
+            clip: None,
         }
+    }
+
+    /// Restricts drawing to `clip` (in canvas pixels) until cleared.
+    pub fn set_clip(&mut self, clip: Option<Region>) {
+        self.clip = clip;
+    }
+
+    /// Canvas bounds after the active clip, as half-open `x0, y0, x1, y1`.
+    fn all_bounds(&self) -> (i32, i32, i32, i32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (0, 0, self.width as i32, self.height as i32);
+        if let Some(clip) = self.clip {
+            x0 = x0.max(clip.x0.min(usize::MAX / 2) as i32);
+            y0 = y0.max(clip.y0.min(usize::MAX / 2) as i32);
+            x1 = x1.min(clip.x1.min(usize::MAX / 2) as i32);
+            y1 = y1.min(clip.y1.min(usize::MAX / 2) as i32);
+            x0 = x0.min(x1);
+            y0 = y0.min(y1);
+        }
+        (x0, y0, x1, y1)
     }
 
     pub fn resize(&mut self, width: usize, height: usize) {
@@ -184,7 +215,8 @@ impl Canvas {
     }
 
     fn put(&mut self, x: i32, y: i32, color: u32) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+        let (x0, y0, x1, y1) = self.all_bounds();
+        if x < x0 || y < y0 || x >= x1 || y >= y1 {
             return;
         }
         let index = y as usize * self.width + x as usize;
@@ -206,10 +238,14 @@ impl Canvas {
     }
 
     pub fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        let (x0, x1) = (x.max(0), (x + width).min(self.width as i32));
-        let (y0, y1) = (y.max(0), (y + height).min(self.height as i32));
         let alpha = color >> 24;
-        if x0 >= x1 || y0 >= y1 || alpha == 0 {
+        if alpha == 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let (bx0, by0, bx1, by1) = self.all_bounds();
+        let (x0, x1) = (x.max(bx0), (x + width).min(bx1));
+        let (y0, y1) = (y.max(by0), (y + height).min(by1));
+        if x0 >= x1 || y0 >= y1 {
             return;
         }
         for row in y0 as usize..y1 as usize {
@@ -240,6 +276,90 @@ impl Canvas {
                 0
             };
             self.rect(x + span, row, width - 2 * span, 1, color);
+        }
+    }
+
+    /// Anti-aliased filled rounded rectangle.
+    pub fn rounded(&mut self, x: i32, y: i32, width: i32, height: i32, radius: i32, color: u32) {
+        self.rounded_shaded(x, y, width, height, radius, (color, color));
+    }
+
+    /// Anti-aliased rounded rectangle filled with a vertical gradient between
+    /// `top` and `bottom`. Alpha comes from the blended colour.
+    pub fn rounded_shaded(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: i32,
+        shade: (u32, u32),
+    ) {
+        let (top, bottom) = shade;
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let (bx0, by0, bx1, by1) = self.all_bounds();
+        let (x0, x1) = (x.max(bx0), (x + width).min(bx1));
+        let (y0, y1) = (y.max(by0), (y + height).min(by1));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let fw = width as f32;
+        let fh = height as f32;
+        let corner = (radius.max(0) as f32).min(fw * 0.5).min(fh * 0.5);
+        let (cx, cy) = (x as f32 + fw * 0.5, y as f32 + fh * 0.5);
+        let (hx, hy) = (fw * 0.5 - corner, fh * 0.5 - corner);
+        for row in y0..y1 {
+            let ratio = if height > 1 {
+                (row - y) as f32 / (height - 1) as f32
+            } else {
+                0.0
+            };
+            let shade = lerp_color(top, bottom, ratio);
+            let base_alpha = shade >> 24;
+            if base_alpha == 0 {
+                continue;
+            }
+            let py = row as f32 + 0.5;
+            let line = row as usize * self.width;
+            for col in x0..x1 {
+                let px = col as f32 + 0.5;
+                let qx = (px - cx).abs() - hx;
+                let qy = (py - cy).abs() - hy;
+                let dist = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0)
+                    - corner;
+                let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let index = line + col as usize;
+                if coverage >= 1.0 && base_alpha == 0xff {
+                    self.pixels[index] = shade;
+                } else {
+                    let alpha = (base_alpha as f32 * coverage).round() as u32;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let color = (alpha << 24) | (shade & 0x00ff_ffff);
+                    self.pixels[index] = blend(self.pixels[index], color);
+                }
+            }
+        }
+    }
+
+    /// Soft drop shadow drawn under a rounded rectangle.
+    pub fn soft_shadow(&mut self, x: i32, y: i32, width: i32, height: i32, radius: i32) {
+        for step in (1..=6).rev() {
+            let spread = step * 3;
+            self.rounded(
+                x - spread,
+                y - spread + 5,
+                width + spread * 2,
+                height + spread * 2,
+                radius + spread,
+                rgba(0, 0, 0, 9),
+            );
         }
     }
 
@@ -342,102 +462,6 @@ impl Canvas {
         }
     }
 
-    // Scanline fill: no rasterizer crate, so pairs of edge crossings are
-    // joined row by row and painted with the canvas blend rule.
-    pub fn polygon(&mut self, points: &[(i32, i32)], color: u32) {
-        if points.len() < 3 {
-            return;
-        }
-        let min_y = points.iter().map(|point| point.1).min().unwrap_or(0);
-        let max_y = points.iter().map(|point| point.1).max().unwrap_or(0);
-        for y in min_y..=max_y {
-            let mut crossings = Vec::new();
-            for index in 0..points.len() {
-                let (x0, y0) = points[index];
-                let (x1, y1) = points[(index + 1) % points.len()];
-                if y0 == y1 {
-                    continue;
-                }
-                if (y >= y0 && y < y1) || (y >= y1 && y < y0) {
-                    let ratio = (y - y0) as f64 / (y1 - y0) as f64;
-                    crossings.push(x0 as f64 + ratio * (x1 - x0) as f64);
-                }
-            }
-            crossings.sort_by(|a, b| a.total_cmp(b));
-            for pair in crossings.chunks(2) {
-                if pair.len() == 2 {
-                    let x0 = pair[0].round() as i32;
-                    let x1 = pair[1].round() as i32;
-                    self.rect(x0, y, (x1 - x0 + 1).max(1), 1, color);
-                }
-            }
-        }
-    }
-
-    pub fn shaded_ellipse(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, top: u32, bottom: u32) {
-        let rx = rx.max(1);
-        let ry = ry.max(1);
-        for y in cy - ry..=cy + ry {
-            let dy = (y - cy) as f64 / ry as f64;
-            let half = (rx as f64 * (1.0 - dy * dy).max(0.0).sqrt()) as i32;
-            let ratio = (y - (cy - ry)) as f32 / (2 * ry) as f32;
-            self.rect(cx - half, y, half * 2 + 1, 1, mix(top, bottom, ratio));
-        }
-    }
-
-    pub fn shaded_polygon(&mut self, points: &[(i32, i32)], top: u32, bottom: u32) {
-        if points.len() < 3 {
-            return;
-        }
-        let min_y = points.iter().map(|point| point.1).min().unwrap_or(0);
-        let max_y = points.iter().map(|point| point.1).max().unwrap_or(0);
-        let span = (max_y - min_y).max(1) as f32;
-        for y in min_y..=max_y {
-            let mut crossings = Vec::new();
-            for index in 0..points.len() {
-                let (x0, y0) = points[index];
-                let (x1, y1) = points[(index + 1) % points.len()];
-                if y0 == y1 {
-                    continue;
-                }
-                if (y >= y0 && y < y1) || (y >= y1 && y < y0) {
-                    let ratio = (y - y0) as f64 / (y1 - y0) as f64;
-                    crossings.push(x0 as f64 + ratio * (x1 - x0) as f64);
-                }
-            }
-            crossings.sort_by(|a, b| a.total_cmp(b));
-            let color = mix(top, bottom, (y - min_y) as f32 / span);
-            for pair in crossings.chunks(2) {
-                if pair.len() == 2 {
-                    let x0 = pair[0].round() as i32;
-                    let x1 = pair[1].round() as i32;
-                    self.rect(x0, y, (x1 - x0 + 1).max(1), 1, color);
-                }
-            }
-        }
-    }
-
-    pub fn curve(
-        &mut self,
-        p0: (i32, i32),
-        p1: (i32, i32),
-        p2: (i32, i32),
-        thickness: i32,
-        color: u32,
-    ) {
-        let mut previous = p0;
-        for step in 1..=16 {
-            let t = step as f64 / 16.0;
-            let u = 1.0 - t;
-            let x = (u * u * p0.0 as f64 + 2.0 * u * t * p1.0 as f64 + t * t * p2.0 as f64).round()
-                as i32;
-            let y = (u * u * p0.1 as f64 + 2.0 * u * t * p1.1 as f64 + t * t * p2.1 as f64).round()
-                as i32;
-            self.line(previous.0, previous.1, x, y, thickness, color);
-            previous = (x, y);
-        }
-    }
-
     pub fn ellipse(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: u32) {
         let rx = rx.max(1);
         let ry = ry.max(1);
@@ -448,72 +472,6 @@ impl Canvas {
                 if dx * dx + dy * dy <= 1.0 {
                     self.put(x, y, color);
                 }
-            }
-        }
-    }
-
-    /// Exact-coverage anti-aliased fill of a set of rings (outer rings wind one
-    /// way, holes the other). Ring points are in shape space; `scale` maps them
-    /// into this canvas and points sit at pixel centres, hence the +0.5.
-    pub fn fill_rings(&mut self, rings: &[&[(i32, i32)]], scale: f32, color: u32) {
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for ring in rings {
-            for &(px, py) in ring.iter() {
-                let (fx, fy) = ((px as f32 + 0.5) * scale, (py as f32 + 0.5) * scale);
-                min_x = min_x.min(fx);
-                max_x = max_x.max(fx);
-                min_y = min_y.min(fy);
-                max_y = max_y.max(fy);
-            }
-        }
-        if min_x > max_x {
-            return;
-        }
-        let x0 = (min_x.floor() as i32 - 1).max(0);
-        let y0 = (min_y.floor() as i32 - 1).max(0);
-        let x1 = (max_x.ceil() as i32 + 1).min(self.width as i32 - 1);
-        let y1 = (max_y.ceil() as i32 + 1).min(self.height as i32 - 1);
-        if x1 < x0 || y1 < y0 {
-            return;
-        }
-        let w = (x1 - x0 + 3) as usize;
-        let h = (y1 - y0 + 1) as usize;
-        let mut acc = vec![0f32; w * h + 2];
-        for ring in rings {
-            let n = ring.len();
-            for i in 0..n {
-                let (ax, ay) = ring[i];
-                let (bx, by) = ring[(i + 1) % n];
-                accumulate_edge(
-                    &mut acc,
-                    w,
-                    h,
-                    (
-                        (ax as f32 + 0.5) * scale - x0 as f32,
-                        (ay as f32 + 0.5) * scale - y0 as f32,
-                    ),
-                    (
-                        (bx as f32 + 0.5) * scale - x0 as f32,
-                        (by as f32 + 0.5) * scale - y0 as f32,
-                    ),
-                );
-            }
-        }
-        let base_alpha = ((color >> 24) & 0xff) as f32;
-        let rgb = color & 0x00ffffff;
-        for row in 0..h {
-            let mut sum = 0f32;
-            for col in 0..w - 1 {
-                sum += acc[row * w + col];
-                let coverage = sum.abs().min(1.0);
-                if coverage < 0.004 {
-                    continue;
-                }
-                let alpha = (coverage * base_alpha).round() as u32;
-                if alpha == 0 {
-                    continue;
-                }
-                self.put(x0 + col as i32, y0 + row as i32, (alpha << 24) | rgb);
             }
         }
     }
@@ -625,74 +583,6 @@ impl Canvas {
                     | pick(sum[at][2]);
                 self.put(x0 + col as i32, y0 + row as i32, color);
             }
-        }
-    }
-
-    /// Anti-aliased filled ellipse with an optional vertical gradient.
-    pub fn aa_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, top: u32, bottom: u32) {
-        let (rx, ry) = (rx.max(0.5), ry.max(0.5));
-        for y in (cy - ry - 2.0).floor() as i32..=(cy + ry + 2.0).ceil() as i32 {
-            for x in (cx - rx - 2.0).floor() as i32..=(cx + rx + 2.0).ceil() as i32 {
-                let dx = x as f32 + 0.5 - cx;
-                let dy = y as f32 + 0.5 - cy;
-                let f = (dx / rx).powi(2) + (dy / ry).powi(2) - 1.0;
-                let grad = ((dx / (rx * rx)).powi(2) + (dy / (ry * ry)).powi(2)).sqrt() * 2.0;
-                let distance = if grad > 1e-6 { f / grad } else { -1.0 };
-                let coverage = (0.5 - distance).clamp(0.0, 1.0);
-                if coverage <= 0.0 {
-                    continue;
-                }
-                let ratio = ((dy + ry) / (2.0 * ry)).clamp(0.0, 1.0);
-                let color = mix(top, bottom, ratio);
-                let alpha = ((top >> 24) as f32 * coverage).round() as u32;
-                self.put(x, y, (alpha << 24) | (color & 0x00ffffff));
-            }
-        }
-    }
-
-    /// Anti-aliased round-capped line segment of the given width.
-    pub fn aa_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32) {
-        let radius = width * 0.5;
-        let min_x = (x0.min(x1) - radius - 1.0).floor() as i32;
-        let max_x = (x0.max(x1) + radius + 1.0).ceil() as i32;
-        let min_y = (y0.min(y1) - radius - 1.0).floor() as i32;
-        let max_y = (y0.max(y1) + radius + 1.0).ceil() as i32;
-        let (vx, vy) = (x1 - x0, y1 - y0);
-        let len2 = (vx * vx + vy * vy).max(1e-6);
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let (px, py) = (x as f32 + 0.5 - x0, y as f32 + 0.5 - y0);
-                let t = ((px * vx + py * vy) / len2).clamp(0.0, 1.0);
-                let (qx, qy) = (px - t * vx, py - t * vy);
-                let distance = (qx * qx + qy * qy).sqrt();
-                let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    let alpha = ((color >> 24) as f32 * coverage).round() as u32;
-                    self.put(x, y, (alpha << 24) | (color & 0x00ffffff));
-                }
-            }
-        }
-    }
-
-    /// Anti-aliased quadratic curve drawn as short round-capped segments.
-    pub fn aa_curve(
-        &mut self,
-        p0: (f32, f32),
-        p1: (f32, f32),
-        p2: (f32, f32),
-        width: f32,
-        color: u32,
-    ) {
-        let mut previous = p0;
-        for step in 1..=24 {
-            let t = step as f32 / 24.0;
-            let u = 1.0 - t;
-            let point = (
-                u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0,
-                u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1,
-            );
-            self.aa_line(previous.0, previous.1, point.0, point.1, width, color);
-            previous = point;
         }
     }
 
@@ -880,180 +770,6 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
-}
-
-/// Anti-aliased coverage mask of a shape (values 0..=1) over its own bounding
-/// box. Masks can clip each other, which is how an iris is cut off by an eyelid.
-pub struct Cov {
-    pub x0: i32,
-    pub y0: i32,
-    pub w: usize,
-    pub h: usize,
-    pub v: Vec<f32>,
-}
-
-impl Cov {
-    /// Closed polygon in canvas pixel coordinates (any winding).
-    pub fn polygon(points: &[(f32, f32)]) -> Cov {
-        if points.len() < 3 {
-            return Cov {
-                x0: 0,
-                y0: 0,
-                w: 0,
-                h: 0,
-                v: Vec::new(),
-            };
-        }
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for &(x, y) in points {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
-        }
-        let x0 = min_x.floor() as i32 - 1;
-        let y0 = min_y.floor() as i32 - 1;
-        let w = (max_x.ceil() as i32 - x0 + 3) as usize;
-        let h = (max_y.ceil() as i32 - y0 + 2) as usize;
-        let mut acc = vec![0f32; w * h + 2];
-        for i in 0..points.len() {
-            let a = points[i];
-            let b = points[(i + 1) % points.len()];
-            accumulate_edge(
-                &mut acc,
-                w,
-                h,
-                (a.0 - x0 as f32, a.1 - y0 as f32),
-                (b.0 - x0 as f32, b.1 - y0 as f32),
-            );
-        }
-        for row in 0..h {
-            let mut sum = 0f32;
-            for col in 0..w {
-                sum += acc[row * w + col];
-                acc[row * w + col] = sum.abs().min(1.0);
-            }
-        }
-        acc.truncate(w * h);
-        Cov {
-            x0,
-            y0,
-            w,
-            h,
-            v: acc,
-        }
-    }
-
-    pub fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> Cov {
-        let (rx, ry) = (rx.max(0.3), ry.max(0.3));
-        let x0 = (cx - rx).floor() as i32 - 2;
-        let y0 = (cy - ry).floor() as i32 - 2;
-        let w = ((rx * 2.0).ceil() as i32 + 5) as usize;
-        let h = ((ry * 2.0).ceil() as i32 + 5) as usize;
-        let mut v = vec![0f32; w * h];
-        for row in 0..h {
-            for col in 0..w {
-                let dx = (x0 + col as i32) as f32 + 0.5 - cx;
-                let dy = (y0 + row as i32) as f32 + 0.5 - cy;
-                let f = (dx / rx).powi(2) + (dy / ry).powi(2) - 1.0;
-                let grad = ((dx / (rx * rx)).powi(2) + (dy / (ry * ry)).powi(2)).sqrt() * 2.0;
-                let distance = if grad > 1e-6 { f / grad } else { -1.0 };
-                v[row * w + col] = (0.5 - distance).clamp(0.0, 1.0);
-            }
-        }
-        Cov { x0, y0, w, h, v }
-    }
-
-    /// Thick polyline with round joins (used for lids, lashes and brows).
-    pub fn stroke(points: &[(f32, f32)], width: f32) -> Cov {
-        let radius = width * 0.5;
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for &(x, y) in points {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
-        }
-        let x0 = (min_x - radius).floor() as i32 - 2;
-        let y0 = (min_y - radius).floor() as i32 - 2;
-        let w = ((max_x - min_x + width).ceil() as i32 + 5) as usize;
-        let h = ((max_y - min_y + width).ceil() as i32 + 5) as usize;
-        let mut v = vec![0f32; w * h];
-        for pair in points.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let (vx, vy) = (b.0 - a.0, b.1 - a.1);
-            let len2 = (vx * vx + vy * vy).max(1e-6);
-            let sx0 = ((a.0.min(b.0) - radius - 1.0).floor() as i32 - x0).max(0) as usize;
-            let sx1 =
-                (((a.0.max(b.0) + radius + 1.0).ceil() as i32 - x0).max(0) as usize).min(w - 1);
-            let sy0 = ((a.1.min(b.1) - radius - 1.0).floor() as i32 - y0).max(0) as usize;
-            let sy1 =
-                (((a.1.max(b.1) + radius + 1.0).ceil() as i32 - y0).max(0) as usize).min(h - 1);
-            for row in sy0..=sy1 {
-                for col in sx0..=sx1 {
-                    let px = (x0 + col as i32) as f32 + 0.5 - a.0;
-                    let py = (y0 + row as i32) as f32 + 0.5 - a.1;
-                    let t = ((px * vx + py * vy) / len2).clamp(0.0, 1.0);
-                    let (qx, qy) = (px - t * vx, py - t * vy);
-                    let c = (radius + 0.5 - (qx * qx + qy * qy).sqrt()).clamp(0.0, 1.0);
-                    let at = &mut v[row * w + col];
-                    if c > *at {
-                        *at = c;
-                    }
-                }
-            }
-        }
-        Cov { x0, y0, w, h, v }
-    }
-
-    pub fn at(&self, x: i32, y: i32) -> f32 {
-        let (col, row) = (x - self.x0, y - self.y0);
-        if col < 0 || row < 0 || col as usize >= self.w || row as usize >= self.h {
-            0.0
-        } else {
-            self.v[row as usize * self.w + col as usize]
-        }
-    }
-}
-
-impl Canvas {
-    /// Paints a coverage mask. `color(x, y)` supplies the colour (its alpha is
-    /// scaled by coverage); `clip` multiplies the coverage by another mask.
-    pub fn paint(&mut self, cov: &Cov, clip: Option<&Cov>, color: &dyn Fn(i32, i32) -> u32) {
-        for row in 0..cov.h {
-            for col in 0..cov.w {
-                let mut c = cov.v[row * cov.w + col];
-                if c < 0.004 {
-                    continue;
-                }
-                let (x, y) = (cov.x0 + col as i32, cov.y0 + row as i32);
-                if let Some(clip) = clip {
-                    c *= clip.at(x, y);
-                    if c < 0.004 {
-                        continue;
-                    }
-                }
-                let base = color(x, y);
-                let alpha = ((base >> 24) as f32 * c).round() as u32;
-                if alpha > 0 {
-                    self.put(x, y, (alpha << 24) | (base & 0x00ffffff));
-                }
-            }
-        }
-    }
-
-    pub fn paint_solid(&mut self, cov: &Cov, clip: Option<&Cov>, color: u32) {
-        self.paint(cov, clip, &|_, _| color);
-    }
-
-    /// Vertical gradient between two colours across the mask's bounding box.
-    pub fn paint_gradient(&mut self, cov: &Cov, clip: Option<&Cov>, top: u32, bottom: u32) {
-        let (y0, span) = (cov.y0 as f32, (cov.h as f32 - 1.0).max(1.0));
-        self.paint(cov, clip, &|_, y| {
-            let t = ((y as f32 - y0) / span).clamp(0.0, 1.0);
-            lerp_color(top, bottom, t)
-        });
-    }
 }
 
 /// Linear blend of two ARGB colours including alpha.
@@ -1547,7 +1263,7 @@ mod tests {
         assert_eq!(canvas.pixels[2 * 16 + 2], 0xff112233);
         assert!(Canvas::text_width("Hi", 2) > Canvas::text_width("H", 2));
         canvas.fit_text("Long title", 0, 8, 20, 2, TEXT);
-        let path = std::env::temp_dir().join("todoflow-canvas-test.png");
+        let path = std::env::temp_dir().join("chat-companion-canvas-test.png");
         canvas.save_png(&path).expect("png written");
         let bytes = fs::read(&path).expect("png read");
         assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1570,7 +1286,7 @@ mod tests {
 
     #[test]
     fn icon_is_a_single_32_pixel_entry() {
-        let path = std::env::temp_dir().join("todoflow-icon-test.ico");
+        let path = std::env::temp_dir().join("chat-companion-icon-test.ico");
         write_icon(&path).expect("icon written");
         let bytes = fs::read(&path).expect("icon read");
         assert_eq!(&bytes[..6], &[0, 0, 1, 0, 1, 0]);

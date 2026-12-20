@@ -4,8 +4,9 @@ You are adding rows to the Rust domain corpus. Read this file fully before
 you write a row. It is self-contained.
 
 The corpus trains small language models from scratch in Rust. This domain
-teaches one thing: **correct, idiomatic Rust using only the standard
-library** — no crates, no dependencies. The first model
+teaches one thing: **correct, idiomatic Rust with zero crate
+dependencies** — std first, plus direct platform FFI where a UI or
+concept example needs it. The first model
 trained on it should be a coding guru, not a chat assistant that happens to
 mention code. Every example must be code you would defend line by line.
 
@@ -20,10 +21,12 @@ toolchain on this machine is **Rust 1.100.1**, the current stable release
 beta). Section 4 and section 5b are the parts that were stale before. If
 you write a row that uses an API newer than 1.100, the gate will catch it.
 
-**UI law refreshed 2026-12-20.** The `ui_*` categories may show platform
-FFI and `unsafe` when the example clears the gates, examples with
-`#[test]` now get a tests gate, and a batch must carry its share of
-tested examples. Sections 2b, 3b, 4, 5, 6c, 8 and 9 carry the details.
+**UI and LLM systems law refreshed 2026-12-20.** The `ui_*` categories
+may show platform FFI and `unsafe` when the example clears the gates,
+examples with `#[test]` now get a tests gate, and a batch must carry its
+share of tested examples. The `llm_systems` group covers the zero-crate
+path from data packing and tokenizers to kernels, training, inference
+and evaluation. Sections 2b, 3b, 4, 5, 6c, 6d, 8 and 9 carry the details.
 
 ---
 
@@ -94,12 +97,11 @@ door now refuses new rows that repeat it, per category:
   the cause matters).
 - **Targets are binding.** `add` refuses a category at or past
   `target_rows` (exit 2) and skips rows past the remaining room with
-  `target_reached`. Rust is nearly full: `next --english data/rust`
-  lists only the last few short categories (2026-12-19: `clone_copy_drop`,
-  `associated_types`, `reading_input`, `writing_with_fmt`, `borrowing`,
-  `mutability`, `arrays`, `parsing_numbers`, `ownership`, `tuples`, all
-  within 1-16 rows of target). When `next` is empty, stop adding rows
-  and edit existing ones instead.
+  `target_reached`. Targets are raised by operator call as the corpus
+  grows (2026-12-19: every category to 1000; 2026-12-20: the 34
+  `llm_systems` categories at 2000 each), so `next --english data/rust`
+  stays the map for a long-running corpus. When `next` is empty, stop
+  adding rows and edit existing ones instead.
 
 A batch recipe that passes comfortably: half the blocks as library units
 (a `pub fn`, a struct with an `impl`, a `#[test]` with assertions, a
@@ -147,16 +149,20 @@ Every other Rust category stays hand-written. The `ui_*` categories may
 show platform FFI and `unsafe` when the example clears every gate (see
 section 6c); every other category keeps the keyword out of its code.
 
-## 4. Standard-library-only law, and what the standard library gives you now
+## 4. Zero-dependency law, and what std gives you now
 
-- **Rust standard library only.** Here "std" always means the Rust standard
+- **No crates, no dependencies.** Here "std" always means the Rust standard
   library (`std`, plus `core`/`alloc` as part of it), never a crate. Imports
   are `std::...` or the row's own modules. No external crates, no
   `extern crate`, no dependencies in any
   example, snippet, or cited Cargo.toml. If a job needs a crate in the
   wider world, this domain shows the std way or says plainly that std
   has no answer (for example: no regex crate, so `manual_pattern_searching`
-  does it by hand and says so).
+  does it by hand and says so). An example that needs a real window or
+  system service goes one step further: direct `extern` calls into the
+  operating system's own libraries, allowed only in the categories named
+  in `rules.ffi_allowed_categories` (section 6c). That is platform FFI,
+  not a crate, and no manifest ever declares it as a dependency.
 - Citing a crate name to say "the wider world uses X, std does Y" is
   allowed in prose. Cargo.toml examples still declare zero dependencies.
 - **`unsafe` and platform FFI are allowed in three places**:
@@ -166,7 +172,7 @@ section 6c); every other category keeps the keyword out of its code.
   may not be used in code. A new row that uses `unsafe` or declares an
   `extern` block must carry a `// SAFETY:` comment stating the invariant
   and a `#[test]` that checks the safe side of the boundary; the append
-  door refuses it otherwise. Platform calls are still std-only: direct
+  door refuses it otherwise. Platform calls stay dependency-free: direct
   `extern` declarations, `std::ffi`, and the operating system's own
   libraries, never a crate and never a dependency in a manifest.
 - **Do not answer a crate question with a crate.** Several crates that
@@ -389,7 +395,7 @@ Every category has a `description` in `categories.json`. That description
 defines its scope. Do not borrow rows across categories, and do not widen
 a category with new topics: depth beats breadth at this size.
 
-### core_language (weight 1.3, 500 rows each, 30 categories)
+### core_language (weight 1.3, 1000 rows each)
 
 The language strategies. One concept per row, taught through one concrete
 case: `ownership`, `borrowing`, `lifetimes`, `option`, `result`,
@@ -404,7 +410,7 @@ guards in `match_guards` rows, the never type and `Infallible` as an
 alias in `error_types` rows, and `impl Trait` in argument and return
 position in `functions` and `traits` rows.
 
-### std_library (weight 1.2, 450 rows each, 25 categories)
+### std_library (weight 1.2, 1000 rows each)
 
 Day-to-day std work: text, files, paths, env, args, time, formatting,
 processes, doc comments. Commands and filenames may appear in backticks
@@ -419,7 +425,7 @@ in `string_building`, `Box::into_parts` and `Vec::into_parts` in
 `alloc::Layout::for_value_raw` there too, and `DropGuard` for cleanup
 in `io_errors` rows.
 
-### data_structures (weight 1.1, 400 rows each, 15 categories)
+### data_structures (weight 1.1, 1000 rows each)
 
 Std collections and smart pointers. Every container row says when NOT to
 use it in one plain clause (`linked_list` exists to teach that Vec and
@@ -429,7 +435,7 @@ then collecting.
 Modern touches: `LazyLock` and `OnceLock` in `custom_wrapper_types` and
 `cell_and_refcell` rows, `Arc::map` in `rc_and_arc`.
 
-### concurrency_systems (weight 1.0, 350 rows each, 10 categories)
+### concurrency_systems (weight 1.0, 1000 rows each)
 
 Threads, scoped threads, mpsc, Mutex/RwLock, atomics, Condvar/Barrier,
 Send/Sync, TCP, UDP, and the async foundation (Future/Poll and a
@@ -441,7 +447,7 @@ channel, join, or lock instead.
 Modern touches: `std::thread::available_parallelism` for a pool size in
 `thread_pool_by_hand`, `Waker::noop` in `async_foundation`.
 
-### testing_toolchain (weight 1.0, 350 rows each, 10 categories)
+### testing_toolchain (weight 1.0, 1000 rows each)
 
 Cargo layout, modules and files, rustfmt/clippy discipline, unit and
 integration and doc tests, panics and assertions, Instant timing,
@@ -454,7 +460,7 @@ Modern touches: a `[lints]` table and `[lints] workspace = true` in
 in `rustfmt_and_clippy` rows, and the edition 2024 style edition in
 `rustfmt_and_clippy` rows.
 
-### programs_patterns (weight 1.1, 400 rows each, 10 categories)
+### programs_patterns (weight 1.1, 1000 rows each)
 
 Whole small std programs and reusable shapes: a CLI skeleton, a tiny
 lexer, a tiny parser, a logger, an LRU cache, graph traversal, a state
@@ -465,35 +471,28 @@ the multi-turn shapes these categories describe.
 
 ### 6b. Coverage gaps, for the operator
 
-These are gaps against the Rust of today. They are **proposals, not law**:
+Gaps against the Rust of today are **proposals, not law**:
 `categories.json` is not edited to fit a row, and not edited to fit a
-gap either. They are listed here so the operator can decide.
-
-- `lazy_initialization`: `LazyLock`, `LazyCell`, `OnceLock`, `OnceCell`.
-  Standard-library-only today, and it replaced two popular crates, so a user who asks
-  "how do I make a global without a crate" has a real std answer that
-  the corpus cannot currently teach in its own file.
-- `const_generics`: stable for years, no category, and it shows up in
-  real generic code.
-- `phantom_data_and_variance`: `std::marker::PhantomData` and what it
-  does to drop and auto trait rules. Standard library only, no category, and every
-  Rust developer meets it.
-- `let_else_and_guards`: could stay inside `option` and `match_guards`
-  as rows. Only worth a category if those two get crowded.
+gap either. The operator decides. The older list below has landed as
+real categories (`lazy_initialization`, `const_generics`,
+`phantom_data_and_variance`, `let_else_and_guards`), and the 2026-12-20
+call added the `ui_*` categories (section 6c) and the `llm_systems`
+group (section 6d). A growing corpus earns new categories by operator
+call; a row never does.
 
 ### 6c. UI categories, FFI and unsafe (operator call, 2026-12-20)
 
-The ten `ui_*` categories are empty files that will teach the platform
-side of a real UI: window chrome, widget trees, layout, events, focus,
-rendering, accessibility, tray and startup, settings persistence, and
-updates and packaging. Their descriptions name the platform boundary,
-so a row may show the FFI across it instead of stopping at an ASCII
-model of a window.
+The ten `ui_*` categories teach the platform side of a real UI: window
+chrome, widget trees, layout, events, focus, rendering, accessibility,
+tray and startup, settings persistence, and updates and packaging.
+Some are still empty files waiting for rows. Their descriptions name
+the platform boundary, so a row may show the FFI across it instead of
+stopping at an ASCII model of a window.
 
 - **FFI and `unsafe` are allowed here**, in the `unsafe_foundation` and
   `concepts` files too, as long as the example clears every gate:
   rustfmt clean, `rustc -D warnings` clean, `cargo clippy -D warnings`
-  clean, no allow blocks, std-only imports, both editions, and the
+  clean, no allow blocks, zero-crate imports, both editions, and the
   tests gate. That permission is data in `rules.ffi_allowed_categories`;
   a row in any other category that uses `unsafe` or `extern` is refused
   as `ffi_out_of_category`.
@@ -516,6 +515,47 @@ model of a window.
   the user's nouns, complete units that compile and run, no crate and
   no dependency in a manifest. A terminal example in these categories
   stays ASCII; a graphical example may draw what its own canvas gives.
+
+### 6d. LLM systems (operator call, 2026-12-20)
+
+The `llm_systems` group teaches what this repo's `models/` crate actually
+does, from scratch without crates: tokenizer, prepare, trainer, checkpoint,
+generation, probe and eval. It is 34 categories at 2000 rows each, so the
+domain has room while the corpus grows toward hundreds of thousands of
+Rust rows. Every row is still one hand-written idea in one complete block,
+with the same code law, voice law, tests floor and template gates as the
+rest of the lane. No crates, no GPU runtime, no external tooling in the
+loop; rustfmt, rustc and clippy are tools, never dependencies.
+
+The categories follow the pipeline in order:
+
+- **Data and tokenizers**: `corpus_packing`, `binary_packed_formats`,
+  `dataset_split_sealing`, `vocabulary_building`, `tokenizer_atomization`,
+  `byte_pair_encoding`.
+- **Shapes and kernels**: `tensor_layout_by_hand`,
+  `matrix_multiply_kernels`, `compute_kernels`, `shader_math`,
+  `shader_source_generation`, `attention_kernels`,
+  `recurrent_state_kernels`, `normalization_and_activations`,
+  `softmax_and_numerical_stability`, `positional_encodings`,
+  `embedding_lookup`, `quantization_by_hand`.
+- **Training**: `backprop_by_hand`, `optimizer_steps`,
+  `learning_rate_schedules`, `loss_functions`, `training_loop_core`,
+  `parallel_training_workers`, `memory_arenas_for_training`,
+  `checkpoint_serialization`, `deterministic_rng`.
+- **Inference and measurement**: `autoregressive_inference`,
+  `inference_state_cache`, `sampling_and_decoding`,
+  `generation_probe_bench`, `evaluation_and_breakdown`,
+  `model_config_and_shape`, `llm_cli_pipeline`.
+
+Two boundaries to keep straight. Shaders are taught as math in safe std
+Rust (`shader_math`) and as WGSL or GLSL source generated as text with
+`fmt::Write` (`shader_source_generation`); no row pretends a GPU runtime
+or a shader compiler is available. Kernels are plain loops over flat
+slices, with accumulation order and numerical stability visible in the
+code. Where a row shows a checkpoint, a packed file or a probe report,
+it shows the format and the reader, not a trained model shipped as data.
+Read `models/README.md` for the real shapes and names before writing a
+row here: the corpus teaches the same mechanisms, in small honest units.
 
 ## 7. The loop
 
@@ -544,10 +584,12 @@ cargo run --manifest-path pipeline/Cargo.toml -- check-template --english data/r
 
 `next --english data/rust` lists only categories below target; `add`
 refuses a category at or past `target_rows` (exit 2) and skips rows past
-the remaining room with `target_reached`. Rust is nearly full (2026-12-19:
-about 75 rows of total deficit left), so when `next` says every category
-is at target, stop writing new rows and fix existing ones instead. A
-staged batch for a full category is stale: delete it, do not retry.
+the remaining room with `target_reached`. The corpus keeps growing until
+the model works, so targets move: as of 2026-12-20 the 34 `llm_systems`
+categories alone hold 68,000 rows of deficit. Follow `next` rather than
+an old fullness note; when `next` says every category is at target, stop
+writing new rows and fix existing ones instead. A staged batch for a full
+category is stale: delete it, do not retry.
 
 Rule of the loop: run `validate` before you write, and after every
 append. `pipeline add` gates each batch's code as it appends. After a
@@ -620,8 +662,9 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Difficulty mix near 2/3/3 easy/medium/hard for new rows, inside the
   validator's 25 point window around its 3/3/2 centre.
 - Intent mix close to even across the category's `intents`.
-- Standard library only: every import in every block resolves under `std::` or the
-  block's own items. The pipeline rejects anything else.
+- Zero crate dependencies: every import in every block resolves under
+  `std::` or the block's own items, and platform FFI appears only in the
+  allowed categories (section 6c). The pipeline rejects anything else.
 - The code compiles at edition 2021 and at edition 2024 while the gate
   defaults to 2021 (section 5b).
 - The row teaches Rust of 2026, not Rust of 2021: no crate answer that

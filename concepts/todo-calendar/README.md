@@ -1,6 +1,6 @@
 # TodoFlow - neon calendar dashboard
 
-A native GUI built with the Rust standard library only and direct platform calls, reproducing a calendar/task dashboard: custom
+A native GUI built with zero crate dependencies: the Rust standard library plus direct platform FFI, reproducing a calendar/task dashboard: custom
 title bar, sidebar, month grid, Today and Upcoming panels, add-task dialog and footer quote.
 There are no crates. Text, panels, dots, window chrome and glow are rasterized into one
 pixel buffer by `src/draw.rs`; `src/platform.rs` blits that buffer into a

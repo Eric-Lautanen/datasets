@@ -1600,6 +1600,33 @@
       "target_rows": 1000,
       "description": "Agents working one task without colliding: claiming a file, splitting work, handing off context, reporting status, and resolving a conflicting edit.",
       "intents": ["plan", "clarify", "confirm", "debug"]
+    },
+    {
+      "name": "tool_calling",
+      "file": "tool_calling.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "Choosing and calling a tool: reading its schema, picking it over a near neighbour, building valid arguments, and handling a refusal or a missing parameter.",
+      "intents": ["plan", "clarify", "explain", "debug"]
+    },
+    {
+      "name": "tool_results_and_errors",
+      "file": "tool_results_and_errors.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "What comes back from a tool: injecting a result into the next step, retrying safely, partial and parallel results, timeouts, and an error the model must not paper over.",
+      "intents": ["debug", "explain", "confirm"]
+    },
+    {
+      "name": "mcp_and_harness_protocols",
+      "file": "mcp_and_harness_protocols.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "The boundary around tools: MCP servers, capabilities, permissions and sandboxing, resource limits, and what a harness should expose versus hide.",
+      "intents": ["explain", "compare", "plan"]
     }
   ]
 }

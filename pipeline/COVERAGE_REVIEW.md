@@ -71,7 +71,28 @@ english overlaps the rust/ domain by design (bridge file); keep.
 - `rust/categories.json`: 100 unique names/files, groups 30/25/15/10/10/10,
   43,250 target rows. `pipeline validate --english rust` after swaps:
   100 categories, 3 rows (seed), 0 errors.
+
 - `english/categories.json`: 100 categories, 48,500 target rows, groups
   20/15/30/20/15; row_schema now includes `thinking`.
 - Swapped-out rust files were verified 0 bytes before removal; the four
   new files were created empty. Count stayed 100.
+
+## Addendum (2026-12-20): growth replaces the 100-category verdict
+
+The verdict above was correct for the 2026-12-09 corpus, not for a
+long-running one. The operator's 2026-12-20 calls raised every existing
+category to 1000 rows, added ten `ui_*` categories, and added the
+`llm_systems` group: 34 categories at 2000 rows each covering data
+packing, tokenizers, tensor shapes, compute and shader kernels,
+training loops, checkpoints, inference and evaluation. That is the
+domain this repo's std-only `models/` crate actually implements, and
+the old 100-category set had no category for any of it. Rust now has
+155 categories and 189,000 target rows, with the corpus expected to
+reach hundreds of thousands of rows before the model works.
+
+The swap-and-fold logic still holds inside a group: a row never earns
+a category, and `categories.json` is only changed by operator call.
+What changed is the horizon: growth is by new groups and higher
+targets, not by refilling old files past their target. `pipeline
+validate --english data/rust` after the additions: 155 categories,
+0 errors.

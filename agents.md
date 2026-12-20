@@ -8,16 +8,21 @@ project level.
 
 ## What this project is
 
-A dataset-preparation pipeline in **Rust using only the standard library,
-zero dependencies**, plus the small language models trained on its output,
-also from scratch with the standard library only. No Python, no crates, no
-external tooling in the loop (rustfmt/rustc/clippy are invoked as tools,
-never linked).
+A dataset-preparation pipeline in **Rust with zero crate dependencies**, plus
+the small language models trained on its output, also from scratch. No Python,
+no crates, no external tooling in the loop (rustfmt/rustc/clippy are invoked
+as tools, never linked). The pipeline and model crates use the standard
+library only; corpus examples go beyond std where the work demands it, with
+direct platform FFI into operating system APIs for real windows and system
+services, under gates and SAFETY comments. That is still zero dependencies:
+platform libraries are not crates.
 
 In this repo, "std" always means the **Rust standard library** (`std`, and
 `core`/`alloc` where they are part of it). It never means a crate or an
-external dependency. "Standard-library-only", "no deps" and "no crates" are
-the same rule stated three ways.
+external dependency. "No deps", "no crates" and "empty `[dependencies]`" are
+the binding rule; "std-only" names the default for code, not the whole
+domain. Platform FFI is allowed only in the categories named in
+`data/rust/categories.json` `rules.ffi_allowed_categories` (law 6).
 
 Two corpora teach one model:
 
@@ -25,10 +30,12 @@ Two corpora teach one model:
   per category, governed by `data/english/categories.json`
   and `data/english/agents.md`. Language-agnostic programming English: how a
   user asks, clarifies, corrects, and follows up.
-- `data/rust/` - the Rust domain: standard-library-only categories, same flat shape,
+- `data/rust/` - the Rust domain: zero-crate Rust categories (std first, gated platform FFI), same flat shape,
   governed by `data/rust/categories.json` and `data/rust/agents.md`. Correct,
   idiomatic, dependency-free Rust: complete compilable units, prose
-  first, then a fenced block.
+  first, then a fenced block. Its groups cover the language and std,
+  whole-program and UI shapes, and `llm_systems`: packing, tokenizers,
+  compute and shader kernels, training, checkpoints, inference and eval.
 
 The first model is a **coding guru**: it reads a programming request and
 answers with correct Rust using only the standard library and plain explanations. Chat is a vehicle,
@@ -73,10 +80,14 @@ not the goal.
 
 ## Binding laws (all lanes, no exceptions)
 
-1. **Standard library only, zero deps, no crates.** Every crate in this
-   repo compiles with an empty `[dependencies]`. "Std" means the Rust
-   standard library, never a third-party crate. Sharing code means copying
-   the small module, not adding a crate.
+1. **Zero crate dependencies, std first.** Every crate in this repo
+   compiles with an empty `[dependencies]`. "Std" means the Rust standard
+   library, never a third-party crate. Sharing code means copying the
+   small module, not adding a crate. A corpus example may also call an
+   operating system API through direct `extern` FFI in the categories
+   named by `rules.ffi_allowed_categories`, with `#[cfg(target_os)]`,
+   a `// SAFETY:` comment, tests and clean gates. System libraries are
+   not crates; no dependency is ever declared.
 2. **No allow blocks anywhere.** No `#[allow(...)]`, no `#![allow(...)]`,
    no `#[expect(...)]`, in crate code or dataset code. If clippy
    objects, the code changes. The pipeline rejects allow/expect in
@@ -223,8 +234,11 @@ door enforces.
 ## Ratios (measured priors, not law)
 
 Update the numbers as the corpus grows; the shape of the rule is what we
-keep. Last measured 2026-12-19 at about 154k rows (english 100,031,
-rust 53,985); the earlier 2026-12-10 line was about 30.5k rows.
+keep. Last measured 2026-12-20 at about 160k rows (english 104,000,
+rust 56,500), with 155 Rust categories against 189,000 target rows.
+The corpus keeps growing until the model works, so expect hundreds of
+thousands of Rust rows before it is complete; the earlier 2026-12-10
+line was about 30.5k rows.
 
 - **Reply shape (measured 2026-12-19, `check-template`)**: English is a
   style monoculture in the old corpus — 119 of 120 English categories
@@ -293,7 +307,10 @@ replacement immediately on the next slice.
 run `pipeline next` and pick a category it lists as short. A category
 at or past `target_rows` refuses new rows (exit 2) and a lander queue
 line for a full category is stale: delete the staged batch, do not
-retry it. When `next` says every category is at target, stop writing
+retry it. The corpus keeps growing until the model works, so targets
+are raised and groups added by operator call, not by a row: the
+2026-12-19 raise to 1000 and the 2026-12-20 `llm_systems` group are
+examples. When `next` says every category is at target, stop writing
 new rows and edit the existing ones instead (`atlas` clean list,
 `check-template` violations). Depth beats breadth: fill the thin
 categories in `next` before widening any category or inventing topics.

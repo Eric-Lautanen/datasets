@@ -1,6 +1,6 @@
 # Chat Companion
 
-A standard-library-only desktop chat app with a local model selector and an
+A zero-crate desktop chat app (std plus direct platform FFI) with a local model selector and an
 animated full-body companion on the right. The left two-thirds holds the
 transcript and input; Enter sends, Clear empties the chat, and the selector
 lists every checkpoint under `models/runs`, including runs added later. The

@@ -17,6 +17,15 @@ enum TitleAction {
 }
 
 fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
+    // A click outside an open menu dismisses it before the click takes effect.
+    if state.picker_open
+        && !matches!(
+            hit,
+            Hit::Picker | Hit::PickerItem(_) | Hit::PickerUp | Hit::PickerDown
+        )
+    {
+        state.picker_open = false;
+    }
     match hit {
         Hit::TitleMin => return Some(TitleAction::Minimize),
         Hit::TitleMax => return Some(TitleAction::Maximize),
@@ -24,21 +33,10 @@ fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
         Hit::Input | Hit::Transcript | Hit::None => {}
         Hit::Send => state.send(),
         Hit::Clear => state.clear(),
-        Hit::Picker => {
-            state.picker_open = !state.picker_open;
-            state.picker_scroll = 0;
-        }
-        Hit::PickerItem(index) => {
-            state.model_index = index;
-            state.load_selected();
-            state.picker_open = false;
-        }
-        Hit::PickerUp => state.picker_scroll = state.picker_scroll.saturating_sub(1),
-        Hit::PickerDown => {
-            if state.picker_scroll + 1 < state.models.len() {
-                state.picker_scroll += 1;
-            }
-        }
+        Hit::Picker => state.toggle_picker(),
+        Hit::PickerItem(index) => state.choose_model(index),
+        Hit::PickerUp => state.move_picker(-1),
+        Hit::PickerDown => state.move_picker(1),
     }
     None
 }
@@ -47,28 +45,9 @@ fn apply_key(state: &mut AppState, key: Key) {
     if state.picker_open {
         match key {
             Key::Escape => state.picker_open = false,
-            Key::Up => state.picker_scroll = state.picker_scroll.saturating_sub(1),
-            Key::Down => {
-                if state.picker_scroll + 1 < state.models.len() {
-                    state.picker_scroll += 1;
-                }
-            }
-            Key::Enter => {
-                if let Some(entry) = state.models.get(state.picker_scroll).cloned() {
-                    state.model = match brain::Model::load(&entry.path) {
-                        Ok(model) => {
-                            state.model_status = format!("Loaded {}", entry.label);
-                            state.model_index = state.picker_scroll;
-                            Some(model)
-                        }
-                        Err(error) => {
-                            state.model_status = format!("Load failed: {error}");
-                            None
-                        }
-                    };
-                }
-                state.picker_open = false;
-            }
+            Key::Up => state.move_picker(-1),
+            Key::Down => state.move_picker(1),
+            Key::Enter => state.choose_model(state.picker_scroll),
             _ => {}
         }
         return;
@@ -118,7 +97,7 @@ fn demo(args: &[String]) {
             suffix.push_str(&format!("-{mood}"));
         }
         if argument == "--picker" {
-            state.picker_open = true;
+            state.toggle_picker();
             suffix.push_str("-picker");
         }
     }

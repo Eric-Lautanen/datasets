@@ -28,7 +28,7 @@ pub enum Event {
 #[cfg(target_os = "windows")]
 mod windows {
     use super::{Canvas, Event, Key};
-    use crate::draw::{BG_TOP, TEXT_MEASURE, TEXT_RENDERER};
+    use crate::draw::{text_pixels, BG_TOP, TEXT_MEASURE, TEXT_RENDERER};
     use crate::ui::{title_hit, TITLE_H};
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -534,7 +534,7 @@ mod windows {
     }
 
     fn gdi_measure(text: &str, scale: u32) -> i32 {
-        let pixels = scale as usize * 11;
+        let pixels = text_pixels(scale);
         let wide: Vec<u16> = text.encode_utf16().collect();
         GDI.with(|cell| {
             let mut guard = cell.borrow_mut();
@@ -555,7 +555,7 @@ mod windows {
         if text.is_empty() {
             return;
         }
-        let pixels = scale as usize * 11;
+        let pixels = text_pixels(scale);
         let wide: Vec<u16> = text.encode_utf16().collect();
         GDI.with(|cell| {
             let mut guard = cell.borrow_mut();
@@ -912,6 +912,8 @@ mod windows {
                 DestroyWindow(self.window);
                 drop(Box::from_raw(self.state));
             }
+            // The window state is freed once; Drop must not free it again.
+            self.state = ptr::null_mut();
         }
     }
 
@@ -1881,6 +1883,9 @@ mod x11 {
                 XFreeGC(self.display, self.gc);
                 XCloseDisplay(self.display);
             }
+            // Drop closes and frees only what is still open.
+            self.gc = ptr::null_mut();
+            self.display = ptr::null_mut();
         }
     }
 

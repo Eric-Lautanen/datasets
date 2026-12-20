@@ -1,19 +1,38 @@
 use crate::avatar;
 use crate::brain::{self, Generator, Model, ModelEntry};
-use crate::draw::{self, Canvas};
+use crate::draw::{self, Canvas, Region};
 use std::cell::RefCell;
 
 pub use crate::avatar::Emotion;
 
 pub const WINDOW_WIDTH: u32 = 1360;
 pub const WINDOW_HEIGHT: u32 = 800;
-pub const TITLE_H: i32 = 34;
+pub const TITLE_H: i32 = 36;
 
-const TOP: u32 = 0xff2fa6a6;
-const TOP_LIGHT: u32 = 0xff62ccc3;
-const USER_BUBBLE: u32 = 0xff245ea8;
-const BOT_BUBBLE: u32 = 0xff182c47;
-const PINK: u32 = 0xfff08ba8;
+// Theme. Teal marks the companion, blue marks the user and the actions.
+const ACCENT: u32 = 0xff2dd4bf;
+const ACCENT_BLUE: u32 = 0xff38bdf8;
+const CARD_BORDER: u32 = 0xff1b304d;
+const CARD_TOP: u32 = 0xff0e1b2f;
+const CARD_BOTTOM: u32 = 0xff0b1627;
+const FIELD: u32 = 0xff0a1524;
+const USER_BUBBLE: u32 = 0xff2563eb;
+const USER_BUBBLE_TOP: u32 = 0xff3b82f6;
+const BOT_BUBBLE: u32 = 0xff15263f;
+const BOT_BORDER: u32 = 0xff203a5c;
+const TRACK: u32 = 0xff1a2c46;
+const SUCCESS: u32 = 0xff34d399;
+const PINK: u32 = 0xfff472b6;
+const DANGER: u32 = 0xfff87171;
+
+const BODY_SCALE: u32 = 2;
+const STEP: i32 = 30;
+const LINE_H: i32 = 21;
+const BUBBLE_TOP: i32 = 13;
+const LABEL_H: i32 = 17;
+const ITEM_GAP: i32 = 12;
+const ROW_H: i32 = 34;
+const LIST_FOOTER: i32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
@@ -58,6 +77,7 @@ impl Rect {
 }
 
 struct Layout {
+    chat: Rect,
     header: Rect,
     transcript: Rect,
     input: Rect,
@@ -68,64 +88,69 @@ struct Layout {
 }
 
 fn layout(width: i32, height: i32) -> Layout {
-    // The chat column takes two thirds of the usable width; the
-    // companion panel gets the remaining third.
+    // The chat card takes two thirds of the usable width; the companion
+    // card gets the remaining third.
     let outer = 16;
     let gap = 16;
-    let top = TITLE_H + 12;
-    let usable = width - outer * 2 - gap;
+    let top = TITLE_H + 10;
+    let usable = (width - outer * 2 - gap).max(240);
     let left_w = usable * 2 / 3;
     let right_w = usable - left_w;
-    let left = Rect {
+    let chat_h = (height - top - outer).max(180);
+    let chat = Rect {
         x: outer,
         y: top,
         w: left_w,
-        h: height - top - outer,
-    };
-    let header = Rect {
-        x: left.x + 12,
-        y: left.y + 12,
-        w: left.w - 24,
-        h: 48,
-    };
-    let input_y = left.y + left.h - 64;
-    let input = Rect {
-        x: header.x,
-        y: input_y,
-        w: header.w - 112,
-        h: 48,
-    };
-    let send = Rect {
-        x: input.x + input.w + 10,
-        y: input_y,
-        w: 102,
-        h: 48,
-    };
-    let clear = Rect {
-        x: header.x + header.w - 92,
-        y: header.y + 8,
-        w: 80,
-        h: 32,
-    };
-    let picker = Rect {
-        x: header.x + 12,
-        y: header.y + 8,
-        w: header.w - 116,
-        h: 32,
-    };
-    let transcript = Rect {
-        x: header.x,
-        y: header.y + header.h + 10,
-        w: header.w,
-        h: input_y - header.y - header.h - 20,
+        h: chat_h,
     };
     let right = Rect {
         x: outer + left_w + gap,
         y: top,
         w: right_w,
-        h: height - top - outer,
+        h: chat_h,
+    };
+    let header = Rect {
+        x: chat.x + 12,
+        y: chat.y + 12,
+        w: (chat.w - 24).max(160),
+        h: 56,
+    };
+    let picker = Rect {
+        x: header.x + 4,
+        y: header.y + 12,
+        w: 360.min(header.w - 120).max(120),
+        h: 34,
+    };
+    let clear = Rect {
+        x: header.x + header.w - 88,
+        y: header.y + 13,
+        w: 84,
+        h: 32,
+    };
+    let input_h = 48;
+    let input_y = chat.y + chat.h - 16 - input_h;
+    let send_w = 104;
+    let input = Rect {
+        x: chat.x + 16,
+        y: input_y,
+        w: (chat.w - 32 - send_w - 10).max(80),
+        h: input_h,
+    };
+    let send = Rect {
+        x: input.x + input.w + 10,
+        y: input_y,
+        w: send_w,
+        h: input_h,
+    };
+    let transcript_y = header.y + header.h + 8;
+    let transcript = Rect {
+        x: chat.x + 12,
+        y: transcript_y,
+        w: (chat.w - 24).max(100),
+        h: (input_y - 12 - transcript_y).max(1),
     };
     Layout {
+        chat,
         header,
         transcript,
         input,
@@ -137,44 +162,59 @@ fn layout(width: i32, height: i32) -> Layout {
 }
 
 fn bar_y(l: &Layout) -> i32 {
-    l.right.y + l.right.h - 62
+    l.right.y + l.right.h - 58
 }
 
 fn stage_rect(l: &Layout) -> Rect {
+    let y = l.right.y + 96;
     Rect {
-        x: l.right.x + 12,
-        y: l.right.y + 86,
-        w: l.right.w - 24,
-        h: bar_y(l) - l.right.y - 96,
+        x: l.right.x + 16,
+        y,
+        w: (l.right.w - 32).max(20),
+        h: (bar_y(l) - y - 12).max(20),
     }
 }
 
 fn ground_y(l: &Layout) -> i32 {
     let stage = stage_rect(l);
-    stage.y + stage.h - 10
+    stage.y + stage.h - 16
 }
 
 fn title_buttons(width: i32) -> (Rect, Rect, Rect) {
+    let button = |x: i32| Rect {
+        x,
+        y: 0,
+        w: 46,
+        h: TITLE_H,
+    };
     (
-        Rect {
-            x: width - 132,
-            y: 0,
-            w: 44,
-            h: TITLE_H,
-        },
-        Rect {
-            x: width - 88,
-            y: 0,
-            w: 44,
-            h: TITLE_H,
-        },
-        Rect {
-            x: width - 44,
-            y: 0,
-            w: 44,
-            h: TITLE_H,
-        },
+        button(width - 46 * 3),
+        button(width - 46 * 2),
+        button(width - 46),
     )
+}
+
+enum ModelStatus {
+    Missing,
+    Loaded(String),
+    Failed(String),
+}
+
+impl ModelStatus {
+    fn text(&self) -> &str {
+        match self {
+            ModelStatus::Missing => "No checkpoints found - built-in replies",
+            ModelStatus::Loaded(message) | ModelStatus::Failed(message) => message,
+        }
+    }
+
+    fn tone(&self) -> u32 {
+        match self {
+            ModelStatus::Missing => draw::MUTED,
+            ModelStatus::Loaded(_) => SUCCESS,
+            ModelStatus::Failed(_) => DANGER,
+        }
+    }
 }
 
 pub struct AppState {
@@ -188,7 +228,7 @@ pub struct AppState {
     pub hover: Hit,
     pub models: Vec<ModelEntry>,
     pub model_index: usize,
-    pub model_status: String,
+    model_status: ModelStatus,
     pub picker_open: bool,
     pub picker_scroll: usize,
     pub scroll: usize,
@@ -212,7 +252,7 @@ impl AppState {
             hover: Hit::None,
             models,
             model_index: 0,
-            model_status: String::new(),
+            model_status: ModelStatus::Missing,
             picker_open: false,
             picker_scroll: 0,
             scroll: 0,
@@ -225,29 +265,46 @@ impl AppState {
         state
     }
 
-    pub fn model_label(&self) -> String {
-        match self.models.get(self.model_index) {
-            Some(entry) => entry.label.clone(),
-            None => "built-in replies".to_string(),
-        }
+    pub fn model_label(&self) -> &str {
+        self.models
+            .get(self.model_index)
+            .map_or("built-in replies", |entry| entry.label.as_str())
     }
 
     pub fn load_selected(&mut self) {
         let Some(entry) = self.models.get(self.model_index).cloned() else {
             self.model = None;
-            self.model_status = "No checkpoints found - built-in replies".to_string();
+            self.model_status = ModelStatus::Missing;
             return;
         };
         match Model::load(&entry.path) {
             Ok(model) => {
-                self.model_status = format!("Loaded {}", entry.label);
+                self.model_status = ModelStatus::Loaded(format!("Loaded {}", entry.label));
                 self.model = Some(model);
             }
             Err(error) => {
                 self.model = None;
-                self.model_status = format!("Load failed: {error}");
+                self.model_status = ModelStatus::Failed(format!("Load failed: {error}"));
             }
         }
+    }
+
+    pub fn toggle_picker(&mut self) {
+        self.picker_open = !self.picker_open;
+        if self.picker_open {
+            self.picker_scroll = self.model_index.min(self.models.len().saturating_sub(1));
+        }
+    }
+
+    pub fn move_picker(&mut self, delta: isize) {
+        let max = self.models.len().saturating_sub(1) as isize;
+        self.picker_scroll = (self.picker_scroll as isize + delta).clamp(0, max) as usize;
+    }
+
+    pub fn choose_model(&mut self, index: usize) {
+        self.model_index = index.min(self.models.len().saturating_sub(1));
+        self.load_selected();
+        self.picker_open = false;
     }
 
     pub fn send(&mut self) {
@@ -257,19 +314,18 @@ impl AppState {
         }
         self.messages.push(Message {
             who: Who::User,
-            text,
+            text: text.clone(),
         });
         self.input.clear();
         self.scroll = 0;
-        self.base_emotion = Emotion::from_text(&self.messages.last().unwrap().text);
+        self.base_emotion = Emotion::from_text(&text);
         self.emotion = Emotion::Thinking;
         self.speaking = false;
         self.talk_ticks = 0;
-        let prompt = self.messages.last().unwrap().text.clone();
         if let Some(model) = &self.model {
-            self.generator = Some(model.start(&prompt, 56));
+            self.generator = Some(model.start(&text, 56));
         } else {
-            let answer = brain::fallback(&prompt);
+            let answer = brain::fallback(&text);
             self.messages.push(Message {
                 who: Who::Bot,
                 text: answer,
@@ -309,12 +365,12 @@ impl AppState {
             // the answer streams into the bubble.
             let (piece, ended) = generator.advance(3);
             if !piece.is_empty() {
-                if self
+                let streaming_into_bot = self
                     .messages
                     .last()
                     .map(|message| message.who == Who::Bot)
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                if streaming_into_bot {
                     if let Some(last) = self.messages.last_mut() {
                         last.text.push_str(&piece);
                     }
@@ -331,11 +387,9 @@ impl AppState {
                 self.talk_ticks = 50;
                 if let Some(last) = self.messages.last_mut() {
                     let detected = Emotion::from_text(&last.text);
-                    self.base_emotion = if detected == Emotion::Neutral {
-                        self.base_emotion
-                    } else {
-                        detected
-                    };
+                    if detected != Emotion::Neutral {
+                        self.base_emotion = detected;
+                    }
                 }
                 self.emotion = self.base_emotion;
             }
@@ -365,30 +419,18 @@ impl AppState {
 }
 
 pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hit {
-    let (minimize, maximize, close) = title_buttons(width);
-    if minimize.contains(x, y) {
-        return Hit::TitleMin;
-    }
-    if maximize.contains(x, y) {
-        return Hit::TitleMax;
-    }
-    if close.contains(x, y) {
-        return Hit::TitleClose;
+    if let Some(hit) = title_hit(width, x, y) {
+        return hit;
     }
     let l = layout(width, height);
     if state.picker_open {
-        let (list, _, up, down) = picker_parts(l.picker);
+        let (list, up, down) = picker_parts(l.picker, state.models.len());
         let rows = picker_rows(state.models.len());
-        let top = list.y + 4;
-        let first = state.picker_scroll.min(rows.saturating_sub(1));
+        let first = state
+            .picker_scroll
+            .min(state.models.len().saturating_sub(1));
         for slot in 0..rows {
-            let rect = Rect {
-                x: list.x + 4,
-                y: top + slot as i32 * 30,
-                w: list.w - 8,
-                h: 28,
-            };
-            if rect.contains(x, y) && first + slot < state.models.len() {
+            if picker_row(list, slot).contains(x, y) && first + slot < state.models.len() {
                 return Hit::PickerItem(first + slot);
             }
         }
@@ -398,10 +440,9 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
         if down.contains(x, y) {
             return Hit::PickerDown;
         }
-        if list.contains(x, y) {
+        if list.contains(x, y) || l.picker.contains(x, y) {
             return Hit::Picker;
         }
-        return Hit::Picker;
     }
     if l.send.contains(x, y) {
         return Hit::Send;
@@ -438,27 +479,37 @@ fn picker_rows(count: usize) -> usize {
     count.clamp(1, 9)
 }
 
-fn picker_parts(picker: Rect) -> (Rect, Rect, Rect, Rect) {
-    let rows = picker_rows(usize::MAX);
+fn picker_row(list: Rect, slot: usize) -> Rect {
+    Rect {
+        x: list.x + 6,
+        y: list.y + 6 + slot as i32 * ROW_H,
+        w: list.w - 12,
+        h: ROW_H - 2,
+    }
+}
+
+fn picker_parts(picker: Rect, count: usize) -> (Rect, Rect, Rect) {
+    let rows = picker_rows(count);
     let list = Rect {
         x: picker.x,
-        y: picker.y + picker.h + 6,
-        w: picker.w,
-        h: rows as i32 * 30 + 38,
+        y: picker.y + picker.h + 8,
+        w: picker.w.max(300),
+        h: rows as i32 * ROW_H + LIST_FOOTER + 8,
     };
+    let footer_y = list.y + list.h - LIST_FOOTER;
     let up = Rect {
-        x: list.x + list.w - 62,
-        y: list.y + list.h - 32,
-        w: 26,
+        x: list.x + list.w - 68,
+        y: footer_y + 6,
+        w: 28,
         h: 26,
     };
     let down = Rect {
-        x: list.x + list.w - 32,
-        y: list.y + list.h - 32,
-        w: 26,
+        x: list.x + list.w - 36,
+        y: footer_y + 6,
+        w: 28,
         h: 26,
     };
-    (list, picker, up, down)
+    (list, up, down)
 }
 
 fn wrap(text: &str, max_width: i32, scale: u32) -> Vec<String> {
@@ -486,86 +537,174 @@ fn wrap(text: &str, max_width: i32, scale: u32) -> Vec<String> {
     lines
 }
 
-fn centered_text(canvas: &mut Canvas, text: &str, rect: Rect, scale: u32, color: u32, y: i32) {
-    let width = Canvas::text_width(text, scale);
-    canvas.text(text, rect.x + (rect.w - width) / 2, y, scale, color);
+fn tail_text(text: &str, max_width: i32, scale: u32) -> String {
+    if Canvas::text_width(text, scale) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let tail: String = chars[start..].iter().collect();
+        if Canvas::text_width(&tail, scale) <= max_width {
+            return tail;
+        }
+        start += 1;
+    }
+    String::new()
 }
 
-fn panel(canvas: &mut Canvas, rect: Rect, fill: u32) {
-    canvas.round_rect(rect.x, rect.y, rect.w, rect.h, 14, draw::BORDER);
-    canvas.round_rect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, 13, fill);
+fn with_alpha(color: u32, alpha: u8) -> u32 {
+    ((alpha as u32) << 24) | (color & 0x00ff_ffff)
+}
+
+fn text_center_y(rect: Rect, scale: u32) -> i32 {
+    rect.y + (rect.h - draw::text_pixels(scale) as i32) / 2 + 2
+}
+
+fn centered_in(canvas: &mut Canvas, text: &str, rect: Rect, scale: u32, color: u32) {
+    let width = Canvas::text_width(text, scale);
+    canvas.text(
+        text,
+        rect.x + (rect.w - width) / 2,
+        text_center_y(rect, scale),
+        scale,
+        color,
+    );
+}
+
+fn centered_fit(
+    canvas: &mut Canvas,
+    text: &str,
+    center_x: i32,
+    y: i32,
+    max_width: i32,
+    scale: u32,
+    color: u32,
+) {
+    let width = Canvas::text_width(text, scale).min(max_width);
+    canvas.fit_text(text, center_x - width / 2, y, max_width, scale, color);
+}
+
+/// Rounded rectangle with a one-pixel border and a flat fill.
+fn framed(canvas: &mut Canvas, rect: Rect, radius: i32, border: u32, fill: u32) {
+    canvas.rounded(rect.x, rect.y, rect.w, rect.h, radius, border);
+    canvas.rounded(
+        rect.x + 1,
+        rect.y + 1,
+        rect.w - 2,
+        rect.h - 2,
+        (radius - 1).max(0),
+        fill,
+    );
+}
+
+/// Rounded rectangle with a one-pixel border and a vertical gradient fill.
+fn framed_shaded(canvas: &mut Canvas, rect: Rect, radius: i32, border: u32, shade: (u32, u32)) {
+    canvas.rounded(rect.x, rect.y, rect.w, rect.h, radius, border);
+    canvas.rounded_shaded(
+        rect.x + 1,
+        rect.y + 1,
+        rect.w - 2,
+        rect.h - 2,
+        (radius - 1).max(0),
+        shade,
+    );
+}
+
+fn card(canvas: &mut Canvas, rect: Rect, radius: i32) {
+    canvas.soft_shadow(rect.x, rect.y, rect.w, rect.h, radius);
+    framed_shaded(canvas, rect, radius, CARD_BORDER, (CARD_TOP, CARD_BOTTOM));
 }
 
 fn draw_chrome(canvas: &mut Canvas, l: &Layout) {
     let width = canvas.width as i32;
     let height = canvas.height as i32;
     canvas.gradient(0, 0, width, height, draw::BG_TOP, draw::BG_BOTTOM);
+    // Soft colour washes give the dark background some depth.
+    canvas.ellipse(
+        width * 3 / 4,
+        0,
+        width / 3,
+        height / 2,
+        draw::rgba(56, 189, 248, 7),
+    );
+    canvas.ellipse(
+        width / 5,
+        height,
+        width / 3,
+        height / 2,
+        draw::rgba(45, 212, 191, 6),
+    );
+    card(canvas, l.chat, 18);
+    card(canvas, l.right, 18);
     canvas.rect(
-        l.right.x - 8,
-        l.right.y + 8,
+        l.header.x,
+        l.header.y + l.header.h + 2,
+        l.header.w,
         1,
-        l.right.h - 16,
-        draw::rgba(28, 54, 87, 120),
+        with_alpha(CARD_BORDER, 130),
     );
-    panel(canvas, l.header, draw::PANEL);
-    panel(canvas, l.transcript, draw::rgba(9, 18, 33, 255));
-    canvas.round_rect(l.input.x, l.input.y, l.input.w, l.input.h, 10, draw::BORDER);
-    canvas.round_rect(
-        l.input.x + 1,
-        l.input.y + 1,
-        l.input.w - 2,
-        l.input.h - 2,
-        9,
-        draw::rgba(13, 26, 44, 255),
+    canvas.rect(
+        l.header.x,
+        l.input.y - 12,
+        l.header.w,
+        1,
+        with_alpha(CARD_BORDER, 160),
     );
-    panel(canvas, l.right, draw::PANEL);
     let stage = stage_rect(l);
-    canvas.round_rect(
-        stage.x,
-        stage.y,
-        stage.w,
-        stage.h,
-        12,
-        draw::rgba(11, 28, 45, 255),
+    framed_shaded(
+        canvas,
+        stage,
+        16,
+        with_alpha(CARD_BORDER, 180),
+        (draw::rgba(14, 31, 54, 255), draw::rgba(8, 19, 35, 255)),
     );
-    for glow in [170, 130, 90] {
+    for glow in [170, 125, 82] {
         canvas.ellipse(
             stage.x + stage.w / 2,
-            stage.y + stage.h / 2,
+            stage.y + stage.h * 2 / 5,
             glow,
             glow,
-            draw::rgba(47, 166, 166, 9),
+            draw::rgba(45, 212, 191, 8),
         );
     }
     let ground = ground_y(l);
-    for radius in [104, 84, 64, 44] {
+    for radius in [130, 104, 78, 52] {
         canvas.ellipse(
             stage.x + stage.w / 2,
             ground,
             radius,
-            radius / 9,
-            draw::rgba(6, 16, 30, 34),
+            radius / 8,
+            draw::rgba(3, 8, 16, 26),
         );
     }
-    canvas.line(
-        stage.x + 22,
+    canvas.rect(
+        stage.x + 26,
         ground,
-        stage.x + stage.w - 22,
-        ground,
+        stage.w - 52,
         1,
-        draw::BORDER,
+        draw::rgba(32, 58, 92, 190),
+    );
+    canvas.rect(
+        l.right.x + 20,
+        l.right.y + 84,
+        l.right.w - 40,
+        1,
+        with_alpha(CARD_BORDER, 140),
     );
 }
 
 fn draw_title(canvas: &mut Canvas, state: &AppState, width: i32) {
-    canvas.rect(0, 0, width, TITLE_H, draw::rgba(4, 10, 22, 255));
-    canvas.rect(0, TITLE_H - 1, width, 1, draw::BORDER);
-    canvas.round_rect(10, 6, 22, 22, 6, TOP);
-    canvas.ellipse(21, 13, 5, 5, draw::TEXT);
-    canvas.round_rect(15, 20, 12, 5, 2, draw::TEXT);
-    canvas.text("Chat Companion", 42, 5, 2, draw::TEXT);
-    canvas.text("std-only local chat", 190, 9, 1, draw::MUTED);
-    canvas.fit_text(&state.model_status, 350, 9, 380, 1, draw::MUTED);
+    canvas.rect(0, 0, width, TITLE_H, draw::BG_TOP);
+    canvas.rect(0, TITLE_H - 1, width, 1, with_alpha(CARD_BORDER, 160));
+    // App mark: rounded gradient tile with a simple companion glyph.
+    canvas.rounded_shaded(14, 6, 24, 24, 7, (ACCENT_BLUE, ACCENT));
+    canvas.rounded(23, 10, 7, 7, 3, draw::TEXT);
+    canvas.rounded(20, 19, 13, 5, 2, draw::TEXT);
+    canvas.text("Chat Companion", 48, 11, 2, draw::TEXT);
+    let title_w = Canvas::text_width("Chat Companion", 2);
+    canvas.rounded(48 + title_w + 12, 16, 3, 3, 1, with_alpha(draw::MUTED, 160));
+    canvas.text("Local chat", 48 + title_w + 23, 13, 1, draw::MUTED);
     let (minimize, maximize, close) = title_buttons(width);
     for (rect, hit) in [
         (minimize, Hit::TitleMin),
@@ -573,352 +712,475 @@ fn draw_title(canvas: &mut Canvas, state: &AppState, width: i32) {
         (close, Hit::TitleClose),
     ] {
         let hovered = state.hover == hit;
-        let close_hover = hovered && hit == Hit::TitleClose;
-        let base = if close_hover {
-            draw::rgba(224, 64, 82, 255)
-        } else if hovered {
-            draw::rgba(47, 166, 166, 55)
-        } else {
-            draw::rgba(4, 10, 22, 255)
-        };
-        canvas.rect(rect.x, rect.y, rect.w, rect.h, base);
-        let ink = if close_hover { draw::TEXT } else { draw::MUTED };
+        if hovered {
+            let fill = if hit == Hit::TitleClose {
+                DANGER
+            } else {
+                draw::rgba(255, 255, 255, 22)
+            };
+            canvas.rounded(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 8, fill);
+        }
+        let ink = if hovered { draw::TEXT } else { draw::MUTED };
+        let cx = rect.x + rect.w / 2;
+        let cy = rect.y + rect.h / 2;
         match hit {
-            Hit::TitleMin => canvas.rect(rect.x + 16, rect.y + 16, 12, 2, ink),
+            Hit::TitleMin => canvas.rect(cx - 5, cy, 10, 1, ink),
             Hit::TitleMax => {
-                canvas.rect(rect.x + 17, rect.y + 12, 10, 2, ink);
-                canvas.rect(rect.x + 17, rect.y + 22, 10, 2, ink);
-                canvas.rect(rect.x + 17, rect.y + 12, 2, 12, ink);
-                canvas.rect(rect.x + 25, rect.y + 12, 2, 12, ink);
+                canvas.rect(cx - 5, cy - 5, 10, 1, ink);
+                canvas.rect(cx - 5, cy + 4, 10, 1, ink);
+                canvas.rect(cx - 5, cy - 5, 1, 10, ink);
+                canvas.rect(cx + 4, cy - 5, 1, 10, ink);
             }
-            _ => {
-                canvas.line(rect.x + 17, rect.y + 12, rect.x + 27, rect.y + 22, 2, ink);
-                canvas.line(rect.x + 27, rect.y + 12, rect.x + 17, rect.y + 22, 2, ink);
+            Hit::TitleClose => {
+                canvas.line(cx - 5, cy - 5, cx + 5, cy + 5, 1, ink);
+                canvas.line(cx + 5, cy - 5, cx - 5, cy + 5, 1, ink);
             }
+            _ => {}
         }
     }
 }
 
 fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
-    let picker_color = if state.hover == Hit::Picker || state.picker_open {
-        draw::PANEL_ALT
+    let hovering = state.hover == Hit::Picker;
+    let active = hovering || state.picker_open;
+    let fill = if state.picker_open {
+        draw::rgba(19, 42, 60, 255)
+    } else if hovering {
+        draw::rgba(20, 38, 63, 255)
     } else {
-        draw::rgba(13, 26, 44, 255)
+        draw::rgba(13, 26, 45, 255)
     };
-    canvas.round_rect(
-        l.picker.x,
-        l.picker.y,
-        l.picker.w,
-        l.picker.h,
-        8,
-        draw::BORDER,
-    );
-    canvas.round_rect(
-        l.picker.x + 1,
-        l.picker.y + 1,
-        l.picker.w - 2,
-        l.picker.h - 2,
-        7,
-        picker_color,
-    );
-    canvas.round_rect(l.picker.x + 9, l.picker.y + 10, 8, 8, 2, TOP_LIGHT);
+    let border = if active { ACCENT } else { CARD_BORDER };
+    framed(canvas, l.picker, 10, border, fill);
+    let mid = l.picker.y + l.picker.h / 2;
+    canvas.rounded(l.picker.x + 14, l.picker.y + 13, 8, 8, 4, ACCENT);
     canvas.fit_text(
-        &state.model_label(),
-        l.picker.x + 24,
-        l.picker.y + 8,
-        l.picker.w - 40,
+        state.model_label(),
+        l.picker.x + 30,
+        text_center_y(l.picker, 2),
+        l.picker.w - 58,
         2,
         draw::TEXT,
     );
-    canvas.line(
-        l.picker.x + l.picker.w - 22,
-        l.picker.y + 12,
-        l.picker.x + l.picker.w - 16,
-        l.picker.y + 18,
-        2,
-        draw::MUTED,
-    );
-    canvas.line(
-        l.picker.x + l.picker.w - 16,
-        l.picker.y + 18,
-        l.picker.x + l.picker.w - 10,
-        l.picker.y + 12,
-        2,
-        draw::MUTED,
-    );
-    let clear_color = if state.hover == Hit::Clear {
-        draw::rgba(224, 90, 110, 220)
+    let chevron = if active { ACCENT } else { draw::MUTED };
+    let cx = l.picker.x + l.picker.w - 18;
+    if state.picker_open {
+        canvas.line(cx - 5, mid + 2, cx, mid - 3, 2, chevron);
+        canvas.line(cx, mid - 3, cx + 5, mid + 2, 2, chevron);
     } else {
-        draw::PANEL_ALT
+        canvas.line(cx - 5, mid - 3, cx, mid + 2, 2, chevron);
+        canvas.line(cx, mid + 2, cx + 5, mid - 3, 2, chevron);
+    }
+    // Model status sits between the selector and the Clear button.
+    let status = state.model_status.text();
+    let sx = l.picker.x + l.picker.w + 14;
+    let room = l.clear.x - 12 - sx;
+    if room > 48 {
+        canvas.rounded(sx, mid - 3, 6, 6, 3, state.model_status.tone());
+        canvas.fit_text(
+            status,
+            sx + 14,
+            text_center_y(l.picker, 1),
+            room - 14,
+            1,
+            draw::MUTED,
+        );
+    }
+    let clear_hover = state.hover == Hit::Clear;
+    let clear_fill = if clear_hover {
+        with_alpha(DANGER, 46)
+    } else {
+        draw::rgba(255, 255, 255, 10)
     };
-    canvas.round_rect(l.clear.x, l.clear.y, l.clear.w, l.clear.h, 8, clear_color);
-    centered_text(canvas, "Clear", l.clear, 2, draw::TEXT, l.clear.y + 8);
+    let clear_border = if clear_hover {
+        with_alpha(DANGER, 120)
+    } else {
+        draw::rgba(255, 255, 255, 18)
+    };
+    framed(canvas, l.clear, 10, clear_border, clear_fill);
+    centered_in(
+        canvas,
+        "Clear",
+        l.clear,
+        2,
+        if clear_hover { DANGER } else { draw::MUTED },
+    );
 }
 
 fn draw_picker(canvas: &mut Canvas, state: &AppState, l: &Layout) {
-    let (list, _, up, down) = picker_parts(l.picker);
-    canvas.round_rect(list.x, list.y, list.w, list.h, 10, draw::BORDER);
-    canvas.round_rect(
-        list.x + 1,
-        list.y + 1,
-        list.w - 2,
-        list.h - 2,
-        9,
-        draw::rgba(10, 22, 40, 255),
+    let count = state.models.len();
+    let (list, up, down) = picker_parts(l.picker, count);
+    canvas.soft_shadow(list.x, list.y, list.w, list.h, 14);
+    framed_shaded(
+        canvas,
+        list,
+        14,
+        BOT_BORDER,
+        (draw::rgba(17, 33, 55, 255), draw::rgba(11, 23, 41, 255)),
     );
-    let rows = picker_rows(state.models.len());
-    let first = state
-        .picker_scroll
-        .min(state.models.len().saturating_sub(1));
+    let rows = picker_rows(count);
+    let first = state.picker_scroll.min(count.saturating_sub(1));
     for slot in 0..rows {
         let index = first + slot;
-        if index >= state.models.len() {
+        if index >= count {
             break;
         }
-        let rect = Rect {
-            x: list.x + 4,
-            y: list.y + 4 + slot as i32 * 30,
-            w: list.w - 8,
-            h: 28,
-        };
+        let rect = picker_row(list, slot);
         let selected = index == state.model_index;
-        if selected || state.hover == Hit::PickerItem(index) {
-            canvas.round_rect(
+        let hovered = state.hover == Hit::PickerItem(index);
+        if selected {
+            canvas.rounded(rect.x, rect.y, rect.w, rect.h, 8, with_alpha(ACCENT, 36));
+            canvas.rounded(rect.x + 10, rect.y + 13, 6, 6, 3, ACCENT);
+        } else if hovered {
+            canvas.rounded(
                 rect.x,
                 rect.y,
                 rect.w,
                 rect.h,
-                6,
-                draw::rgba(47, 166, 166, 45),
+                8,
+                draw::rgba(255, 255, 255, 14),
             );
-        }
-        if selected {
-            canvas.ellipse(rect.x + 14, rect.y + 14, 4, 4, TOP_LIGHT);
         }
         canvas.fit_text(
             &state.models[index].label,
-            rect.x + 25,
-            rect.y + 7,
-            rect.w - 32,
-            1,
+            rect.x + 24,
+            text_center_y(rect, 2),
+            rect.w - 34,
+            2,
             if selected { draw::TEXT } else { draw::MUTED },
         );
     }
-    canvas.round_rect(up.x, up.y, up.w, up.h, 5, draw::PANEL_ALT);
-    canvas.line(up.x + 8, up.y + 16, up.x + 13, up.y + 10, 2, draw::TEXT);
-    canvas.line(up.x + 13, up.y + 10, up.x + 18, up.y + 16, 2, draw::TEXT);
-    let total = format!("{} models", state.models.len());
-    canvas.text(&total, list.x + 12, list.y + list.h - 26, 1, draw::MUTED);
-    canvas.round_rect(down.x, down.y, down.w, down.h, 5, draw::PANEL_ALT);
-    canvas.line(
-        down.x + 8,
-        down.y + 12,
-        down.x + 13,
-        down.y + 18,
-        2,
-        draw::TEXT,
+    let footer_y = list.y + list.h - LIST_FOOTER;
+    canvas.rect(
+        list.x + 10,
+        footer_y,
+        list.w - 20,
+        1,
+        with_alpha(CARD_BORDER, 170),
     );
-    canvas.line(
-        down.x + 13,
-        down.y + 18,
-        down.x + 18,
-        down.y + 12,
-        2,
-        draw::TEXT,
-    );
+    let summary = match count {
+        0 => "No checkpoints found".to_string(),
+        1 => "1 model".to_string(),
+        n => format!("{n} models"),
+    };
+    canvas.text(&summary, list.x + 16, footer_y + 14, 1, draw::MUTED);
+    for (rect, hit, up_arrow) in [(up, Hit::PickerUp, true), (down, Hit::PickerDown, false)] {
+        let hovered = state.hover == hit;
+        let fill = if hovered {
+            with_alpha(ACCENT, 40)
+        } else {
+            draw::PANEL_ALT
+        };
+        canvas.rounded(rect.x, rect.y, rect.w, rect.h, 8, fill);
+        let ink = if hovered { ACCENT } else { draw::TEXT };
+        let cx = rect.x + rect.w / 2;
+        let cy = rect.y + rect.h / 2;
+        if up_arrow {
+            canvas.line(cx - 4, cy + 2, cx, cy - 2, 2, ink);
+            canvas.line(cx, cy - 2, cx + 4, cy + 2, 2, ink);
+        } else {
+            canvas.line(cx - 4, cy - 2, cx, cy + 2, 2, ink);
+            canvas.line(cx, cy + 2, cx + 4, cy - 2, 2, ink);
+        }
+    }
 }
 
 struct Bubble {
     who: Who,
     lines: Vec<String>,
     height: i32,
+    typing: bool,
+}
+
+fn draw_empty(canvas: &mut Canvas, rect: Rect) {
+    let cx = rect.x + rect.w / 2;
+    let cy = rect.y + rect.h / 2 - 44;
+    canvas.rounded(cx - 32, cy - 32, 64, 64, 20, with_alpha(ACCENT, 26));
+    canvas.rounded(cx - 31, cy - 31, 62, 62, 19, with_alpha(ACCENT, 14));
+    canvas.rounded(cx - 15, cy - 13, 30, 5, 2, ACCENT);
+    canvas.rounded(cx - 15, cy - 3, 22, 5, 2, with_alpha(ACCENT, 180));
+    canvas.rounded(cx - 15, cy + 7, 14, 5, 2, with_alpha(ACCENT, 110));
+    centered_fit(
+        canvas,
+        "Start the conversation",
+        cx,
+        cy + 48,
+        rect.w - 40,
+        3,
+        draw::TEXT,
+    );
+    centered_fit(
+        canvas,
+        "Ask Maya anything. Everything stays on this device.",
+        cx,
+        cy + 80,
+        rect.w - 40,
+        2,
+        draw::MUTED,
+    );
+}
+
+fn draw_label(canvas: &mut Canvas, rect: Rect, text: &str, x: i32, y: i32, color: u32) {
+    if y + 15 > rect.y && y < rect.y + rect.h {
+        canvas.text(text, x, y, 1, color);
+    }
+}
+
+fn bot_bubble(canvas: &mut Canvas, rect: Rect) {
+    framed(canvas, rect, 15, BOT_BORDER, BOT_BUBBLE);
+    let bar = (rect.h - 24).max(8);
+    canvas.rounded(rect.x, rect.y + 12, 3, bar, 1, ACCENT);
+}
+
+fn draw_typing(canvas: &mut Canvas, state: &AppState, rect: Rect, bubble_y: i32, label_y: i32) {
+    let width = 78;
+    let x = rect.x + 14;
+    draw_label(canvas, rect, "Maya", x + 4, label_y, ACCENT);
+    bot_bubble(
+        canvas,
+        Rect {
+            x,
+            y: bubble_y,
+            w: width,
+            h: 40,
+        },
+    );
+    let phase = (state.tick / 7) as usize;
+    let start = x + (width - (3 * 6 + 2 * 7)) / 2;
+    for slot in 0..3 {
+        let alpha = match (phase + slot) % 3 {
+            0 => 90,
+            1 => 150,
+            _ => 235,
+        };
+        canvas.rounded(
+            start + slot as i32 * 13,
+            bubble_y + 17,
+            6,
+            6,
+            3,
+            with_alpha(draw::TEXT, alpha),
+        );
+    }
+}
+
+fn max_bubble_width(rect: Rect) -> i32 {
+    ((rect.w as f32 * 0.72) as i32)
+        .clamp(180, 620)
+        .min(rect.w - 28)
+}
+
+fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, bubble_y: i32) {
+    let line_w = bubble
+        .lines
+        .iter()
+        .map(|line| Canvas::text_width(line, BODY_SCALE))
+        .max()
+        .unwrap_or(0);
+    let max_bubble = max_bubble_width(rect);
+    let width = (line_w + 44).min(max_bubble).max(88.min(max_bubble));
+    let x = match bubble.who {
+        Who::User => rect.x + rect.w - 14 - width,
+        Who::Bot => rect.x + 14,
+    };
+    let (name, name_x, name_color) = match bubble.who {
+        Who::User => ("You", x + width - Canvas::text_width("You", 1), draw::MUTED),
+        Who::Bot => ("Maya", x + 4, ACCENT),
+    };
+    draw_label(canvas, rect, name, name_x, label_y, name_color);
+    let shape = Rect {
+        x,
+        y: bubble_y,
+        w: width,
+        h: bubble.height,
+    };
+    match bubble.who {
+        Who::User => canvas.rounded_shaded(
+            shape.x,
+            shape.y,
+            shape.w,
+            shape.h,
+            15,
+            (USER_BUBBLE_TOP, USER_BUBBLE),
+        ),
+        Who::Bot => bot_bubble(canvas, shape),
+    }
+    for (index, line) in bubble.lines.iter().enumerate() {
+        let line_y = bubble_y + BUBBLE_TOP + index as i32 * LINE_H;
+        if line_y >= rect.y + 2 && line_y + LINE_H <= rect.y + rect.h {
+            canvas.fit_text(line, x + 17, line_y, width - 30, BODY_SCALE, draw::TEXT);
+        }
+    }
 }
 
 fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
-    let scale = 2;
-    let line_h = 22;
-    let max_width = rect.w - 52;
-    let mut bubbles = Vec::new();
-    for message in &state.messages {
-        let lines = wrap(&message.text, max_width, scale);
-        let height = lines.len() as i32 * line_h + 30;
-        bubbles.push(Bubble {
-            who: message.who,
-            lines,
-            height,
-        });
-    }
-    if bubbles.is_empty() {
-        canvas.text(
-            "No messages yet. Type below and press Enter.",
-            rect.x + 18,
-            rect.y + 20,
-            2,
-            draw::MUTED,
-        );
-        canvas.text(
-            state.model_status.as_str(),
-            rect.x + 18,
-            rect.y + 52,
-            1,
-            draw::rgba(112, 135, 165, 170),
-        );
+    if rect.h < 60 || rect.w < 120 {
         return;
     }
-    let total: i32 = bubbles.iter().map(|bubble| bubble.height + 10).sum();
-    let overflow = (total - (rect.h - 16)).max(0);
-    let max_scroll = (overflow + 29) / 30;
-    let scroll = state.scroll.min(max_scroll as usize) as i32 * 30;
-    let mut y = rect.y + 8 - overflow + scroll;
+    if state.messages.is_empty() && !state.is_thinking() {
+        draw_empty(canvas, rect);
+        return;
+    }
+    let max_bubble = max_bubble_width(rect);
+    let text_max = (max_bubble - 44).max(80);
+    let mut bubbles: Vec<Bubble> = state
+        .messages
+        .iter()
+        .map(|message| {
+            let lines = wrap(&message.text, text_max, BODY_SCALE);
+            let height = (lines.len() as i32 - 1) * LINE_H + 41;
+            Bubble {
+                who: message.who,
+                lines,
+                height,
+                typing: false,
+            }
+        })
+        .collect();
+    if state.is_thinking() && state.messages.last().map(|m| m.who) == Some(Who::User) {
+        bubbles.push(Bubble {
+            who: Who::Bot,
+            lines: Vec::new(),
+            height: 40,
+            typing: true,
+        });
+    }
+    let total: i32 = bubbles
+        .iter()
+        .map(|bubble| LABEL_H + bubble.height + ITEM_GAP)
+        .sum::<i32>()
+        - ITEM_GAP;
+    let inner = (rect.h - 16).max(1);
+    let overflow = (total - inner).max(0);
+    let max_scroll = (overflow + STEP - 1) / STEP;
+    let scroll = (state.scroll.min(max_scroll as usize) as i32 * STEP).min(overflow);
+    let mut y = rect.y + 8 - scroll;
+    canvas.set_clip(Some(Region {
+        x0: rect.x.max(0) as usize,
+        y0: rect.y.max(0) as usize,
+        x1: (rect.x + rect.w).max(0) as usize,
+        y1: (rect.y + rect.h).max(0) as usize,
+    }));
     for bubble in &bubbles {
-        if y + bubble.height > rect.y + 4 && y < rect.y + rect.h - 4 {
-            // Slack keeps fit_text from clipping the final word into "..".
-            let mut width = 44;
-            for line in &bubble.lines {
-                width = width.max(Canvas::text_width(line, scale) + 44);
-            }
-            let width = width.min(rect.w - 24);
-            let x = match bubble.who {
-                Who::User => rect.x + rect.w - 12 - width,
-                Who::Bot => rect.x + 12,
-            };
-            let fill = match bubble.who {
-                Who::User => USER_BUBBLE,
-                Who::Bot => BOT_BUBBLE,
-            };
-            canvas.round_rect(x, y, width, bubble.height, 9, fill);
-            if bubble.who == Who::Bot {
-                canvas.round_rect(x, y, 3, bubble.height, 2, TOP_LIGHT);
-            }
-            let name = match bubble.who {
-                Who::User => "You",
-                Who::Bot => "Maya",
-            };
-            let name_color = match bubble.who {
-                Who::User => draw::rgba(205, 226, 255, 220),
-                Who::Bot => TOP_LIGHT,
-            };
-            canvas.text(name, x + 12, y + 6, 1, name_color);
-            for (index, line) in bubble.lines.iter().enumerate() {
-                let line_y = y + 22 + index as i32 * line_h;
-                if line_y >= rect.y + 6 && line_y + line_h <= rect.y + rect.h - 4 {
-                    canvas.fit_text(line, x + 12, line_y, width - 20, scale, draw::TEXT);
-                }
+        let bubble_y = y + LABEL_H;
+        let visible = bubble_y + bubble.height > rect.y - 2 && bubble_y < rect.y + rect.h + 2;
+        if visible {
+            if bubble.typing {
+                draw_typing(canvas, state, rect, bubble_y, y);
+            } else {
+                draw_bubble(canvas, rect, bubble, y, bubble_y);
             }
         }
-        y += bubble.height + 10;
+        y += LABEL_H + bubble.height + ITEM_GAP;
     }
+    canvas.set_clip(None);
     if overflow > 0 {
-        let track_h = rect.h - 24;
-        let thumb_h = (track_h * (rect.h - 16) / total.max(1)).max(24);
-        let travel = track_h - thumb_h;
-        let thumb_y = rect.y + 12 + travel - scroll * travel / overflow.max(1);
-        canvas.round_rect(
-            rect.x + rect.w - 7,
-            rect.y + 12,
+        let track_x = rect.x + rect.w - 6;
+        let track_y = rect.y + 10;
+        let track_h = rect.h - 20;
+        let thumb_h = (track_h * inner / total.max(1)).clamp(28, track_h.max(1));
+        let travel = (track_h - thumb_h).max(0);
+        let thumb_y = track_y + travel - scroll * travel / overflow.max(1);
+        canvas.rounded(
+            track_x,
+            track_y,
             4,
             track_h,
             2,
-            draw::BORDER,
+            with_alpha(CARD_BORDER, 150),
         );
-        canvas.round_rect(rect.x + rect.w - 7, thumb_y, 4, thumb_h, 2, TOP);
+        canvas.rounded(track_x, thumb_y, 4, thumb_h, 2, with_alpha(ACCENT, 210));
     }
 }
 
 fn draw_input(canvas: &mut Canvas, state: &AppState, l: &Layout) {
-    let mut text = state.input.clone();
-    let blink = state.tick % 28 < 14;
-    if state.input.is_empty() {
-        let placeholder = "Type a message...";
-        canvas.text(placeholder, l.input.x + 14, l.input.y + 14, 2, draw::MUTED);
-        if blink {
-            canvas.text(
-                "|",
-                l.input.x + 14 + Canvas::text_width(placeholder, 2),
-                l.input.y + 14,
-                2,
-                draw::TEXT,
-            );
-        }
+    let hovering = matches!(state.hover, Hit::Input | Hit::Send);
+    let border = if hovering {
+        with_alpha(ACCENT, 170)
     } else {
-        if blink {
-            text.push('|');
-        }
-        canvas.fit_text(
-            &text,
-            l.input.x + 14,
-            l.input.y + 14,
-            l.input.w - 28,
-            2,
-            draw::TEXT,
-        );
-    }
-    let send_color = if state.hover == Hit::Send {
-        draw::rgba(72, 205, 196, 255)
-    } else {
-        TOP
+        CARD_BORDER
     };
-    canvas.round_rect(
-        l.send.x,
-        l.send.y + 3,
-        l.send.w,
-        l.send.h,
-        9,
-        draw::rgba(20, 70, 80, 140),
-    );
-    canvas.round_rect(l.send.x, l.send.y, l.send.w, l.send.h, 9, send_color);
-    centered_text(canvas, "Send", l.send, 2, draw::TEXT, l.send.y + 9);
-    centered_text(
-        canvas,
-        "Enter",
-        l.send,
-        1,
-        draw::rgba(230, 250, 250, 190),
-        l.send.y + 30,
-    );
+    framed(canvas, l.input, 12, border, FIELD);
+    let blink = state.tick % 28 < 14;
+    let text_y = text_center_y(l.input, BODY_SCALE);
+    let max_text = (l.input.w - 34).max(20);
+    let text = if state.input.is_empty() {
+        "Message Maya...".to_string()
+    } else {
+        tail_text(&state.input, max_text, BODY_SCALE)
+    };
+    let color = if state.input.is_empty() {
+        draw::MUTED
+    } else {
+        draw::TEXT
+    };
+    canvas.text(&text, l.input.x + 16, text_y, BODY_SCALE, color);
+    if blink {
+        let caret_x = l.input.x + 19 + Canvas::text_width(&text, BODY_SCALE);
+        if caret_x < l.input.x + l.input.w - 12 {
+            canvas.rounded(caret_x, l.input.y + 15, 2, 18, 1, ACCENT);
+        }
+    }
+    let enabled = !state.input.trim().is_empty();
+    let send_hover = state.hover == Hit::Send;
+    let (top, bottom, ink) = if !enabled {
+        (
+            draw::rgba(30, 52, 74, 255),
+            draw::rgba(23, 41, 61, 255),
+            with_alpha(draw::MUTED, 190),
+        )
+    } else if send_hover {
+        (
+            draw::rgba(110, 231, 213, 255),
+            draw::rgba(45, 212, 191, 255),
+            draw::rgba(5, 26, 32, 255),
+        )
+    } else {
+        (
+            ACCENT,
+            draw::rgba(20, 184, 166, 255),
+            draw::rgba(5, 26, 32, 255),
+        )
+    };
+    canvas.rounded_shaded(l.send.x, l.send.y, l.send.w, l.send.h, 12, (top, bottom));
+    centered_in(canvas, "Send", l.send, 2, ink);
 }
 
 fn draw_right(canvas: &mut Canvas, state: &AppState, l: &Layout) {
-    canvas.text("COMPANION", l.right.x + 18, l.right.y + 16, 2, draw::MUTED);
-    canvas.text("Maya", l.right.x + 18, l.right.y + 40, 3, draw::TEXT);
-    canvas.round_rect(
-        l.right.x + 102,
-        l.right.y + 44,
-        58,
-        20,
-        6,
-        draw::rgba(47, 166, 166, 45),
+    let right = l.right;
+    canvas.text("COMPANION", right.x + 20, right.y + 18, 1, draw::MUTED);
+    canvas.text("Maya", right.x + 20, right.y + 34, 3, draw::TEXT);
+    let name_w = Canvas::text_width("Maya", 3);
+    let chip = Rect {
+        x: right.x + 20 + name_w + 12,
+        y: right.y + 32,
+        w: 56,
+        h: 22,
+    };
+    framed(
+        canvas,
+        chip,
+        11,
+        with_alpha(ACCENT, 38),
+        with_alpha(ACCENT, 16),
     );
-    canvas.text("LOCAL", l.right.x + 112, l.right.y + 47, 1, TOP_LIGHT);
-    let status = if state.is_thinking() {
-        "Thinking"
+    centered_in(canvas, "LOCAL", chip, 1, ACCENT);
+    let (status, dot) = if state.is_thinking() {
+        ("Thinking", PINK)
     } else if state.speaking {
-        "Speaking"
+        ("Speaking", ACCENT_BLUE)
     } else {
-        "Online"
+        ("Online", SUCCESS)
     };
-    let dot_color = if state.is_thinking() {
-        PINK
+    let pulse = if state.is_thinking() && (state.tick / 8).is_multiple_of(2) {
+        150
     } else {
-        draw::rgba(47, 208, 123, 255)
+        255
     };
-    canvas.ellipse(l.right.x + l.right.w - 74, l.right.y + 26, 5, 5, dot_color);
-    canvas.text(
-        status,
-        l.right.x + l.right.w - 62,
-        l.right.y + 20,
-        1,
-        draw::MUTED,
-    );
-    canvas.line(
-        l.right.x + 18,
-        l.right.y + 76,
-        l.right.x + l.right.w - 18,
-        l.right.y + 76,
-        1,
-        draw::BORDER,
-    );
-    let bar_y = bar_y(l);
+    let status_w = Canvas::text_width(status, 1);
+    let sx = right.x + right.w - 20 - status_w;
+    canvas.text(status, sx, right.y + 26, 1, draw::MUTED);
+    canvas.rounded(sx - 14, right.y + 29, 7, 7, 3, with_alpha(dot, pulse));
     let stage = stage_rect(l);
     state.avatar_cache.draw(
         canvas,
@@ -932,29 +1194,31 @@ fn draw_right(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         state.speaking || state.is_thinking(),
         state.tick,
     );
-    canvas.ellipse(l.right.x + 20, bar_y + 7, 5, 5, state.emotion.color());
-    canvas.text("Mood", l.right.x + 32, bar_y, 2, draw::TEXT);
+    let by = bar_y(l);
+    let inner_x = right.x + 20;
+    let inner_w = right.w - 40;
+    canvas.text("MOOD", inner_x, by, 1, draw::MUTED);
+    let label = state.emotion.label();
+    let label_w = Canvas::text_width(label, 2);
     canvas.text(
-        state.emotion.label(),
-        l.right.x + l.right.w - 20 - Canvas::text_width(state.emotion.label(), 2),
-        bar_y,
+        label,
+        inner_x + inner_w - label_w,
+        by - 4,
         2,
         state.emotion.color(),
     );
+    let gap = 8;
+    let segment = ((inner_w - gap * 4) / 5).max(1);
     for slot in 0..5 {
-        let x = l.right.x + 20 + slot * 38;
+        let x = inner_x + slot * (segment + gap);
         let active = slot < state.emotion.level();
-        canvas.round_rect(
+        canvas.rounded(
             x,
-            bar_y + 28,
-            30,
-            5,
-            2,
-            if active {
-                state.emotion.color()
-            } else {
-                draw::BORDER
-            },
+            by + 24,
+            segment,
+            6,
+            3,
+            if active { state.emotion.color() } else { TRACK },
         );
     }
 }
@@ -1001,8 +1265,8 @@ mod tests {
     #[test]
     fn layout_gives_chat_two_thirds_of_the_width() {
         let l = layout(WINDOW_WIDTH as i32, WINDOW_HEIGHT as i32);
-        assert!(l.transcript.w + 24 > l.right.w * 2 - 4);
-        assert!(l.transcript.w + 24 < l.right.w * 2 + 4);
+        let ratio = l.chat.w as f32 / (l.chat.w + l.right.w) as f32;
+        assert!((ratio - 2.0 / 3.0).abs() < 0.01);
         assert!(l.transcript.y > l.header.y);
         assert!(l.input.y > l.transcript.y);
     }
@@ -1068,6 +1332,9 @@ mod tests {
     #[test]
     fn render_fills_canvas_without_panicking() {
         let mut state = state();
+        let mut empty = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
+        render(&mut empty, &state);
+        assert!(empty.pixels.iter().any(|pixel| *pixel != 0));
         state.messages.push(Message {
             who: Who::User,
             text: "Hello, how are you today?".to_string(),

@@ -12,7 +12,7 @@
     "thinking"
   ],
   "default_target_rows": 1000,
-  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key is enabled (same rule as english/).",
+  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key is enabled (same rule as english/). New rows need tests in at least 20 percent of a batch of 5 or more, and FFI or unsafe is allowed only in ffi_allowed_categories, with a SAFETY comment and a #[test] that the tests gate runs.",
   "rules": {
     "assistant_words_min": 8,
     "assistant_words_max": 60,
@@ -38,8 +38,24 @@
     "batch_max_single_sentence_share": 0.80,
     "batch_min_long_reply_share": 0.0,
     "batch_long_reply_words": 45,
+    "batch_min_test_share": 0.20,
     "batch_max_fragment_user_share": 0.10,
-    "batch_max_main_only_share": 0.50
+    "batch_max_main_only_share": 0.50,
+    "ffi_requires_tests": true,
+    "ffi_allowed_categories": [
+      "unsafe_foundation",
+      "concepts",
+      "ui_widget_tree",
+      "ui_layout",
+      "ui_events",
+      "ui_focus_and_keyboard",
+      "ui_rendering",
+      "ui_window_chrome",
+      "ui_accessibility",
+      "ui_tray_and_startup",
+      "ui_settings_and_persistence",
+      "ui_updates_and_packaging"
+    ]
   },
   "groups": [
     {
@@ -1472,6 +1488,96 @@
       "target_rows": 1000,
       "description": "Building macro_rules! with intent: fragment kinds, repetition, hygiene, helper macros, and an error arm that names the bad input.",
       "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "ui_widget_tree",
+      "file": "ui_widget_tree.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "A portable widget hierarchy: parent and child ownership, ids and lookup, invalidation up the tree, and attaching a handler to a widget on macOS, Linux and Windows.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "ui_layout",
+      "file": "ui_layout.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Measuring and placing UI: constraints, row and column stacks, min and max sizes, DPI scaling, overflow, and why a layout pass is separate from a paint pass.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "ui_events",
+      "file": "ui_events.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "The event loop and dispatch: hit testing, capture and bubble phases, pointer and keyboard events, coalescing, and connecting an event to a function.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "ui_focus_and_keyboard",
+      "file": "ui_focus_and_keyboard.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Keyboard-first UI: focus order and traps, shortcuts, mnemonics, text input and IME, caret and selection, and the platform differences between Command, Control and Alt.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "ui_rendering",
+      "file": "ui_rendering.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Drawing the UI: a retained or immediate paint model, damage rectangles, double buffering, text measurement, clipping, and the platform surface boundary.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "ui_window_chrome",
+      "file": "ui_window_chrome.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Window behavior around the content: a custom title bar, drag and resize regions, minimize and maximize state, close interception, multi-monitor placement, and macOS, Linux and Windows differences.",
+      "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "ui_accessibility",
+      "file": "ui_accessibility.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "An accessible UI tree: roles, names and values, focus and announcements, keyboard-only paths, and the platform bridges to VoiceOver, AT-SPI and UI Automation.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "ui_tray_and_startup",
+      "file": "ui_tray_and_startup.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Living outside the window: system tray and menu-bar icons, background mode, launch at login on macOS, Linux and Windows, single-instance handoff, and quit versus hide.",
+      "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "ui_settings_and_persistence",
+      "file": "ui_settings_and_persistence.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Remembering UI state: per-platform config paths, defaults and migrations, theme and layout persistence, atomic saves, and what to do when the saved file is corrupt.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "ui_updates_and_packaging",
+      "file": "ui_updates_and_packaging.jsonl",
+      "group": "programs_patterns",
+      "weight": 1.1,
+      "target_rows": 1000,
+      "description": "Shipping a UI app: update check and staged rollout, signature and rollback checks, the platform packaging boundary on macOS, Linux and Windows, and the in-app update prompt.",
+      "intents": ["explain", "example", "compare"]
     }
   ]
 }

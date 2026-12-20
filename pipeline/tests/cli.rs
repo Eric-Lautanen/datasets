@@ -652,6 +652,243 @@ fn template_batch_quota_caps_the_so_frame_and_fragments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Rust-lane fixture for the UI categories: FFI allowed in one
+/// category, a 20% batch floor for examples with tests, and the same
+/// code law the corpus uses.
+const CATEGORIES_UI: &str = r#"{
+  "version": 1,
+  "domain": "ui fixture",
+  "voice": "agents.md",
+  "id_prefix": "rs",
+  "row_schema": ["id", "category", "intent", "difficulty", "turns"],
+  "default_target_rows": 20,
+  "notes": "ui fixture",
+  "rules": {
+    "assistant_words_min": 8, "assistant_words_max": 60,
+    "user_words_max": 60, "max_chars_per_turn": 6000, "max_turns": 10,
+    "dedup_at_append": true, "shingle_size": 3, "dedup_scope": "corpus",
+    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
+    "ban_is_frame_default": false, "fence_required": true, "std_only": true,
+    "skeleton_similarity": 0.60, "block_skeleton_similarity": 0.80,
+    "batch_max_so_share": 0.25, "batch_max_article_opener_share": 0.25,
+    "batch_max_single_sentence_share": 0.80, "batch_max_main_only_share": 0.50,
+    "batch_min_long_reply_share": 0.0, "batch_long_reply_words": 45,
+    "batch_max_fragment_user_share": 0.10,
+    "batch_min_test_share": 0.20, "ffi_requires_tests": true,
+    "ffi_allowed_categories": ["unsafe_foundation", "ui_widget_tree"]
+  },
+  "groups": [{"name": "ui", "weight": 1.1, "description": "ui work"}],
+  "categories": [
+    {"name": "ui_widget_tree", "file": "ui_widget_tree.jsonl", "group": "ui", "weight": 1.1,
+     "target_rows": 20, "description": "widgets", "intents": ["explain", "example"]},
+    {"name": "plain", "file": "plain.jsonl", "group": "ui", "weight": 1.1,
+     "target_rows": 20, "description": "plain code", "intents": ["explain", "example"]}
+  ]
+}"#;
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Build a batch of rust-fence rows: (user turn, reply prose, code).
+fn ui_batch(rows: &[(&str, &str, &str)]) -> String {
+    let mut out = String::from("[\n");
+    for (i, (user, prose, code)) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        let text = format!("{prose}\n```rust\n{code}```");
+        out.push_str(&format!(
+            "  {{\"intent\":\"explain\",\"difficulty\":\"medium\",\"turns\":[{{\"role\":\"user\",\"text\":\"{}\"}},{{\"role\":\"assistant\",\"text\":\"{}\"}}]}}",
+            json_escape(user),
+            json_escape(&text)
+        ));
+    }
+    out.push_str("]\n");
+    out
+}
+
+const CODE_LABEL_PASS: &str = "pub fn label(id: u32) -> String {\n    format!(\"w{id}\")\n}\n\n#[test]\nfn checks_label() {\n    assert_eq!(label(2), \"w2\");\n}\n";
+const CODE_LABEL_FAIL: &str = "pub fn label(id: u32) -> String {\n    format!(\"w{id}\")\n}\n\n#[test]\nfn checks_label() {\n    assert_eq!(label(2), \"w3\");\n}\n";
+const CODE_AREA: &str = "pub fn area(w: u32, h: u32) -> u32 {\n    w * h\n}\n";
+const CODE_NODE: &str = "pub struct Node {\n    id: u32,\n}\n\nimpl Node {\n    pub fn new(id: u32) -> Self {\n        Self { id }\n    }\n\n    pub fn id(&self) -> u32 {\n        self.id\n    }\n}\n";
+const CODE_TOTAL: &str = "pub fn total(v: &[u32]) -> u32 {\n    v.iter().sum()\n}\n";
+const CODE_PRINT: &str = "fn main() {\n    println!(\"ok\");\n}\n";
+
+const UI_ROWS: &[(&str, &str, &str)] = &[
+    (
+        "how do I turn a widget id into a label?",
+        "format the id into a short label, and each widget keeps its own name.",
+        CODE_LABEL_PASS,
+    ),
+    (
+        "why does the rectangle area need both sizes?",
+        "multiply width by height to get the area of one rectangle in pixels.",
+        CODE_AREA,
+    ),
+    (
+        "where should the widget id live?",
+        "keep the id inside a Node value. the getter reads it back without a copy.",
+        CODE_NODE,
+    ),
+    (
+        "can I sum the borrowed slice in one call?",
+        "sum every value in the borrowed slice and return one total for the caller.",
+        CODE_TOTAL,
+    ),
+    (
+        "what does the demo print at startup?",
+        "print one line when the program starts, and stop right after it.",
+        CODE_PRINT,
+    ),
+];
+
+#[test]
+fn check_rust_runs_existing_tests() {
+    let dir = temp_project("rusttests");
+    write(&dir.join("good.rs"), CODE_LABEL_PASS);
+    write(&dir.join("bad.rs"), CODE_LABEL_FAIL);
+    let (code, out) = run(&dir, &["check-rust", "good.rs"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 with tests"), "{out}");
+    let (code, out) = run(&dir, &["check-rust", "bad.rs"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("test harness"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn add_requires_a_share_of_tested_examples_and_runs_the_tests() {
+    let dir = temp_project("batchtests");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES_UI);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+
+    // Five rows, none with a #[test]: the whole batch is refused.
+    let no_tests: Vec<(&str, &str, &str)> = UI_ROWS
+        .iter()
+        .map(|(u, p, _)| (*u, *p, CODE_AREA))
+        .collect();
+    write(&dir.join("batch.json"), &ui_batch(&no_tests));
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "ui_widget_tree",
+            "--rows",
+            "batch.json",
+        ],
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("refusing batch"), "{out}");
+    assert!(out.contains("carry a #[test]"), "{out}");
+    assert!(
+        std::fs::read_to_string(english.join("ui_widget_tree.jsonl"))
+            .expect("read")
+            .is_empty()
+    );
+
+    // One row carries a failing test: the floor is met, but the tests
+    // gate refuses that row and names the gate; the other four land.
+    let mut failing = UI_ROWS.to_vec();
+    failing[0].2 = CODE_LABEL_FAIL;
+    write(&dir.join("batch.json"), &ui_batch(&failing));
+    let (code, out) = run(
+        &dir,
+        &[
+            "add",
+            "--category",
+            "ui_widget_tree",
+            "--rows",
+            "batch.json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 4 row(s)"), "{out}");
+    assert!(out.contains("tests gate"), "{out}");
+    let (code, out) = run(&dir, &["validate"]);
+    assert_eq!(code, 0, "{out}");
+
+    // The passing test row lands on its own (batch of one: no floor).
+    write(&dir.join("one.json"), &ui_batch(&[UI_ROWS[0]]));
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "ui_widget_tree", "--rows", "one.json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 1 row(s)"), "{out}");
+    let (code, out) = run(&dir, &["check-rust", "data/english/ui_widget_tree.jsonl"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 with tests"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ffi_rows_need_an_allowed_category_safety_comment_and_tests() {
+    let dir = temp_project("ffigate");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES_UI);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    let user = "does the platform call need a safety note?";
+    let prose =
+        "keep the platform call behind one module and state the invariant in a safety comment.";
+    const FFI_SAFE: &str = "// SAFETY: abs accepts every i32 on this platform.\nunsafe extern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\npub fn magnitude(v: i32) -> i32 {\n    unsafe { abs(v) }\n}\n\n#[test]\nfn checks_magnitude() {\n    assert_eq!(magnitude(-3), 3);\n}\n";
+    const FFI_NO_SAFETY: &str = "unsafe extern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\npub fn magnitude(v: i32) -> i32 {\n    unsafe { abs(v) }\n}\n\n#[test]\nfn checks_magnitude() {\n    assert_eq!(magnitude(-3), 3);\n}\n";
+    const FFI_NO_TEST: &str = "// SAFETY: abs accepts every i32 on this platform.\nunsafe extern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\npub fn magnitude(v: i32) -> i32 {\n    unsafe { abs(v) }\n}\n";
+
+    // Outside the allow list, even a clean FFI row is refused.
+    write(&dir.join("one.json"), &ui_batch(&[(user, prose, FFI_SAFE)]));
+    let (code, out) = run(&dir, &["add", "--category", "plain", "--rows", "one.json"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ffi_out_of_category"), "{out}");
+
+    // Inside it, a SAFETY comment and a #[test] are both required.
+    write(
+        &dir.join("one.json"),
+        &ui_batch(&[(user, prose, FFI_NO_SAFETY)]),
+    );
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "ui_widget_tree", "--rows", "one.json"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("unsafe_without_safety"), "{out}");
+    write(
+        &dir.join("one.json"),
+        &ui_batch(&[(user, prose, FFI_NO_TEST)]),
+    );
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "ui_widget_tree", "--rows", "one.json"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ffi_without_tests"), "{out}");
+
+    // With both, the row lands and its test runs on the way in.
+    write(&dir.join("one.json"), &ui_batch(&[(user, prose, FFI_SAFE)]));
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "ui_widget_tree", "--rows", "one.json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 1 row(s)"), "{out}");
+    let (code, out) = run(&dir, &["check-rust", "data/english/ui_widget_tree.jsonl"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 with tests"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn target_cap_fills_to_target_and_refuses_more() {
     let dir = temp_project("targetcap");

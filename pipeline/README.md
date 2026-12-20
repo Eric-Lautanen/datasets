@@ -83,11 +83,11 @@ to find one that is still short), and inside a batch the rows past
 `remaining` are skipped with `target_reached`. The door does not read
 `weight`; weight only orders `next` and `atlas`.
 
-Per row, in order: shape/style law → target remaining → Rust gate →
-exact-duplicate check → near-duplicate check against the whole corpus
-and the batch (`similarity > rules.near_dup_similarity`, 0.45 ↔
-Jaccard distance ≥ 0.60) → template gates → batch-shape quota. Dedup
-happens here, at append time — never deferred to training. An inverted
+Per row, in order: shape/style law → target remaining → FFI law →
+Rust gate → exact-duplicate check → near-duplicate check against the
+whole corpus and the batch (`similarity > rules.near_dup_similarity`,
+0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
+Dedup happens here, at append time — never deferred to training. An inverted
 index (shingle → row ids) is built once per run and kept across appends
 in the run, so a candidate is compared only against rows sharing a
 shingle; the index grows with each accepted row, and a rejected pair
@@ -98,11 +98,14 @@ batches are never split or rerouted. Every fenced Rust block in a row
 the row's edition, and pass `cargo clippy -- -D warnings` before the row
 lands; one gate holds the shared clippy cache lock for the whole batch,
 and a failing block skips its row with the turn and block number named.
-So append is the only place code is checked: no later step compiles the
-corpus. `check-rust` stays for ad-hoc runs over files and for direct
-curation patches, which bypass the door. A lock file in the temp dir
-(stale after 120 s; never inside `data/english/`, which holds no extra
-files) serializes writers. `add` refuses to run over a corpus that
+**The tests gate**: when a block declares `#[test]`, the same gate
+compiles it with `rustc --test -D warnings` and runs the harness under a
+30 s cap, so a failing, hanging, or non-compiling test skips its row as
+`tests gate: ...`. So append is the only place code is checked: no later
+step compiles the corpus. `check-rust` stays for ad-hoc runs over files
+and for direct curation patches, which bypass the door. A lock file in
+the temp dir (stale after 120 s; never inside `data/english/`, which
+holds no extra files) serializes writers. `add` refuses to run over a corpus that
 `validate` would fail — fix the corpus first, never dilute.
 `--dry-run` runs every gate and writes nothing.
 
@@ -128,15 +131,34 @@ driven by `rules` in `categories.json`:
   with fewer than `batch_min_long_reply_share` replies of at least
   `batch_long_reply_words` prose words is refused whole before the row
   loop. Nothing is consumed when a row is refused.
+- `tests floor`: a batch of 5 or more rows must carry at least
+  `ceil(batch_min_test_share * n)` rows whose Rust block declares a
+  `#[test]` (0.20 in `data/rust`). The shortfall refuses the whole batch
+  before the row loop, like `min_long_shortfall`; every declared test
+  then has to pass the tests gate.
+- `ffi law`: when `rules.ffi_allowed_categories` is non-empty, a new row
+  whose block uses `unsafe` or `extern` is allowed only in those
+  categories (`ffi_out_of_category`), every such block needs a
+  `// SAFETY:` comment (`unsafe_without_safety`), and when
+  `rules.ffi_requires_tests` is on the row needs a `#[test]`
+  (`ffi_without_tests`). Landed rows keep their old law: these are
+  append-time gates, not corpus-wide `validate` errors.
 - A user turn with no `?`, led by `a/an/the`, and with no verb from the
   closed fragment list in its first eight words is a topic label, not a
   message: refused as `user_turn_fragment`.
 
+Keyword detection (`block_has_tests`, `block_has_ffi`,
+`block_has_safety_comment` in `rust_check.rs`) strips comments, strings
+and char literals first, so a printed `"deny unsafe"` or a doc-comment
+`/// #[test]` is words, not a keyword or an attribute. The FFI and tests
+laws live in `categories.json` `rules`, like every other limit.
+
 `check-template` is the read-only counterpart: it prints each
 category's `so%`, article-opener%, single-sentence%, long-reply%,
-fragment%, `main_only`% and exact reply-skeleton duplicate%, flags every
-ceiling the current corpus exceeds, and exits 1 if any do. It reports
-the old corpus as it is; the gates above only judge new rows.
+fragment%, `main_only`%, `test`% and exact reply-skeleton duplicate%,
+flags every ceiling (and the tested-example floor) the current corpus
+exceeds, and exits 1 if any do. It reports the old corpus as it is; the
+gates above only judge new rows.
 
 **The exe must be as new as its source.** Before it reads a row, `add`
 compares the running binary's time with the newest file that can change
@@ -278,13 +300,15 @@ flag is the only tool here that executes a snippet.
 (`rustfmt --edition 2021 --check`) and compile under
 `rustc -D warnings`. With `--clippy` each snippet also passes
 `cargo clippy` with warnings denied in a shared scratch crate
-(library snippets clippy as the lib target). With `--run` bin
-snippets are executed under a wall-clock timeout
-(`--run-timeout N`, default 10s): exit 0 passes, nonzero or timeout
+(library snippets clippy as the lib target). Snippets that declare a
+`#[test]` are always compiled as a `rustc --test` harness and run
+under `--run-timeout N` (default 10s); the summary reports how many
+units carried tests. With `--run` bin snippets are also executed
+under that same wall-clock timeout: exit 0 passes, nonzero or timeout
 fails — a recovered panic that still exits 0 passes. Snippets must
 be complete units — a `fn main` program or library-style block — so
 examples authors land in the rust corpus are held to the same
-strictness as crate code.
+strictness as crate code. `add` uses the same tests gate on the way in.
 
 `gate` is the house gate for this crate and any future crate code:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
@@ -355,7 +379,8 @@ v1 done: validate/add/init/status/next/atlas/check-rust/check-voice/
 check-template/gate, unit + CLI tests green under `cargo test`. The
 append door also caps categories at `target_rows` and refuses template
 frames (reply skeleton, Rust block skeleton, batch-shape quotas, user
-fragments) as described above. Multi-dataset:
+fragments, tested-example floor, FFI/unsafe law) and runs the tests gate
+for examples with `#[test]`, as described above. Multi-dataset:
 `id_prefix`, `fence_required`, `std_only`, and the code-field rules
 all come from each dataset's `categories.json` (the data/english
 defaults). The optional `thinking` key validates only when

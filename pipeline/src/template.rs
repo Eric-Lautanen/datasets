@@ -263,6 +263,27 @@ pub fn rust_block(text: &str) -> Option<&str> {
     None
 }
 
+/// Every fenced `rust` block in a text, in order. The shape detectors
+/// read all of them: a row may put its `#[test]` in a later turn.
+pub fn rust_blocks(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut offset = 0usize;
+    let mut start: Option<usize> = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(s) = start {
+            if trimmed == "```" {
+                out.push(&text[s..offset]);
+                start = None;
+            }
+        } else if trimmed.starts_with("```rust") || trimmed.starts_with("```rs") {
+            start = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    out
+}
+
 /// The code block of a row: the `code` field when present, else the
 /// first fenced Rust block in the turns.
 pub fn row_block<'a>(turns: &'a [(String, String)], code: Option<&'a str>) -> Option<&'a str> {
@@ -339,6 +360,21 @@ pub fn block_is_main_only(block: &str) -> bool {
     has_main && fn_count == 1
 }
 
+/// All Rust blocks a row carries: the code field (when present) and
+/// every fenced block in every turn.
+pub fn row_all_blocks<'a>(turns: &'a [(String, String)], code: Option<&'a str>) -> Vec<&'a str> {
+    let mut blocks: Vec<&str> = Vec::new();
+    if let Some(c) = code {
+        if !c.trim().is_empty() {
+            blocks.push(c);
+        }
+    }
+    for (_, text) in turns {
+        blocks.extend(rust_blocks(text));
+    }
+    blocks
+}
+
 /// Per-row shape the batch quotas and the report read.
 #[derive(Debug, Clone, Default)]
 pub struct RowShape {
@@ -348,6 +384,8 @@ pub struct RowShape {
     pub fragment_user: bool,
     pub main_only: bool,
     pub long: bool,
+    pub has_tests: bool,
+    pub has_ffi: bool,
 }
 
 /// Measure one row. Reply features come from the last assistant turn
@@ -366,6 +404,7 @@ pub fn row_shape(turns: &[(String, String)], code: Option<&str>, long_words: usi
         .map(|(_, text)| text.as_str())
         .unwrap_or("");
     let prose_words = reply_words(last_assistant);
+    let blocks = row_all_blocks(turns, code);
     RowShape {
         sentences: sentence_count(last_assistant),
         so: has_so_connective(last_assistant),
@@ -373,6 +412,8 @@ pub fn row_shape(turns: &[(String, String)], code: Option<&str>, long_words: usi
         fragment_user: is_user_fragment(first_user),
         main_only: row_block(turns, code).is_some_and(block_is_main_only),
         long: prose_words >= long_words,
+        has_tests: blocks.iter().any(|b| crate::rust_check::block_has_tests(b)),
+        has_ffi: blocks.iter().any(|b| crate::rust_check::block_has_ffi(b)),
     }
 }
 
@@ -455,6 +496,23 @@ impl BatchBudget {
         }
         Ok(())
     }
+}
+
+/// Batch-level minimum for examples with tests: returns the refusal
+/// message when a batch of 5 or more rows carries too few rows whose
+/// Rust block declares a `#[test]`. A zero share keeps the floor off.
+pub fn min_test_shortfall(n: usize, test_count: usize, rules: &Rules) -> Option<String> {
+    if n < 5 || rules.batch_min_test_share <= 0.0 {
+        return None;
+    }
+    let need = (rules.batch_min_test_share * n as f64).ceil() as usize;
+    if test_count >= need {
+        return None;
+    }
+    Some(format!(
+        "refusing batch: {test_count} of {n} rows carry a #[test] in the example (need at least {need}, {:.0}% of the batch)",
+        rules.batch_min_test_share * 100.0
+    ))
 }
 
 /// Batch-level minimum for long replies: returns the refusal message
@@ -635,5 +693,39 @@ mod tests {
         assert!(shape.article_opener);
         assert!(!shape.fragment_user);
         assert!(!shape.long);
+    }
+
+    #[test]
+    fn row_shape_sees_tests_and_ffi_in_every_block() {
+        let t = turns(
+            "how do I check the widget id lookup?",
+            "look up the id in the map and return the borrowed label for that widget id.\n```rust\npub fn label(id: u32) -> String {\n    format!(\"w{id}\")\n}\n```\n```rust\n#[test]\nfn checks_label() {\n    assert_eq!(label(2), \"w2\");\n}\n```",
+        );
+        let shape = row_shape(&t, None, 45);
+        assert!(shape.has_tests, "{shape:?}");
+        assert!(!shape.has_ffi);
+        assert_eq!(row_all_blocks(&t, None).len(), 2);
+        let ffi = turns(
+            "does the platform call need unsafe?",
+            "keep the platform call behind one module and state the invariant in a safety comment.\n```rust\n// SAFETY: abs accepts every i32.\nunsafe extern \"C\" { fn abs(x: i32) -> i32; }\n```",
+        );
+        let shape = row_shape(&ffi, None, 45);
+        assert!(shape.has_ffi, "{shape:?}");
+        assert!(!shape.has_tests);
+    }
+
+    #[test]
+    fn test_floor_only_applies_to_real_batches() {
+        let rules = Rules::default();
+        assert!(min_test_shortfall(10, 0, &rules).is_none());
+        let rules = Rules {
+            batch_min_test_share: 0.20,
+            ..Rules::default()
+        };
+        assert!(min_test_shortfall(4, 0, &rules).is_none());
+        assert!(min_test_shortfall(5, 0, &rules).is_some());
+        assert!(min_test_shortfall(5, 1, &rules).is_none());
+        assert!(min_test_shortfall(10, 1, &rules).is_some());
+        assert!(min_test_shortfall(10, 2, &rules).is_none());
     }
 }

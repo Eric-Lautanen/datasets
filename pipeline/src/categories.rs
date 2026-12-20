@@ -29,8 +29,11 @@ pub struct Rules {
     pub batch_max_single_sentence_share: f64,
     pub batch_min_long_reply_share: f64,
     pub batch_long_reply_words: i64,
+    pub batch_min_test_share: f64,
     pub batch_max_fragment_user_share: f64,
     pub batch_max_main_only_share: f64,
+    pub ffi_allowed_categories: Vec<String>,
+    pub ffi_requires_tests: bool,
     pub min_rows_for_frame_check: i64,
     pub ban_is_frame_default: bool,
     pub thinking_enabled: bool,
@@ -69,8 +72,11 @@ impl Default for Rules {
             batch_max_single_sentence_share: 0.65,
             batch_min_long_reply_share: 0.0,
             batch_long_reply_words: 45,
+            batch_min_test_share: 0.0,
             batch_max_fragment_user_share: 0.10,
             batch_max_main_only_share: 1.0,
+            ffi_allowed_categories: Vec::new(),
+            ffi_requires_tests: false,
             min_rows_for_frame_check: 10,
             ban_is_frame_default: false,
             thinking_enabled: false,
@@ -308,8 +314,11 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 "batch_max_single_sentence_share",
                 "batch_min_long_reply_share",
                 "batch_long_reply_words",
+                "batch_min_test_share",
                 "batch_max_fragment_user_share",
                 "batch_max_main_only_share",
+                "ffi_allowed_categories",
+                "ffi_requires_tests",
                 "min_rows_for_frame_check",
                 "ban_is_frame_default",
                 "thinking_max_words",
@@ -429,6 +438,12 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             rules.batch_long_reply_words,
             &mut errors,
         );
+        rules.batch_min_test_share = rule_f64(
+            root,
+            "batch_min_test_share",
+            rules.batch_min_test_share,
+            &mut errors,
+        );
         rules.batch_max_fragment_user_share = rule_f64(
             root,
             "batch_max_fragment_user_share",
@@ -462,6 +477,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             "std_only",
             "code_field",
             "code_check_field",
+            "ffi_requires_tests",
         ] {
             if let Some(v) = root.get("rules").and_then(|r| r.get(key)) {
                 match v {
@@ -470,6 +486,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                         "allow_blocks_banned" => rules.allow_blocks_banned = *x,
                         "code_field" => code_field_flag = *x,
                         "code_check_field" => code_check_field_flag = *x,
+                        "ffi_requires_tests" => rules.ffi_requires_tests = *x,
                         _ => rules.std_only = *x,
                     },
                     _ => err(&mut errors, format!("rules: {key} must be a boolean")),
@@ -534,6 +551,27 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                     _ => err(
                         &mut errors,
                         "rules: code_forbidden_crates must be tokens".into(),
+                    ),
+                }
+            }
+        }
+        // Categories allowed to show FFI or unsafe in a Rust block. An
+        // empty list keeps the FFI law off (the English lane).
+        if let Some(names) = root
+            .get("rules")
+            .and_then(|r| r.get("ffi_allowed_categories"))
+            .and_then(Value::as_arr)
+        {
+            for v in names {
+                match v.as_str() {
+                    Some(s)
+                        if is_token(s) && !rules.ffi_allowed_categories.iter().any(|c| c == s) =>
+                    {
+                        rules.ffi_allowed_categories.push(s.to_string())
+                    }
+                    _ => err(
+                        &mut errors,
+                        "rules: ffi_allowed_categories must be unique tokens".into(),
                     ),
                 }
             }
@@ -610,6 +648,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             "batch_min_long_reply_share",
             rules.batch_min_long_reply_share,
         ),
+        ("batch_min_test_share", rules.batch_min_test_share),
         (
             "batch_max_fragment_user_share",
             rules.batch_max_fragment_user_share,
@@ -828,6 +867,35 @@ mod tests {
         assert_eq!(cats.rules.assistant_words_min, 8);
         assert_eq!(cats.rules.user_words_max, 40); // default
         assert!(cats.find("greeting").is_some());
+    }
+
+    #[test]
+    fn parses_ffi_and_test_rules() {
+        let v = crate::json::parse(
+            r#"{
+              "version": 1,
+              "row_schema": ["id","category","intent","difficulty","turns"],
+              "default_target_rows": 500,
+              "rules": {
+                "batch_min_test_share": 0.2,
+                "ffi_requires_tests": true,
+                "ffi_allowed_categories": ["unsafe_foundation", "ui_widget_tree"]
+              },
+              "groups": [{"name": "g1", "weight": 1.0, "description": "d"}],
+              "categories": [
+                {"name": "ui_widget_tree", "file": "ui_widget_tree.jsonl", "group": "g1",
+                 "weight": 1.1, "description": "widgets", "intents": ["explain"]}
+              ]
+            }"#,
+        )
+        .expect("fixture parses");
+        let cats = parse(&v).expect("valid");
+        assert_eq!(cats.rules.batch_min_test_share, 0.2);
+        assert!(cats.rules.ffi_requires_tests);
+        assert_eq!(
+            cats.rules.ffi_allowed_categories,
+            vec!["unsafe_foundation", "ui_widget_tree"]
+        );
     }
 
     #[test]

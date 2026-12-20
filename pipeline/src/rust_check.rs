@@ -184,7 +184,149 @@ fn has_main_fn(code: &str) -> bool {
     })
 }
 
+/// Rust code tokens with comments, strings and char literals removed.
+/// Keyword detectors must never fire on prose in a doc example, on a
+/// printed string such as `"deny unsafe"`, or on an old comment: those
+/// are words, not the `unsafe` keyword or a `#[test]` attribute.
+fn code_tokens(code: &str) -> Vec<String> {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw strings: r"...", r#"..."#, r##"..."##.
+        let mut hashes = 0usize;
+        let mut raw = false;
+        if c == 'r' {
+            let mut j = i + 1;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            raw = chars.get(j) == Some(&'"');
+        }
+        if raw {
+            i += 1 + hashes + 1;
+            while i < chars.len() {
+                if chars[i] == '"' {
+                    let mut k = 0usize;
+                    while k < hashes && chars.get(i + 1 + k) == Some(&'#') {
+                        k += 1;
+                    }
+                    if k == hashes {
+                        i += 1 + hashes;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                } else if chars[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            // A char literal closes within a few chars; a lifetime
+            // ('a) has no closing quote and stays as punctuation.
+            let close = (i + 1..(i + 5).min(chars.len())).find(|&j| chars[j] == '\'');
+            if let Some(j) = close {
+                i = j + 1;
+                continue;
+            }
+            out.push("'".to_string());
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+            continue;
+        }
+        if c.is_ascii_digit() {
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push("#".to_string());
+            continue;
+        }
+        if !c.is_whitespace() {
+            out.push(c.to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// True when the block declares a `#[test]` unit test. Doc-comment
+/// examples and string contents are stripped first, so only real
+/// test attributes count: those are the ones the tests gate can run.
+pub fn block_has_tests(code: &str) -> bool {
+    let tokens = code_tokens(code);
+    tokens
+        .windows(4)
+        .any(|w| w[0] == "#" && w[1] == "[" && w[2] == "test" && w[3] == "]")
+}
+
+/// True when the block uses `unsafe` or declares an `extern` block or
+/// function: the FFI/platform boundary the UI categories may teach.
+pub fn block_has_ffi(code: &str) -> bool {
+    code_tokens(code)
+        .iter()
+        .any(|t| t == "unsafe" || t == "extern")
+}
+
+/// True when a `// SAFETY:` comment states an invariant. Required of
+/// every new FFI or unsafe example that passes the append door.
+pub fn block_has_safety_comment(code: &str) -> bool {
+    code.lines().any(|line| {
+        line.trim_start().strip_prefix("//").is_some_and(|rest| {
+            rest.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("SAFETY:")
+        })
+    })
+}
+
 const COMPILE_TIMEOUT_SECS: u64 = 120;
+/// Wall-clock cap for one test harness, both at append and in check-rust
+/// (where --run-timeout supplies the cap instead).
+const TEST_TIMEOUT_SECS: u64 = 30;
 
 /// Prefix on the clippy-cache contention error, so callers (scrape)
 /// can tell a lock timeout from a real lint failure and retry.
@@ -352,6 +494,80 @@ pub fn check_code_value(code: &str, edition: &str) -> Result<(), String> {
     result
 }
 
+fn test_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "snippet_tests.exe"
+    } else {
+        "snippet_tests"
+    }
+}
+
+/// The tests gate: compile the snippet as a test harness and run it.
+/// `rustc --test -D warnings` builds the harness in place of `main`,
+/// so every `#[test]` in the block must pass and terminate under the
+/// timeout; a failing or hanging test refuses its row. Called only
+/// when `block_has_tests` is true, so code without tests pays nothing.
+pub fn check_tests(code: &str, edition: &str, timeout_secs: u64) -> Result<(), String> {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "datasets-pipeline-tests-{}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let src = dir.join("snippet.rs");
+    let exe = dir.join(test_exe_name());
+    let compile_out = dir.join("rustc.stdout");
+    let compile_err = dir.join("rustc.stderr");
+    let run_out = dir.join("tests.stdout");
+    let run_err = dir.join("tests.stderr");
+    let result = std::fs::write(&src, code)
+        .map_err(|e| format!("cannot write {}: {e}", src.display()))
+        .and_then(|()| {
+            run_timed_file(
+                hermetic(Command::new("rustc"))
+                    .args(["--edition", edition, "--test", "-D", "warnings"])
+                    .arg(&src)
+                    .args(["-o"])
+                    .arg(&exe),
+                COMPILE_TIMEOUT_SECS,
+                "rustc --test",
+                &compile_out,
+                &compile_err,
+            )
+        })
+        .and_then(|status| {
+            if !status.success() {
+                let text = std::fs::read_to_string(&compile_err).unwrap_or_default();
+                return Err(format!(
+                    "rustc --test -D warnings failed:\n{}",
+                    first_lines(&text, 14)
+                ));
+            }
+            run_timed_file(
+                hermetic(Command::new(&exe)).current_dir(&dir),
+                timeout_secs,
+                "test harness",
+                &run_out,
+                &run_err,
+            )
+            .map_err(|e| format!("test: {e}"))
+        })
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                let text = std::fs::read_to_string(&run_out).unwrap_or_default();
+                Err(format!(
+                    "test harness exited with {status}:\n{}",
+                    first_lines(&text, 12)
+                ))
+            }
+        });
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 /// The append-time gate. `pipeline add` holds one of these for the
 /// whole batch, so the clippy cache is locked once per run and every
 /// fenced block is fmt + rustc + clippy clean before its row lands.
@@ -378,10 +594,16 @@ impl CodeGate {
         })
     }
 
-    /// fmt + rustc -D warnings + cargo clippy -D warnings for one block.
+    /// fmt + rustc -D warnings + cargo clippy -D warnings for one block,
+    /// plus the tests gate when the block declares `#[test]` units.
     pub fn gate(&self, code: &str, edition: &str) -> Result<(), String> {
         check_code_value(code, edition)?;
-        clippy_check(code, &self.cache_dir)
+        clippy_check(code, &self.cache_dir)?;
+        if block_has_tests(code) {
+            check_tests(code, edition, TEST_TIMEOUT_SECS)
+                .map_err(|e| format!("tests gate: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Every rust fence in one text must pass the full gate; the error
@@ -561,14 +783,14 @@ fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
     }
 }
 
-/// Returns (checked, failure messages).
+/// Returns (checked, with tests, failure messages).
 pub fn check_paths(
     paths: &[PathBuf],
     edition: &str,
     use_clippy: bool,
     use_run: bool,
     run_timeout: u64,
-) -> Result<(usize, Vec<String>), String> {
+) -> Result<(usize, usize, Vec<String>), String> {
     if !tool_ok("rustfmt") {
         return Err("rustfmt not found on PATH (rustup component rustfmt)".into());
     }
@@ -594,11 +816,23 @@ pub fn check_paths(
     ));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut failures = Vec::new();
+    let mut with_tests = 0usize;
     for (i, t) in targets.iter().enumerate() {
+        let has_tests = block_has_tests(&t.code);
+        if has_tests {
+            with_tests += 1;
+        }
         let result = check_one(t, &dir, i, edition)
             .and_then(|()| match &clippy_ctx {
                 Some((cache_dir, _guard)) => clippy_check(&t.code, cache_dir),
                 None => Ok(()),
+            })
+            .and_then(|()| {
+                if has_tests {
+                    check_tests(&t.code, edition, run_timeout)
+                } else {
+                    Ok(())
+                }
             })
             .and_then(|()| {
                 if use_run && has_main_fn(&t.code) {
@@ -618,7 +852,7 @@ pub fn check_paths(
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    Ok((targets.len(), failures))
+    Ok((targets.len(), with_tests, failures))
 }
 
 #[cfg(test)]
@@ -670,5 +904,43 @@ mod tests {
         assert!(!has_main_fn("/// calls fn main() {"));
         assert!(!has_main_fn("let s = \"fn main()\";"));
         assert!(!has_main_fn("fn helper() {"));
+    }
+
+    #[test]
+    fn detectors_see_code_not_prose_or_strings() {
+        let tested = "pub fn sum(v: &[i32]) -> i32 {\n    v.iter().sum()\n}\n\n#[test]\nfn checks_sum() {\n    assert_eq!(sum(&[1, 2]), 3);\n}\n";
+        assert!(block_has_tests(tested));
+        assert!(!block_has_ffi(tested));
+        // A doc-comment example or a printed string is not a test.
+        assert!(!block_has_tests(
+            "/// #[test]\n/// let x = 1;\npub fn one() -> u32 {\n    1\n}\n"
+        ));
+        assert!(!block_has_tests("fn main() { println!(\"#[test]\"); }\n"));
+        // "deny unsafe" is a string, not the keyword.
+        assert!(!block_has_ffi("fn main() { println!(\"deny unsafe\"); }\n"));
+        assert!(block_has_ffi(
+            "unsafe extern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n"
+        ));
+        assert!(block_has_ffi(
+            "pub fn f() {\n    unsafe { std::ptr::null::<u8>().read(); }\n}\n"
+        ));
+        assert!(block_has_safety_comment(
+            "// SAFETY: abs accepts every i32.\nunsafe extern \"C\" { fn abs(x: i32) -> i32; }\n"
+        ));
+        assert!(!block_has_safety_comment(
+            "unsafe extern \"C\" { fn abs(x: i32) -> i32; }\n"
+        ));
+    }
+
+    #[test]
+    fn tests_gate_runs_passing_and_failing_tests() {
+        if !tools_available() {
+            return;
+        }
+        let good = "pub fn double(n: u32) -> u32 {\n    n * 2\n}\n\n#[test]\nfn checks_double() {\n    assert_eq!(double(3), 6);\n}\n";
+        assert!(check_tests(good, "2021", 30).is_ok());
+        let bad = "pub fn double(n: u32) -> u32 {\n    n * 3\n}\n\n#[test]\nfn checks_double() {\n    assert_eq!(double(3), 6);\n}\n";
+        let err = check_tests(bad, "2021", 30).expect_err("failing test must fail the gate");
+        assert!(err.contains("test harness"), "{err}");
     }
 }

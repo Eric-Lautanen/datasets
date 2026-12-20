@@ -7,18 +7,25 @@ pub type TextRenderFn = fn(&mut Canvas, &str, i32, i32, u32, u32);
 pub static TEXT_RENDERER: OnceLock<TextRenderFn> = OnceLock::new();
 pub static TEXT_MEASURE: OnceLock<fn(&str, u32) -> i32> = OnceLock::new();
 
-pub const BG_TOP: u32 = 0xff060d1a;
-pub const BG_BOTTOM: u32 = 0xff0b1a33;
-pub const PANEL: u32 = 0xff0d1a2c;
-pub const PANEL_ALT: u32 = 0xff11223b;
+pub const BG_TOP: u32 = 0xff050b16;
+pub const BG_BOTTOM: u32 = 0xff0a1730;
+pub const PANEL: u32 = 0xff0c1626;
+pub const PANEL_ALT: u32 = 0xff13243d;
 pub const BORDER: u32 = 0xff1c3657;
-pub const TEXT: u32 = 0xffe8f1ff;
-pub const MUTED: u32 = 0xff7087a5;
-pub const BLUE: u32 = 0xff3d8dff;
-pub const CYAN: u32 = 0xff36d4ff;
+pub const TEXT: u32 = 0xffeaf2ff;
+pub const MUTED: u32 = 0xff7389a8;
+pub const BLUE: u32 = 0xff4a8dff;
+pub const CYAN: u32 = 0xff4fd6ff;
 
 pub fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
-    ((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | blue as u32
+    with_alpha(
+        ((red as u32) << 16) | ((green as u32) << 8) | blue as u32,
+        alpha,
+    )
+}
+
+pub fn with_alpha(color: u32, alpha: u8) -> u32 {
+    (color & 0x00ff_ffff) | ((alpha as u32) << 24)
 }
 
 pub struct Canvas {
@@ -234,38 +241,17 @@ impl Canvas {
         scale: u32,
         color: u32,
     ) -> i32 {
-        let width = Self::text_width(text, scale);
-        if width <= max_width {
-            self.text(text, x, y, scale, color);
-            return width;
-        }
-        if max_width <= 0 {
-            return 0;
-        }
-        let mut bounds: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
-        bounds.push(text.len());
-        let count = bounds.len() - 1;
-        let mut low = 0usize;
-        let mut high = count;
-        while low < high {
-            let mid = (low + high).div_ceil(2);
-            let prefix = &text[..bounds[mid]];
-            let mut candidate = String::with_capacity(prefix.len() + 2);
-            candidate.push_str(prefix);
-            candidate.push_str("..");
-            if Self::text_width(&candidate, scale) <= max_width {
-                low = mid;
-            } else {
-                high = mid - 1;
-            }
-        }
-        let prefix = &text[..bounds[low]];
-        let mut fitted = String::with_capacity(prefix.len() + 2);
-        fitted.push_str(prefix);
-        fitted.push_str("..");
-        let width = Self::text_width(&fitted, scale);
-        self.text(&fitted, x, y, scale, color);
-        width
+        self.fit_ellipsis(
+            text,
+            Fit {
+                x,
+                y,
+                max_width,
+                scale,
+                color,
+                from_end: false,
+            },
+        )
     }
 
     pub fn fit_text_end(
@@ -277,37 +263,62 @@ impl Canvas {
         scale: u32,
         color: u32,
     ) -> i32 {
-        let width = Self::text_width(text, scale);
-        if width <= max_width {
-            self.text(text, x, y, scale, color);
+        self.fit_ellipsis(
+            text,
+            Fit {
+                x,
+                y,
+                max_width,
+                scale,
+                color,
+                from_end: true,
+            },
+        )
+    }
+
+    fn fit_ellipsis(&mut self, text: &str, fit: Fit) -> i32 {
+        let width = Self::text_width(text, fit.scale);
+        if width <= fit.max_width {
+            self.text(text, fit.x, fit.y, fit.scale, fit.color);
             return width;
         }
-        if max_width <= 0 {
+        if fit.max_width <= 0 {
             return 0;
         }
         let mut bounds: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
         bounds.push(text.len());
         let count = bounds.len() - 1;
+        let slice = |amount: usize| {
+            if fit.from_end {
+                &text[bounds[count - amount]..]
+            } else {
+                &text[..bounds[amount]]
+            }
+        };
+        let candidate = |part: &str| {
+            let mut value = String::with_capacity(part.len() + 2);
+            if fit.from_end {
+                value.push_str("..");
+                value.push_str(part);
+            } else {
+                value.push_str(part);
+                value.push_str("..");
+            }
+            value
+        };
         let mut low = 0usize;
         let mut high = count;
         while low < high {
             let mid = (low + high).div_ceil(2);
-            let suffix = &text[bounds[count - mid]..];
-            let mut candidate = String::with_capacity(suffix.len() + 2);
-            candidate.push_str("..");
-            candidate.push_str(suffix);
-            if Self::text_width(&candidate, scale) <= max_width {
+            if Self::text_width(&candidate(slice(mid)), fit.scale) <= fit.max_width {
                 low = mid;
             } else {
                 high = mid - 1;
             }
         }
-        let suffix = &text[bounds[count - low]..];
-        let mut fitted = String::with_capacity(suffix.len() + 2);
-        fitted.push_str("..");
-        fitted.push_str(suffix);
-        let width = Self::text_width(&fitted, scale);
-        self.text(&fitted, x, y, scale, color);
+        let fitted = candidate(slice(low));
+        let width = Self::text_width(&fitted, fit.scale);
+        self.text(&fitted, fit.x, fit.y, fit.scale, fit.color);
         width
     }
 
@@ -491,6 +502,15 @@ fn mix(top: u32, bottom: u32, ratio: f32) -> u32 {
         (a + (b - a) * ratio) as u32
     };
     0xff000000 | (blend_channel(16) << 16) | (blend_channel(8) << 8) | blend_channel(0)
+}
+
+struct Fit {
+    x: i32,
+    y: i32,
+    max_width: i32,
+    scale: u32,
+    color: u32,
+    from_end: bool,
 }
 
 struct Glyph {

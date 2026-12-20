@@ -2,8 +2,10 @@
 
 This folder is the workshop for the Rust `concepts` category. It is **not**
 a dataset folder and not a scratch folder for one-line rows. A concept is a
-complete, runnable app using only the Rust standard library that the operator builds together with an
-agent, verifies by hand, and only then releases into the corpus.
+complete, runnable app with zero crate dependencies: the Rust standard
+library plus direct platform FFI for a graphical UI. The operator builds it
+together with an agent, verifies it by hand, and only then releases it into
+the corpus.
 
 Operator ruling, 2026-12-10: this is the one exception to the hand-written
 row law in `data/rust/agents.md` §3b. Rows in `data/rust/concepts.jsonl`
@@ -23,7 +25,7 @@ from the other categories; depth comes from here.
 
 A concept app is either:
 
-- **with UI** — built from `std` only. A terminal UI uses aligned columns,
+- **with UI** — built without crates. A terminal UI uses aligned columns,
   clear headings, predictable keyboard input and ASCII-safe drawing
   (`+----+`, `|`, `-`). A graphical UI is a real native window: direct
   platform FFI through `extern "C"` declarations, a software-rendered

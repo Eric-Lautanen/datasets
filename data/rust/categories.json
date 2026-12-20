@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "domain": "rust domain for small language models, Rust standard library only, no crates, no dependencies",
+  "domain": "rust domain for small language models: zero-crate Rust, std first with direct platform FFI in the allowed UI and concept categories, no dependencies",
   "voice": "agents.md",
   "id_prefix": "rs",
   "row_schema": [
@@ -87,6 +87,11 @@
       "name": "programs_patterns",
       "weight": 1.1,
       "description": "Whole small programs and reusable shapes built from the rest: parsers, pools, caches, CLI skeletons."
+    },
+    {
+      "name": "llm_systems",
+      "weight": 1.2,
+      "description": "Building and using language models with zero-crate Rust: data packing, tokenizers, compute and shader kernels, training loops, checkpoints, inference, and evaluation."
     }
   ],
   "categories": [
@@ -1578,6 +1583,312 @@
       "target_rows": 1000,
       "description": "Shipping a UI app: update check and staged rollout, signature and rollback checks, the platform packaging boundary on macOS, Linux and Windows, and the in-app update prompt.",
       "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "corpus_packing",
+      "file": "corpus_packing.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Packing chat rows into token streams: bos, sep and eos boundaries, thinking as context or target, and a loss mask that marks only the tokens to learn.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "binary_packed_formats",
+      "file": "binary_packed_formats.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Binary packed datasets: u32 little-endian row lengths, u16 token ids, u8 mask values, split part files under a size cap, and reading older text formats.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "dataset_split_sealing",
+      "file": "dataset_split_sealing.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Sealing a heldout split by content components: shared conversation fingerprints, FNV-1a of the smallest fingerprint, frozen held id files, and why additions never move a row.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "vocabulary_building",
+      "file": "vocabulary_building.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Building a closed vocabulary from train rows only: atom frequencies, printable ASCII singletons, vocab size ladders, exposure and elasticity gates, and the embedding share cap.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "tokenizer_atomization",
+      "file": "tokenizer_atomization.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Splitting text into borrowed atoms, joining a leading space to its word, and encoding and decoding back exactly over printable ASCII and UTF-8 boundaries.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "byte_pair_encoding",
+      "file": "byte_pair_encoding.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Byte pair encoding by hand: counting adjacent pairs, learning merge ranks, applying merges in order, and decoding a token id list back to bytes.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "tensor_layout_by_hand",
+      "file": "tensor_layout_by_hand.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Flat Vec buffers as tensors: shape and stride, row-major indexing, borrowed slices as views, transposes, and bounds checks without a tensor crate.",
+      "intents": ["define", "explain", "example"]
+    },
+    {
+      "name": "matrix_multiply_kernels",
+      "file": "matrix_multiply_kernels.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Matrix multiply as std Rust loops: dot products, tiled blocking, accumulation order, transposed operands, and checking one small result by hand.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "compute_kernels",
+      "file": "compute_kernels.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Elementwise and fused compute kernels over slices: tiling, loop fusion, contiguous traversal, f32 accumulators, and measuring the cost of a shape.",
+      "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "shader_math",
+      "file": "shader_math.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "The math a compute shader does, written as safe std Rust: vector and matrix ops, per-element kernels, reductions, and normalization over a grid of indices.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "shader_source_generation",
+      "file": "shader_source_generation.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Emitting WGSL or GLSL kernel source as text with fmt::Write: bindings, workgroup sizes, generated constant names, and checking the produced string, with no GPU runtime or crate.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "attention_kernels",
+      "file": "attention_kernels.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Scaled dot product attention by hand: score matrices, causal masks, a stable softmax over each row, and streaming one query at a time.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "recurrent_state_kernels",
+      "file": "recurrent_state_kernels.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Recurrent fast-weight state: delta rule updates, decay and write gates, L2 normalized keys, and stepping a small state matrix per token.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "normalization_and_activations",
+      "file": "normalization_and_activations.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "RMSNorm and LayerNorm, SiLU and GELU approximations, L2 normalization, and where the epsilon goes, all over plain f32 slices.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "softmax_and_numerical_stability",
+      "file": "softmax_and_numerical_stability.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Stable softmax with log-sum-exp, subtracting the max, log probabilities, NaN and infinity handling, and spotting a precision loss before it poisons a loss.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "positional_encodings",
+      "file": "positional_encodings.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Position information without a crate: sinusoidal tables, rotary pairs with sin and cos, and why a position offset changes the scores.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "embedding_lookup",
+      "file": "embedding_lookup.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Gather and scatter over an embedding table, tied input and output head, hashed ngram lookups, and sparse gradient updates into one row.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "quantization_by_hand",
+      "file": "quantization_by_hand.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Blockwise int8 scales, quantize and dequantize, packing several low-bit values into one integer, and measuring the error against f32 weights.",
+      "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "backprop_by_hand",
+      "file": "backprop_by_hand.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Reverse-mode gradients over flat buffers: the chain rule for a linear layer and a norm, backward through a recurrence, and a finite-difference gradient check.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "optimizer_steps",
+      "file": "optimizer_steps.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "SGD, momentum and AdamW over flat parameter and moment buffers, weight decay, global gradient clipping, and one step checked on a tiny vector.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "learning_rate_schedules",
+      "file": "learning_rate_schedules.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Warmup plus cosine decay, step decay and a minimum rate, as a pure function of the step index with plain math and no schedule crate.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "loss_functions",
+      "file": "loss_functions.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Cross entropy over a token id, mean squared error, masking the loss to target tokens, and the difference between token-weighted and per-row loss.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "training_loop_core",
+      "file": "training_loop_core.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "The training loop: epochs, steps and batches, forward, backward and step, throughput and wall time lines, metric logging, and stopping on heldout loss.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "parallel_training_workers",
+      "file": "parallel_training_workers.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Parallel workers over batches: scoped threads and an mpsc work queue, owned gradient buffers, and reducing partial gradients in a fixed order.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "memory_arenas_for_training",
+      "file": "memory_arenas_for_training.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Preallocated workspace and parameter buffers, reusing scratch across steps, borrowing disjoint slices, and bounding memory before a run starts.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "checkpoint_serialization",
+      "file": "checkpoint_serialization.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Versioned binary checkpoints: a magic header, shape and vocab metadata, f32 weights, loading older headers, and keeping best and final files.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "deterministic_rng",
+      "file": "deterministic_rng.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Seeded xorshift and LCG generators, shuffling and sampling from a fixed seed, and why std has no random source to lean on.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "autoregressive_inference",
+      "file": "autoregressive_inference.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Step-by-step decoding: prompt packing, one forward pass per token, stopping at eos or a token cap, and chat format versus raw continuation.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "inference_state_cache",
+      "file": "inference_state_cache.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Caching recurrent or key-value state during generation: preallocated per-layer buffers, ring buffers, reuse across steps, and memory bounds for long outputs.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "sampling_and_decoding",
+      "file": "sampling_and_decoding.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Turning logits into a token: greedy, temperature, top-k and top-p, repetition penalty, and seeded sampling with a deterministic generator.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "generation_probe_bench",
+      "file": "generation_probe_bench.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Fixed prompt suites for generation: per-prompt seeds, token caps, reading a probe report, counting empty or degenerate replies, and comparing checkpoints.",
+      "intents": ["explain", "example", "how_to"]
+    },
+    {
+      "name": "evaluation_and_breakdown",
+      "file": "evaluation_and_breakdown.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Heldout loss on packed splits, token-weighted versus macro numbers, per-category and per-domain breakdowns, perplexity, and reading a loss report honestly.",
+      "intents": ["explain", "example", "debug"]
+    },
+    {
+      "name": "model_config_and_shape",
+      "file": "model_config_and_shape.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "Model shape from a config: vocab, depth, width and layers, parameter counts, token-to-parameter sizing, and refusing a shape that does not fit the budget.",
+      "intents": ["explain", "example", "compare"]
+    },
+    {
+      "name": "llm_cli_pipeline",
+      "file": "llm_cli_pipeline.jsonl",
+      "group": "llm_systems",
+      "weight": 1.2,
+      "target_rows": 2000,
+      "description": "A std-only CLI for the whole pipeline: prepare, train, gen, eval and info subcommands, argument parsing, exit codes, and teeing run logs to a file.",
+      "intents": ["plan", "how_to", "example"]
     }
   ]
 }

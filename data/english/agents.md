@@ -179,7 +179,7 @@ operator decision. The `weight` field is a priority hint for `next` and
 `atlas` only; the trainer does not read it, so a weight change does not
 change loss — more or better rows do.
 
-### request_english (weight 1.3, 600 rows each)
+### request_english (weight 1.3, 1000 rows each)
 Everyday English and the shape of a request. This is the group that teaches a
 small model what a person wants.
 
@@ -195,37 +195,35 @@ small model what a person wants.
 - `summarization`, `comparison`, `definition`, `examples`, `explaining` —
   the teaching shapes. Short, concrete, no jargon without a plain word.
 - `troubleshooting` — narrow the fault one step at a time with the user.
-- **Thin now (2026-12-19), fill these first:** `mentoring`, `on_call`,
-  `privacy`, `localization`, `question_ladder`, `handoff_context`,
-  `conversation_repair`, `accessibility`, `scope_negotiation`,
-  `back_and_forth`. They are at 160-210 of 500 rows and carry the
-  highest add priority in `next`. Multi-turn is natural here: a
-  question, an answer, a correction, a follow-up, where each turn
-  visibly uses the previous one. The corpus as a whole is about 100k
-  rows against a 58.8k target, so many older categories are full or
-  over target; `add` refuses them. Do not keep filling `permissions`,
-  `package_managers`, `control_flow`, `pattern_matching`,
-  `null_safety`, `mutability` or any other category `next` does not
-  list.
+- **Follow `next`, not an old thin list.** The 2026-12-19 raise set
+  every English category to 1000 rows and added new categories, so
+  the old "160-210 of 500" note is gone. As of 2026-12-20 the corpus
+  is about 104k rows against a 129k target; `next` names the short
+  categories, and `add` refuses a category at or past its target.
+  Multi-turn is natural in the thin categories: a question, an answer,
+  a correction, a follow-up, where each turn visibly uses the previous
+  one. Do not keep filling `permissions`, `package_managers`,
+  `control_flow`, `pattern_matching`, `null_safety`, `mutability` or
+  any other category `next` does not list.
 
-### reasoning (weight 1.2, 500 rows each)
+### reasoning (weight 1.2, 1000 rows each)
 Handling an instruction. `ambiguity`, `implicit_requirements`, `constraints`,
 `tradeoffs`, `planning`, `estimation`, `prioritization`, `checklist`,
 `step_by_step`, `error_messages`, `diagnosing`, `root_cause`, `verification`,
 `edge_cases`, `assumptions`. Rows here often run 2 to 3 exchanges: the reply
 asks for the missing fact, the user gives it, the reply acts on it.
 
-### language_core (weight 1.2, 500 rows each)
+### language_core (weight 1.2, 1000 rows each)
 Programming concepts shared by all languages, 30 categories from `variables`
 to `iterators`. Each row teaches one concept through one concrete case. Use
 plain words first, then the technical word, then one example in prose.
 
-### tooling (weight 1.0, 400 rows each)
+### tooling (weight 1.0, 1000 rows each)
 Shell, git, build, test, review. Commands appear here, inside backticks, and
 flags are allowed inside the backticks. The prose around a command is still
 plain English and still explains the result.
 
-### data_systems (weight 1.0, 400 rows each)
+### data_systems (weight 1.0, 1000 rows each)
 Text formats, concurrency, networks, storage, trust, and `rust_examples`.
 `rust_examples` is the only file where Rust code is expected. A new row
 carries one fenced `rust` block with a complete, runnable unit, after one

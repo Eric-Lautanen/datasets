@@ -27,9 +27,10 @@ fn write(path: &Path, content: &str) {
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
     let mut last = (0, String::new());
     // Another agent's check-rust sweep can hold the shared clippy cache
-    // for minutes. That is machine load, not a gate verdict, so retry
-    // that one refusal instead of failing the test on contention.
-    for _ in 0..3 {
+    // for minutes (each attempt waits 60s for the lock). That is machine
+    // load, not a gate verdict, so retry that one refusal instead of
+    // failing the test on contention.
+    for _ in 0..6 {
         let out = Command::new(env!("CARGO_BIN_EXE_pipeline"))
             .args(args)
             .current_dir(dir)

@@ -85,12 +85,13 @@ door now refuses new rows that repeat it, per category:
   batch may be `main`-only blocks (`fn main` and no struct, enum, impl,
   trait, or module); at most 25% may use `so` as a connective; at most
   25% may open with `a`/`an`/`the`; at most 80% may be single-sentence
-  replies. At least 20% of the rows in a batch of 5 or more must carry
-  a `#[test]` in their example (`batch_min_test_share`), and the tests
-  gate runs every test it declares. User turns that are article-led topic
-  labels with no question mark and no verb in the first eight words are
-  refused at any batch size. The long-reply floor is 0 for Rust
-  (`assistant_words_max` is 60; write two sentences where the cause matters).
+  replies. In a batch of 5 or more, at least `ceil(0.20 * n)` rows must
+  carry a `#[test]` in their example (`batch_min_test_share`), and the
+  tests gate runs every test it declares. User turns that are
+  article-led topic labels with no question mark and no verb in the
+  first eight words are refused at any batch size. The long-reply floor
+  is 0 for Rust (`assistant_words_max` is 60; write two sentences where
+  the cause matters).
 - **Targets are binding.** `add` refuses a category at or past
   `target_rows` (exit 2) and skips rows past the remaining room with
   `target_reached`. Rust is nearly full: `next --english data/rust`
@@ -239,8 +240,8 @@ it; never argue with the gate, fix the code.
   named. Do not add a `#[test]` that only exists to fill the quota: it
   must check the mechanism the row teaches. `check-rust` runs the same
   gate for ad-hoc files and curation patches (`--run-timeout N` sets
-  the cap). At least 20% of the rows in a batch of 5 or more must carry
-  such a test; every FFI or `unsafe` row must carry one.
+  the cap). At least `ceil(0.20 * n)` rows of a batch of 5 or more must
+  carry such a test; every FFI or `unsafe` row must carry one.
 - **Vary the block shape, not only the names.** 98.9% of the old corpus
   prints with `println!` and 69% is a bare `fn main`. A library unit that
   returns a value, a struct with an `impl`, a `#[test]` with assertions,
@@ -503,13 +504,13 @@ model of a window.
   pinned edition 2021 and at 2024. State the invariant in a
   `// SAFETY:` comment next to the call; the door refuses a new FFI
   block without it (`unsafe_without_safety`).
-- **Every FFI or `unsafe` example needs a `#[test]`** that checks the
-  safe side of the boundary: a layout pass, a hit test, a focus order,
-  a config round trip. The tests gate runs it, and the door refuses the
-  row without it (`ffi_without_tests`). Across a batch, at least 20%
-  of rows (one in five) must carry `#[test]` in the example; that floor
-  is `rules.batch_min_test_share` and `check-template` reports the
-  share per category.
+- **Every FFI or `unsafe` row needs a `#[test]` in one of its Rust
+  blocks** that checks the safe side of the boundary: a layout pass, a
+  hit test, a focus order, a config round trip. The tests gate runs it,
+  and the door refuses the row without it (`ffi_without_tests`). Across
+  a batch, at least `ceil(0.20 * n)` rows must carry `#[test]` in the
+  example; that floor is `rules.batch_min_test_share` and
+  `check-template` reports the share per category.
 - The rest of the lane law still applies: hand-written rows only,
   one idea per block, plain prose answering the user's turn, echo of
   the user's nouns, complete units that compile and run, no crate and

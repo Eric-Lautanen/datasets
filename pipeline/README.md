@@ -292,7 +292,8 @@ near-dup law approaches its O(n squared) limit.
 `add` already gates the code it lands (see above), so `check-rust` is
 not part of the landing path. It stays for two jobs: an ad-hoc sweep of
 files, and a direct curation patch that bypasses the door. Its `--run`
-flag is the only tool here that executes a snippet.
+flag is the only tool here that executes a bin snippet; snippets with
+`#[test]` are executed by the tests gate even without `--run`.
 
 `check-rust` takes `.rs` files, `.jsonl` files (it extracts fenced
 ` ```rust ` blocks and `code` fields from turn text), or directories

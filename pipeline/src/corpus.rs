@@ -12,8 +12,8 @@
 use crate::categories::{Categories, Rules};
 use crate::json::{self, Value};
 use crate::template::{
-    assistant_text, block_skeleton, min_long_shortfall, reply_skeleton, row_block, row_shape,
-    BatchBudget, RowShape,
+    assistant_text, block_skeleton, min_long_shortfall, min_test_shortfall, reply_skeleton,
+    row_all_blocks, row_block, row_shape, BatchBudget, RowShape,
 };
 use crate::validate::{
     jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate, validate_row, InputRow,
@@ -878,6 +878,13 @@ pub fn add_rows(
     if let Some(msg) = min_long_shortfall(inputs.len(), long_count, rules) {
         return Err(msg);
     }
+    // Tests floor: a batch must carry its share of examples with a
+    // #[test] block, so the model sees tested code as often as the law
+    // says. The tests gate below runs every test it declares.
+    let test_count = shapes.iter().filter(|s| s.has_tests).count();
+    if let Some(msg) = min_test_shortfall(inputs.len(), test_count, rules) {
+        return Err(msg);
+    }
     let mut budget = BatchBudget::new(inputs.len(), rules);
 
     let batch_seq = max_batch_seq(&loaded.rows) + 1;
@@ -994,10 +1001,44 @@ pub fn add_rows(
             ));
             continue;
         }
+        // FFI/unsafe law for new rows: only the categories named in
+        // rules may cross the platform boundary, and only with a
+        // SAFETY comment and tests. Landed rows keep their old law;
+        // this gate judges new rows at the door, like the templates.
+        if !rules.ffi_allowed_categories.is_empty() && shapes[i].has_ffi {
+            if !rules.ffi_allowed_categories.iter().any(|c| c == slug) {
+                skipped.push(format!(
+                    "row {}: ffi_out_of_category ({slug} may not use unsafe or extern; allowed: {})",
+                    i + 1,
+                    rules.ffi_allowed_categories.join(", ")
+                ));
+                continue;
+            }
+            let ffi_blocks = row_all_blocks(&candidate.turns, candidate.code.as_deref());
+            if ffi_blocks
+                .iter()
+                .filter(|b| crate::rust_check::block_has_ffi(b))
+                .any(|b| !crate::rust_check::block_has_safety_comment(b))
+            {
+                skipped.push(format!(
+                    "row {}: unsafe_without_safety (every FFI or unsafe block needs a // SAFETY: comment)",
+                    i + 1
+                ));
+                continue;
+            }
+            if rules.ffi_requires_tests && !shapes[i].has_tests {
+                skipped.push(format!(
+                    "row {}: ffi_without_tests (FFI and unsafe examples must include a #[test])",
+                    i + 1
+                ));
+                continue;
+            }
+        }
         // Code gate at append time: code fields (pass must be clean,
         // reject must not be) and every fenced block in the turns
-        // (fmt + rustc + cargo clippy, all warnings denied). Never land
-        // unchecked code.
+        // (fmt + rustc + cargo clippy, all warnings denied). Blocks
+        // with #[test] also run the tests gate. Never land unchecked
+        // code.
         if let Some(gate) = &gate {
             let mut failure: Option<String> = None;
             let reject_row = candidate.code_check.as_deref() == Some("reject");

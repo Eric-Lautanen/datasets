@@ -233,6 +233,7 @@ fn cmd_template(cli: &Cli) -> i32 {
         long: f64,
         frag: f64,
         main: f64,
+        test: f64,
         skel_dup: f64,
         violations: Vec<String>,
     }
@@ -250,7 +251,8 @@ fn cmd_template(cli: &Cli) -> i32 {
             continue;
         }
         checked += 1;
-        let (mut so, mut art, mut one, mut long, mut frag, mut main) = (0, 0, 0, 0, 0, 0);
+        let (mut so, mut art, mut one, mut long, mut frag, mut main, mut test) =
+            (0, 0, 0, 0, 0, 0, 0);
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut skel_dup = 0usize;
         for entry in group {
@@ -265,6 +267,7 @@ fn cmd_template(cli: &Cli) -> i32 {
             long += usize::from(shape.long);
             frag += usize::from(shape.fragment_user);
             main += usize::from(shape.main_only);
+            test += usize::from(shape.has_tests);
             let key =
                 template::reply_skeleton(&template::assistant_text(&entry.row.turns)).join(" ");
             if !seen.insert(key) {
@@ -272,13 +275,14 @@ fn cmd_template(cli: &Cli) -> i32 {
             }
         }
         let n = group.len();
-        let (so_p, art_p, one_p, long_p, frag_p, main_p, dup_p) = (
+        let (so_p, art_p, one_p, long_p, frag_p, main_p, test_p, dup_p) = (
             pct(so, n),
             pct(art, n),
             pct(one, n),
             pct(long, n),
             pct(frag, n),
             pct(main, n),
+            pct(test, n),
             pct(skel_dup, n),
         );
         let mut violations = Vec::new();
@@ -308,6 +312,12 @@ fn cmd_template(cli: &Cli) -> i32 {
                 rules.batch_min_long_reply_share * 100.0
             ));
         }
+        if rules.batch_min_test_share > 0.0 && test_p / 100.0 < rules.batch_min_test_share {
+            violations.push(format!(
+                "tested_examples {test_p:.0}% < {:.0}%",
+                rules.batch_min_test_share * 100.0
+            ));
+        }
         lines.push(Line {
             slug: slug.to_string(),
             rows: n,
@@ -317,6 +327,7 @@ fn cmd_template(cli: &Cli) -> i32 {
             long: long_p,
             frag: frag_p,
             main: main_p,
+            test: test_p,
             skel_dup: dup_p,
             violations,
         });
@@ -324,12 +335,12 @@ fn cmd_template(cli: &Cli) -> i32 {
     let mut dirty: Vec<&Line> = lines.iter().filter(|l| !l.violations.is_empty()).collect();
     dirty.sort_by(|a, b| b.rows.cmp(&a.rows).then_with(|| a.slug.cmp(&b.slug)));
     println!(
-        "{:<24} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}  violations",
-        "category", "rows", "so%", "art%", "one%", "long%", "frag%", "main%", "skdup%"
+        "{:<24} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}  violations",
+        "category", "rows", "so%", "art%", "one%", "long%", "frag%", "main%", "test%", "skdup%"
     );
     for l in dirty.iter().take(cli.top) {
         println!(
-            "{:<24} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>6.0}  {}",
+            "{:<24} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>6.0}  {}",
             l.slug,
             l.rows,
             l.so,
@@ -338,6 +349,7 @@ fn cmd_template(cli: &Cli) -> i32 {
             l.long,
             l.frag,
             l.main,
+            l.test,
             l.skel_dup,
             l.violations.join(", ")
         );
@@ -752,12 +764,12 @@ fn cmd_check_rust(cli: &Cli) -> i32 {
     }
     let paths: Vec<PathBuf> = cli.positionals.iter().map(PathBuf::from).collect();
     match rust_check::check_paths(&paths, &cli.edition, cli.clippy, cli.run, cli.run_timeout) {
-        Ok((checked, failures)) => {
+        Ok((checked, with_tests, failures)) => {
             for f in &failures {
                 println!("FAIL {f}");
             }
             println!(
-                "check-rust: {checked} rust unit(s), {} failure(s)",
+                "check-rust: {checked} rust unit(s), {with_tests} with tests, {} failure(s)",
                 failures.len()
             );
             if failures.is_empty() {

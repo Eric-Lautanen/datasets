@@ -84,7 +84,8 @@ not the goal.
 3. **The pipeline is the only door for new rows.** Compose batches
    outside the dataset folders, then append with `pipeline add`: the
    door gates every fenced Rust block and every code field (rustfmt,
-   rustc warnings-free, clippy warnings denied) at append time, so a
+   rustc warnings-free, clippy warnings denied, and the tests gate for
+   any `#[test]` in a block) at append time, so a
    bad block refuses its row with the turn and block named, and no
    later step compiles the corpus. Direct jsonl writes are only for
    curation patches (id renumbering, echo-law rewrites), on a single
@@ -108,7 +109,13 @@ not the goal.
    with warnings denied, compiles warnings-free at edition 2021 and
    runs to exit 0 (`pipeline add` gates fmt, rustc and clippy on the
    way in; `check-rust --clippy --run` for a direct patch), std imports
-   only, `unsafe` only in `unsafe_foundation` with a SAFETY comment.
+   only. **Tests gate**: a `#[test]` in an example is compiled as a
+   `rustc --test` harness and run under a timeout at append, so failing
+   or hanging tests refuse the row; `check-rust` does the same. `unsafe`
+   and platform FFI are allowed in `unsafe_foundation`, `concepts`, and
+   the `ui_*` categories (`rules.ffi_allowed_categories`), with a
+   `// SAFETY:` comment, a `#[test]`, and clean gates; every other
+   category may discuss `unsafe` but may not use the keyword.
 7. **Thinking is a field, not a turn.** Where the schema enables it,
    `thinking` is one short plain decision line (8 to 30 words), never
    narration, never a repeat of the answer, absent on greetings and
@@ -128,8 +135,13 @@ not the goal.
      single-sentence replies, and `main`-only Rust blocks; a long-reply
      floor (`batch_min_long_reply_share`, 0.15 English / 0.0 Rust,
      `batch_long_reply_words` 45) refuses a whole batch that is too
-     short. User-turn fragments (article-led topic labels with no
-     question mark and no verb) are refused at any batch size.
+     short. A tested-example floor (`batch_min_test_share`, 0.20 Rust)
+     requires that share of rows to carry a `#[test]` in the example,
+     and the tests gate runs each one. FFI and `unsafe` are allowed only
+     in `rules.ffi_allowed_categories`, with a SAFETY comment and a
+     `#[test]` (`ffi_requires_tests`). User-turn fragments
+     (article-led topic labels with no question mark and no verb) are
+     refused at any batch size.
    - Category targets are binding: `add` refuses a category at or past
      `target_rows` and skips rows past `remaining` with `target_reached`.
    All limits live in `categories.json` `rules`; `check-template` is the

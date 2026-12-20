@@ -29,9 +29,12 @@ A concept app is either:
   platform FFI through `extern "C"` declarations, a software-rendered
   canvas shared by every platform, and no external GUI or TUI crate. The
   FFI lives in one platform module; `unsafe` is confined to that module and
-  to the calls that cross it. Graphical apps support Windows, macOS and
-  Linux behind `cfg(target_os = ...)`, verified on the platform available
-  to the operator and checked on the others; or
+  to the calls that cross it, each with a `// SAFETY:` comment and a unit
+  test that checks the safe side of the boundary. Write `unsafe extern "C"`
+  (or `"system"`) so the block compiles at edition 2021 and 2024. Graphical
+  apps support Windows, macOS and Linux behind `cfg(target_os = ...)`,
+  verified on the platform available to the operator and checked on the
+  others; or
 - **without UI** — a complete tool, daemon shape, parser, or library with a
   runnable demonstration in `src/main.rs`.
 
@@ -84,7 +87,11 @@ Rules for an app folder:
   exist) must all pass after every change, with warnings denied. No allow
   blocks of any spelling, no `expect` used as a lint suppression, no
   `#![allow(...)]`, no `#[cfg_attr(... allow ...)]`. If a lint objects,
-  change the code; never quiet the check.
+  change the code; never quiet the check. An app that crosses into a
+  platform API needs `#[test]` units on the safe side of that boundary;
+  when the app becomes a `concepts` row, the pipeline tests gate compiles
+  every `#[test]` in each fenced block as a harness and runs it at append,
+  so a failing or hanging test refuses the row.
 - `cargo run --quiet` must exit 0.
 
 ## 3. The build loop with the operator
@@ -193,7 +200,8 @@ Constraints inherited from `data/rust/agents.md`:
   prose, and no summary paragraph after the code.
 - ASCII only, LF, one JSON object per line, no blank lines.
 - every fenced block is a complete unit that compiles, passes clippy with
-  warnings denied, and exits 0. A module file is shown as an inline
+  warnings denied, and exits 0; every `#[test]` in it passes the tests
+  gate. A module file is shown as an inline
   `mod <name> { ... }` plus a tiny `main` that exercises it, so no block
   depends on code from another turn. The block is a **self-contained
   teaching version** of that file, not necessarily byte-identical to the
@@ -227,8 +235,9 @@ agent who built the app must confirm it runs. Until that step exists,
 - Do not prepare an app without `VERIFIED` and a complete manifest.
 - Do not add comments during iteration; add them only in the final pass.
 - Do not use a crate, an allow block, or a stub. Do not use `unsafe` outside
-  a graphical app's platform module. A terminal UI stays ASCII; a graphical
-  UI may draw any glyph its own font defines.
+  a graphical app's platform module, and not even there without a
+  `// SAFETY:` comment and a `#[test]` that clears the tests gate. A terminal
+  UI stays ASCII; a graphical UI may draw any glyph its own font defines.
 - Do not ship a UI app that only waits for keystrokes: the demo path must
   exit 0 without a human.
 - Do not put more than five files in one app manifest; split the concept.

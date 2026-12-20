@@ -35,3 +35,4 @@ epoch 32 train_loss 1.3133 heldout_macro 1.9292 heldout_tok 1.3509 lr 0.000793
 epoch 33 train_loss 1.2995 heldout_macro 1.9163 heldout_tok 1.3365 lr 0.000705
 epoch 34 train_loss 1.2849 heldout_macro 1.9029 heldout_tok 1.3170 lr 0.000621
 epoch 35 train_loss 1.2706 heldout_macro 1.8892 heldout_tok 1.3077 lr 0.000541
+epoch 36 train_loss 1.2559 heldout_macro 1.8807 heldout_tok 1.2976 lr 0.000466

@@ -1,8 +1,9 @@
 //! `check-rust`: every Rust example we ship must be rustfmt-clean and
-//! compile warnings-free. Snippets are complete units (a `fn main`
-//! program or a library-style block), never fragments, so the check is
-//! meaningful; whole crates are gated by `pipeline gate` (fmt + clippy
-//! `-D warnings` + tests) instead.
+//! compile warnings-free, and every `#[test]` it declares must pass the
+//! tests gate. Snippets are complete units (a `fn main` program or a
+//! library-style block), never fragments, so the check is meaningful;
+//! whole crates are gated by `pipeline gate` (fmt + clippy `-D warnings`
+//! + tests) instead.
 //!
 //! The pipeline itself stays std-only: rustfmt/rustc are invoked as
 //! external tools, never linked.

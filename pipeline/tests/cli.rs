@@ -25,14 +25,24 @@ fn write(path: &Path, content: &str) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_pipeline"))
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run pipeline binary");
-    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    (out.status.code().unwrap_or(-1), text)
+    let mut last = (0, String::new());
+    // Another agent's check-rust sweep can hold the shared clippy cache
+    // for minutes. That is machine load, not a gate verdict, so retry
+    // that one refusal instead of failing the test on contention.
+    for _ in 0..3 {
+        let out = Command::new(env!("CARGO_BIN_EXE_pipeline"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run pipeline binary");
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        last = (out.status.code().unwrap_or(-1), text);
+        if !last.1.contains("clippy cache locked") {
+            return last;
+        }
+    }
+    last
 }
 
 const CATEGORIES: &str = r#"{
@@ -676,7 +686,7 @@ const CATEGORIES_UI: &str = r#"{
     "batch_min_long_reply_share": 0.0, "batch_long_reply_words": 45,
     "batch_max_fragment_user_share": 0.10,
     "batch_min_test_share": 0.20, "ffi_requires_tests": true,
-    "ffi_allowed_categories": ["unsafe_foundation", "ui_widget_tree"]
+    "ffi_allowed_categories": ["ui_widget_tree"]
   },
   "groups": [{"name": "ui", "weight": 1.1, "description": "ui work"}],
   "categories": [

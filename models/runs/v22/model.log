@@ -1,0 +1,2 @@
+dynamic shape: train_tokens=23349798 epochs=48 target_params=1167489 chosen d=96 layers=8 params=1084528
+train: vocab 2048 d 96 layers 8 params 1084528 train_rows 153604 held_rows 11484 epochs 48 workers 6 loops 1 conv_k 0 ngram_rows 0

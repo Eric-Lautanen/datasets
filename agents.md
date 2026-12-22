@@ -234,18 +234,20 @@ door enforces.
 ## Ratios (measured priors, not law)
 
 Update the numbers as the corpus grows; the shape of the rule is what we
-keep. Last measured 2026-12-20 at about 160k rows (english 104,000,
-rust 56,500), with 155 Rust categories against 189,000 target rows.
+keep. Last measured 2026-12-22 at about 168k rows (english 108,000,
+rust 60,000), with 155 Rust categories against 189,000 target rows.
 The corpus keeps growing until the model works, so expect hundreds of
-thousands of Rust rows before it is complete; the earlier 2026-12-10
-line was about 30.5k rows.
+thousands of Rust rows before it is complete; the earlier 2026-12-19
+line was about 154k rows.
 
-- **Reply shape (measured 2026-12-19, `check-template`)**: English is a
-  style monoculture in the old corpus — 119 of 120 English categories
-  exceed at least one template ceiling (single-sentence replies 74-99%
-  per category, `so` connectives up to 78%, article openers up to 59%,
-  replies of 45+ prose words 0.7% English and 0.04% Rust; median reply
-  20 words English, 17 Rust). The append quotas now bound new rows:
+- **Reply shape (measured 2026-12-22, `check-template`)**: the old
+  corpus is a style monoculture — 124 of 130 English categories exceed
+  at least one template ceiling (Rust 109 of 155); lane-wide `so` 46.4%
+  English / 52.9% Rust, article openers 34.6% / 37.7%, single-sentence
+  82.0% / 92.5%, replies of 45+ prose words 2.3% English / 0.4% Rust;
+  median reply 20 words English, 17 Rust (mean 20.7 / 18.0; 16.5% /
+  23.2% under 15 words, 2.1% / 0.3% over 45). The append quotas now
+  bound new rows:
   `so` ≤ 25%, article openers ≤ 25%, single-sentence ≤ 65% English /
   80% Rust, long replies ≥ 15% of English batches of 5+, `main`-only
   Rust blocks ≤ 50% of a batch. The old rows stay as they are; new
@@ -260,17 +262,19 @@ line was about 30.5k rows.
 - **Openers**: no first-two-word user opener above 12 percent of a file.
 - **Near duplicates**: 3-shingle Jaccard similarity below 0.45,
   corpus-wide, enforced at append.
-- **Size guide**: about 142 tokens per row measured, so unique tokens
-  is roughly rows times 142, and the shape formula buys one parameter
-  per 20 unique tokens. At 80k rows that is about 11M tokens and a 570k
-  parameter budget; at 1M rows about 142M tokens and 7M parameters.
+- **Size guide**: about 152 tokens per row measured, so unique tokens
+  is roughly rows times 152, and the shape formula buys one parameter
+  per 20 unique tokens. At 80k rows that is about 12M tokens and a 610k
+  parameter budget; at 1M rows about 152M tokens and 7.6M parameters.
 - **Coherence target**: estimates vary, Claude suggested about 80k
-  rows and the operator expects 100k to 150k (2026-12-10). It is a
-  calibration guess, not a promise, and the probe is the verdict, not
-  the loss.
+  rows and the operator expected 100k to 150k (2026-12-10). The corpus
+  is now about 168k rows (2026-12-22) and the 256-token probe is still
+  not coherent, so the estimate is not a promise. The probe is the
+  verdict, not the loss.
 - **Scaling prerequisite**: `pipeline validate` still runs the near-dup
-  law pairwise, O(n squared). The append path is already indexed. Make
-  validate indexed before the corpus reaches 100k rows.
+  law pairwise, O(n squared). The append path is already indexed. The
+  corpus is past the 100k line (about 168k rows on 2026-12-22), so
+  making validate indexed is overdue, not a prerequisite.
 
 ## Landing work
 

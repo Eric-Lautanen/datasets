@@ -20,7 +20,7 @@ validation loss.
 - Corpus: English 108,406 rows (83.4% of 130,000) and Rust 61,415 (32.5% of 189,000), 169,821 total; `validate` reports 0 errors in both lanes.
 - Previous, v21 (complete): vocab 3072, d64 L12, 789,592 params. `heldout_tok` 1.2129, `heldout_macro` 1.8022; domain en 2.3135 / rs 0.8510. The 256-token probe ended EOS on 11 of 12 prompts but is still not coherent.
 - Current, v22: 14 of 48 epochs done, d96 L8, 1,084,528 params, vocab 2048, 153,604 train / 11,484 heldout rows. Best so far `heldout_tok` 1.3436 (epoch 14), `heldout_macro` 1.8553 (epoch 14), train loss 1.3466; still falling slowly.
-- Probe: pending for v22. It will test prompt fit, noun reuse, domain, clean stop and self-repetition; loss alone is not the verdict.
+- Probe (epoch-14 checkpoint): still not coherent. None of the 12 prompts passes the rubric; the best is "my program exits with no message" (a sensible first check). Code replies are often malformed or non-compiling, and 2 of 12 run to the 256-token cap. Loss alone is not the verdict.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

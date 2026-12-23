@@ -110,6 +110,28 @@ pub fn prose_text(text: &str) -> String {
     out
 }
 
+/// Lines of `text` outside fenced code blocks, in order: a fence opens
+/// on a line starting with ``` and closes only on a line that is exactly
+/// ```. The allocation-free counterpart of `prose_text` (same rules, one
+/// iterator pass, no joined copy of the prose).
+fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    text.lines().filter(move |line| {
+        let t = line.trim();
+        if inside {
+            if t == "```" {
+                inside = false;
+            }
+            return false;
+        }
+        if t.starts_with("```") {
+            inside = true;
+            return false;
+        }
+        true
+    })
+}
+
 pub fn word_count_prose(text: &str) -> usize {
     let prose = prose_text(text);
     word_count(&prose)
@@ -150,11 +172,12 @@ fn fence_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Contents of each fenced block (between opening and closing fences).
-fn fence_blocks(text: &str) -> Vec<&str> {
+/// Contents of each fenced block (between opening and closing fences)
+/// for spans already found by `fence_spans`.
+fn fence_blocks<'a>(text: &'a str, spans: &[(usize, usize)]) -> Vec<&'a str> {
     let mut out = Vec::new();
-    for (s, e) in fence_spans(text) {
-        let span = &text[s..e];
+    for (s, e) in spans {
+        let span = &text[*s..*e];
         if let Some(nl) = span.find('\n') {
             let body = &span[nl + 1..];
             let body = body.strip_suffix("```").unwrap_or(body);
@@ -299,6 +322,19 @@ fn stem_once(word: &str) -> String {
     word.to_string()
 }
 
+/// One token's content word: 3-letter floor, lowercased, stopword
+/// filter, stemmed. Shared by `content_words` and the lazy echo scan.
+fn content_word_of(raw: &str) -> Option<String> {
+    if raw.len() < 3 {
+        return None;
+    }
+    let w = raw.to_ascii_lowercase();
+    if STOPWORDS.contains(&w.as_str()) {
+        return None;
+    }
+    Some(stem_word(&w))
+}
+
 /// Content words for the zero-overlap finder (lexical echo is the
 /// learnable conditioning signal at small model sizes). Stemmed,
 /// 3-letter floor, shared stopwords: the one implementation both
@@ -307,12 +343,9 @@ pub fn content_words(text: &str) -> BTreeSet<String> {
     // Tokenize on every non-alphanumeric character so generic syntax
     // (Option<NonZeroU32>, Vec<u8>) yields its inner words, matching
     // how a reply echoes those names separately.
-    prose_text(text)
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .map(|w| w.to_ascii_lowercase())
-        .filter(|w| !STOPWORDS.contains(&w.as_str()))
-        .map(|w| stem_word(&w))
+    prose_lines(text)
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter_map(content_word_of)
         .collect()
 }
 
@@ -325,7 +358,15 @@ pub fn exchange_echo_gap(user: &str, reply: &str) -> bool {
         return false;
     }
     let u = content_words(user);
-    !u.is_empty() && content_words(reply).intersection(&u).next().is_none()
+    if u.is_empty() {
+        return false;
+    }
+    // Scan the reply lazily and stop at the first echoed word: the
+    // reply's word set is never built.
+    prose_lines(reply)
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter_map(content_word_of)
+        .all(|w| !u.contains(&w))
 }
 
 /// True when a user turn asks for a definition: `what is ...`,
@@ -1057,9 +1098,10 @@ pub fn validate_row(
             }
         }
         // Std-only datasets: imports inside fences must be std or the
-        // block's own modules; extern crate is banned outright.
+        // block's own modules; extern crate is banned outright. The
+        // fence spans already found above are reused.
         if rules.std_only {
-            for block in fence_blocks(text) {
+            for block in fence_blocks(text, &spans) {
                 for line in block.lines() {
                     let t = line.trim();
                     if let Some(rest) = t.strip_prefix("use ") {
@@ -1085,10 +1127,17 @@ pub fn validate_row(
                 }
             }
         }
-        // Word bands cover prose only; fenced code is not prose. The
-        // prose is cut once per turn and reused by the dash finder.
-        let prose = prose_text(text);
-        let words = word_count(&prose);
+        // Word bands cover prose only; fenced code is not prose. One
+        // pass over the prose lines gives both the word count and the
+        // spaced-dash finder, with no joined copy of the prose.
+        let mut words = 0usize;
+        let mut spaced_dash = false;
+        for line in prose_lines(text) {
+            words += line.split_whitespace().count();
+            if !spaced_dash && line.contains(" - ") {
+                spaced_dash = true;
+            }
+        }
         let in_rust = expected_category == Some("rust_examples")
             || cat_def.is_some_and(|d| d.name == "rust_examples");
         if has_rust_fence(text) && !in_rust && !rules.fence_required {
@@ -1147,7 +1196,7 @@ pub fn validate_row(
         }
         // Spaced-dash is a prose fault: judge the prose only, so
         // binary minus inside code fences (index - 1) never trips it.
-        if prose.contains(" - ") {
+        if spaced_dash {
             warnings.push(Issue::new(
                 "spaced_dash",
                 format!("turn {i} uses a spaced dash; use a comma or a full stop"),

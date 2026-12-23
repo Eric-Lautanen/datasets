@@ -99,7 +99,9 @@ compared only against rows sharing a shingle. The load hands the door
 the shingle table and prefix posting lists that the near-dup scan
 already built (`LoadResult.dedup_index`); the table's keys live in one
 owned byte arena, so the index borrows no row strings and can move out
-of the load. A candidate is checked with the same prefix filter as the
+of the load. The prefix posting lists are flat linked lists (one head
+per shingle plus entry arrays), so the scan makes no heap allocation
+per shingle. A candidate is checked with the same prefix filter as the
 scan (its rarest shingles first, in the scan's df/id order) against
 those posting lists, then the exact Jaccard over the full sets decides.
 Only rows accepted in the current batch get a small owned index.

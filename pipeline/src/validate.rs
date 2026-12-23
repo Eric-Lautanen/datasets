@@ -133,8 +133,9 @@ fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn word_count_prose(text: &str) -> usize {
-    let prose = prose_text(text);
-    word_count(&prose)
+    prose_lines(text)
+        .map(|line| line.split_whitespace().count())
+        .sum()
 }
 
 pub fn has_rust_fence(text: &str) -> bool {
@@ -212,14 +213,22 @@ pub fn sketch(text: &str) -> String {
             last_space = false;
         }
     }
-    out.trim_end().to_string()
+    let end = out.trim_end().len();
+    out.truncate(end);
+    out
 }
 
 /// N-word shingles of the sketch (N from categories.json rules, 3 in
 /// the current contract); short texts shingle by word.
 pub fn shingles(text: &str, size: usize) -> BTreeSet<String> {
+    shingles_of_sketch(&sketch(text), size)
+}
+
+/// Shingles of an already-normalized sketch. Callers that need both the
+/// sketch and its shingles (the corpus checks) normalize each row once
+/// and pass the same string to both.
+pub fn shingles_of_sketch(sk: &str, size: usize) -> BTreeSet<String> {
     let size = size.max(1);
-    let sk = sketch(text);
     let words: Vec<&str> = sk.split(' ').filter(|w| !w.is_empty()).collect();
     if words.len() <= size {
         return words.iter().map(|w| w.to_string()).collect();

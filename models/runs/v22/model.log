@@ -21,3 +21,7 @@ epoch 18 train_loss 1.3179 heldout_macro 1.8339 heldout_tok 1.3415 lr 0.002158
 epoch 19 train_loss 1.3095 heldout_macro 1.8184 heldout_tok 1.3300 lr 0.002066
 epoch 20 train_loss 1.3024 heldout_macro 1.8173 heldout_tok 1.3246 lr 0.001971
 epoch 21 train_loss 1.2942 heldout_macro 1.7972 heldout_tok 1.3070 lr 0.001873
+epoch 22 train_loss 1.2858 heldout_macro 1.7994 heldout_tok 1.3076 lr 0.001775
+epoch 23 train_loss 1.2770 heldout_macro 1.7995 heldout_tok 1.3112 lr 0.001674
+epoch 24 train_loss 1.2682 heldout_macro 1.7790 heldout_tok 1.2865 lr 0.001574
+epoch 25 train_loss 1.2587 heldout_macro 1.7677 heldout_tok 1.2762 lr 0.001472

@@ -387,7 +387,10 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
                 errors.push(fmt_issue(file, line_no, &row.id, e));
             }
             if let Some(s) = slug {
-                *counts.entry(s.clone()).or_insert(0) += 1;
+                // The key was inserted for every planned file above.
+                if let Some(count) = counts.get_mut(s.as_str()) {
+                    *count += 1;
+                }
             }
             rows.push(CorpusRow {
                 row,

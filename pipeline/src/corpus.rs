@@ -16,8 +16,8 @@ use crate::template::{
     row_all_blocks, row_block, row_shape, BatchBudget, RowShape,
 };
 use crate::validate::{
-    jaccard_similarity, loose_row, shingles, sketch, strict_row, truncate, validate_row, InputRow,
-    Issue, Row,
+    jaccard_similarity, loose_row, shingles, shingles_of_sketch, sketch, strict_row, truncate,
+    validate_row, InputRow, Issue, Row,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -468,11 +468,23 @@ fn corpus_checks(
         ));
     }
 
-    // Exact duplicate conversations (normalized sketch).
-    let mut by_sketch: HashMap<String, Vec<String>> = HashMap::new();
+    // One normalized pass per row: the sketch feeds exact-duplicate
+    // detection and the append door's dedup data, and the shingle set is
+    // built from that same sketch. Separate loops used to join the turns
+    // and normalize the conversation three times for every row.
+    let mut sketches: Vec<String> = Vec::with_capacity(valid.len());
+    let mut sets: Vec<BTreeSet<String>> = Vec::with_capacity(valid.len());
     for r in &valid {
+        let sk = sketch(&conversation_text(&r.row));
+        sets.push(shingles_of_sketch(&sk, rules.shingle_size));
+        sketches.push(sk);
+    }
+
+    // Exact duplicate conversations (normalized sketch).
+    let mut by_sketch: HashMap<&str, Vec<String>> = HashMap::new();
+    for (r, sk) in valid.iter().zip(&sketches) {
         by_sketch
-            .entry(sketch(&conversation_text(&r.row)))
+            .entry(sk.as_str())
             .or_default()
             .push(r.row.id.clone());
     }
@@ -494,10 +506,6 @@ fn corpus_checks(
     } else {
         warnings
     };
-    let sets: Vec<BTreeSet<String>> = valid
-        .iter()
-        .map(|r| shingles(&conversation_text(&r.row), rules.shingle_size))
-        .collect();
     for (i, j, sim) in near_dup_pairs(&sets, rules.near_dup_similarity) {
         near_sink.push(format!(
             "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
@@ -516,10 +524,11 @@ fn corpus_checks(
             valid
                 .iter()
                 .zip(sets)
-                .map(|(r, set)| DedupRow {
+                .zip(sketches)
+                .map(|((r, set), sk)| DedupRow {
                     id: r.row.id.clone(),
                     shingles: set,
-                    sketch: sketch(&conversation_text(&r.row)),
+                    sketch: sk,
                 })
                 .collect(),
         )
@@ -1074,10 +1083,16 @@ pub fn add_rows(
     // compared only against rows sharing a shingle (dedup at append
     // time, not at training time). The fast hasher keeps the 2M+ key
     // lookups cheap and the maps are pre-sized from the token total.
+    // Posting lists are a flat linked list per shingle (head index into
+    // row/next arrays) instead of one `Vec` per shingle: ~2M unique
+    // shingles meant ~2M tiny heap allocations on every start-up.
+    const NO_POSTING: u32 = u32::MAX;
     let total_shingles: usize = base_sets.iter().map(|(_, set, _)| set.len()).sum();
     let mut shingle_ids: FastMap<&str, u32> =
         FastMap::with_capacity_and_hasher(total_shingles / 2 + 16, FastBuild);
-    let mut postings: Vec<Vec<u32>> = Vec::with_capacity(total_shingles / 2 + 16);
+    let mut posting_head: Vec<u32> = Vec::with_capacity(total_shingles / 2 + 16);
+    let mut posting_next: Vec<u32> = Vec::with_capacity(total_shingles);
+    let mut posting_row: Vec<u32> = Vec::with_capacity(total_shingles);
     let mut sketch_map: FastMap<&str, &str> =
         FastMap::with_capacity_and_hasher(base_len, FastBuild);
     for (idx, (id, set, sk)) in base_sets.iter().enumerate() {
@@ -1086,13 +1101,16 @@ pub fn add_rows(
             let sid = match shingle_ids.get(sh.as_str()) {
                 Some(&sid) => sid,
                 None => {
-                    let sid = postings.len() as u32;
+                    let sid = posting_head.len() as u32;
                     shingle_ids.insert(sh.as_str(), sid);
-                    postings.push(Vec::new());
+                    posting_head.push(NO_POSTING);
                     sid
                 }
             };
-            postings[sid as usize].push(idx as u32);
+            let entry = posting_row.len() as u32;
+            posting_row.push(idx as u32);
+            posting_next.push(posting_head[sid as usize]);
+            posting_head[sid as usize] = entry;
         }
     }
     // Rows accepted in this batch: owned mirrors, small by design.
@@ -1270,7 +1288,11 @@ pub fn add_rows(
             let mut partners: BTreeSet<usize> = BTreeSet::new();
             for sh in &cand_set {
                 if let Some(&sid) = shingle_ids.get(sh.as_str()) {
-                    partners.extend(postings[sid as usize].iter().map(|&r| r as usize));
+                    let mut entry = posting_head[sid as usize];
+                    while entry != NO_POSTING {
+                        partners.insert(posting_row[entry as usize] as usize);
+                        entry = posting_next[entry as usize];
+                    }
                 }
                 if let Some(idxs) = batch_index.get(sh.as_str()) {
                     partners.extend(idxs.iter().copied());

@@ -98,6 +98,10 @@ once per run and kept across appends in the run, so a candidate is
 compared only against rows sharing a shingle. Its keys borrow the
 loaded sets' shingle strings, so the door copies no strings for landed
 rows; only rows accepted in the current batch get a small owned index.
+Its posting lists are flat arrays (one head per shingle plus next/row
+arrays), not one `Vec` per shingle, so start-up does not make ~2M tiny
+heap allocations. The corpus checks normalize each conversation once and
+build the sketch and the shingle set from that one string.
 The index grows with each accepted row, and a rejected pair names both
 ids. Failing rows are skipped and reported with reason codes;
 the rest land. The intended category file is pinned at command start;

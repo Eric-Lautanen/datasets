@@ -369,7 +369,7 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
                     continue;
                 }
             };
-            let row = match strict_row(&value) {
+            let row = match strict_row(value) {
                 Ok(r) => r,
                 Err(issues) => {
                     for issue in &issues {

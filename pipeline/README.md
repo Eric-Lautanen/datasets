@@ -95,13 +95,17 @@ corpus (`load_corpus_with_prebuilt`); the door does not shingle or sketch
 rows a second time, and read-only commands use plain `load_corpus` so
 they pay nothing for it. An inverted index (shingle → row ids) is built
 once per run and kept across appends in the run, so a candidate is
-compared only against rows sharing a shingle. Its keys borrow the
-loaded sets' shingle strings, so the door copies no strings for landed
-rows; only rows accepted in the current batch get a small owned index.
-Its posting lists are flat arrays (one head per shingle plus next/row
-arrays), not one `Vec` per shingle, so start-up does not make ~2M tiny
-heap allocations. The corpus checks normalize each conversation once and
-build the sketch and the shingle set from that one string.
+compared only against rows sharing a shingle. The load hands the door
+the shingle table and prefix posting lists that the near-dup scan
+already built (`LoadResult.dedup_index`); the table's keys live in one
+owned byte arena, so the index borrows no row strings and can move out
+of the load. A candidate is checked with the same prefix filter as the
+scan (its rarest shingles first, in the scan's df/id order) against
+those posting lists, then the exact Jaccard over the full sets decides.
+Only rows accepted in the current batch get a small owned index.
+Read-only commands pass `false` and keep no index. The corpus checks
+normalize each conversation once and build the sketch and the shingle
+set from that one string.
 The index grows with each accepted row, and a rejected pair names both
 ids. Failing rows are skipped and reported with reason codes;
 the rest land. The intended category file is pinned at command start;

@@ -70,6 +70,17 @@ pub struct CorpusRow {
     pub valid: bool,
 }
 
+/// One valid row's dedup data for the append door: the row id, the
+/// conversation shingle set and the conversation sketch. The load
+/// builds it only when the caller asks, so read-only commands do not
+/// pay for it.
+#[derive(Debug)]
+pub struct DedupRow {
+    pub id: String,
+    pub shingles: BTreeSet<String>,
+    pub sketch: String,
+}
+
 #[derive(Debug)]
 pub struct LoadResult {
     pub rows: Vec<CorpusRow>,
@@ -77,6 +88,10 @@ pub struct LoadResult {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
     pub categories: Option<Categories>,
+    /// Per-valid-row dedup data (same order as `rows` filtered to valid
+    /// rows). `Some` only for `load_corpus_with_prebuilt`, `None` for
+    /// `load_corpus`.
+    pub dedup_rows: Option<Vec<DedupRow>>,
 }
 
 pub fn categories_path(dir: &Path) -> PathBuf {
@@ -106,6 +121,18 @@ fn fmt_issue(file: &str, line: usize, id: &str, issue: &Issue) -> String {
 
 /// Load every category file, run per-row law and corpus-wide checks.
 pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
+    load_corpus_inner(dir, false)
+}
+
+/// Load the corpus and also keep the per-row dedup data (conversation
+/// shingle sets and sketches) that `add` needs to build its index, so
+/// the door does not shingle every row a second time. Read-only commands
+/// call `load_corpus` and pay nothing for it.
+pub fn load_corpus_with_prebuilt(dir: &Path) -> Result<LoadResult, String> {
+    load_corpus_inner(dir, true)
+}
+
+fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }
@@ -281,10 +308,11 @@ pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
         }
     }
 
-    corpus_checks(
+    let dedup_rows = corpus_checks(
         &rows,
         &rules,
         categories.as_ref(),
+        collect_dedup,
         &mut errors,
         &mut warnings,
     );
@@ -294,6 +322,7 @@ pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
         errors,
         warnings,
         categories,
+        dedup_rows,
     })
 }
 
@@ -406,13 +435,17 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
     out
 }
 
+/// Corpus-wide checks. Returns the per-row dedup data (id, conversation
+/// shingle set, sketch) when `collect_dedup` is true; the sets are the
+/// ones the near-duplicate law already built, moved rather than cloned.
 fn corpus_checks(
     rows: &[CorpusRow],
     rules: &Rules,
     categories: Option<&Categories>,
+    collect_dedup: bool,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
-) {
+) -> Option<Vec<DedupRow>> {
     let valid: Vec<&CorpusRow> = rows.iter().filter(|r| r.valid).collect();
 
     // Duplicate ids.
@@ -475,6 +508,24 @@ fn corpus_checks(
             rules.near_dup_similarity
         ));
     }
+    // Dedup data for the append door: hand over the sets just built
+    // instead of making `add` shingle every row again. Ordered like
+    // `valid`, so it lines up with `rows` filtered to valid rows.
+    let dedup_rows = if collect_dedup {
+        Some(
+            valid
+                .iter()
+                .zip(sets)
+                .map(|(r, set)| DedupRow {
+                    id: r.row.id.clone(),
+                    shingles: set,
+                    sketch: sketch(&conversation_text(&r.row)),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
 
     // Repeated assistant replies (templating finder).
     let mut reply_counts: HashMap<String, Vec<String>> = HashMap::new();
@@ -639,6 +690,7 @@ fn corpus_checks(
             ));
         }
     }
+    dedup_rows
 }
 
 pub fn serialize_row(row: &Row) -> String {
@@ -943,7 +995,7 @@ pub fn add_rows(
     } else {
         Some(LockGuard::acquire(dir)?)
     };
-    let loaded = load_corpus(dir)?;
+    let mut loaded = load_corpus_with_prebuilt(dir)?;
     if !loaded.errors.is_empty() {
         return Err(format!(
             "refusing to add: corpus has {} error(s); first: {}",
@@ -1003,29 +1055,37 @@ pub fn add_rows(
     let mut next_seq = max_id_seq(&loaded.rows, slug, &rules.id_prefix) + 1;
 
     // Near-dup state: valid corpus rows plus rows accepted in this batch.
+    // The shingle sets and sketches were built during load (the same
+    // sets the near-duplicate law used) and are moved in here; only the
+    // index below is built at the door.
     let mut corpus_sets: Vec<(String, BTreeSet<String>, String)> = loaded
-        .rows
-        .iter()
-        .filter(|r| r.valid)
-        .map(|r| {
-            (
-                r.row.id.clone(),
-                shingles(&conversation_text(&r.row), rules.shingle_size),
-                sketch(&conversation_text(&r.row)),
-            )
-        })
+        .dedup_rows
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| (d.id, d.shingles, d.sketch))
         .collect();
 
     // Inverted index built once per run: shingle -> corpus row indexes,
     // plus sketch -> id for exact duplicates. A candidate is compared
     // only against rows sharing a shingle (dedup at append time, not at
-    // training time); the index grows with each accepted row.
-    let mut shingle_index: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut sketch_map: HashMap<String, String> = HashMap::new();
+    // training time); the index grows with each accepted row. A shingle
+    // key is cloned only on its first insert, and the maps use the fast
+    // hasher.
+    let total_shingles: usize = corpus_sets.iter().map(|(_, set, _)| set.len()).sum();
+    let mut shingle_index: FastMap<String, Vec<usize>> =
+        FastMap::with_capacity_and_hasher(total_shingles / 2 + 16, FastBuild);
+    let mut sketch_map: FastMap<String, String> =
+        FastMap::with_capacity_and_hasher(corpus_sets.len(), FastBuild);
     for (idx, (id, set, sk)) in corpus_sets.iter().enumerate() {
         sketch_map.entry(sk.clone()).or_insert_with(|| id.clone());
         for sh in set {
-            shingle_index.entry(sh.clone()).or_default().push(idx);
+            match shingle_index.get_mut(sh) {
+                Some(list) => list.push(idx),
+                None => {
+                    shingle_index.insert(sh.clone(), vec![idx]);
+                }
+            }
         }
     }
 
@@ -1299,7 +1359,12 @@ pub fn add_rows(
             .entry(cand_sketch.clone())
             .or_insert_with(|| candidate.id.clone());
         for sh in &cand_set {
-            shingle_index.entry(sh.clone()).or_default().push(new_idx);
+            match shingle_index.get_mut(sh) {
+                Some(list) => list.push(new_idx),
+                None => {
+                    shingle_index.insert(sh.clone(), vec![new_idx]);
+                }
+            }
         }
         corpus_sets.push((candidate.id.clone(), cand_set, cand_sketch));
         if !cand_skel_set.is_empty() {

@@ -89,11 +89,14 @@ Per row, in order: shape/style law → target remaining → FFI law →
 Rust gate → exact-duplicate check → near-duplicate check against the
 whole corpus and the batch (the prefix-filtered inverted index below) (`similarity > rules.near_dup_similarity`,
 0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
-Dedup happens here, at append time — never deferred to training. An inverted
-index (shingle → row ids) is built once per run and kept across appends
-in the run, so a candidate is compared only against rows sharing a
-shingle; the index grows with each accepted row, and a rejected pair
-names both ids. Failing rows are skipped and reported with reason codes;
+Dedup happens here, at append time — never deferred to training. The
+per-row shingle sets and sketches come from the same load that checks the
+corpus (`load_corpus_with_prebuilt`); the door does not shingle or sketch
+rows a second time, and read-only commands use plain `load_corpus` so
+they pay nothing for it. An inverted index (shingle → row ids) is built
+once per run and kept across appends in the run, so a candidate is
+compared only against rows sharing a shingle; the index grows with each
+accepted row, and a rejected pair names both ids. Failing rows are skipped and reported with reason codes;
 the rest land. The intended category file is pinned at command start;
 batches are never split or rerouted. Every fenced Rust block in a row
 (and every code field) must be rustfmt clean, compile warnings-free at

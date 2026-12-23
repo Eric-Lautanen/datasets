@@ -91,6 +91,32 @@
       ]
     },
     {
+      "name": "api_client_usage",
+      "file": "api_client_usage.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 1000,
+      "description": "Calling someone else's API: auth, retries, rate limits and reading what comes back.",
+      "intents": [
+        "explain",
+        "how_to",
+        "debug"
+      ]
+    },
+    {
+      "name": "api_design",
+      "file": "api_design.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 1000,
+      "description": "Designing an interface others call: names, versions, errors, pagination and compatibility.",
+      "intents": [
+        "explain",
+        "compare",
+        "review"
+      ]
+    },
+    {
       "name": "apology",
       "file": "apology.jsonl",
       "group": "request_english",

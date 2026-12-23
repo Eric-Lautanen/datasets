@@ -1,2 +1,23 @@
 dynamic shape: train_tokens=23349798 epochs=48 target_params=1167489 chosen d=96 layers=8 params=1084528
 train: vocab 2048 d 96 layers 8 params 1084528 train_rows 153604 held_rows 11484 epochs 48 workers 6 loops 1 conv_k 0 ngram_rows 0
+epoch 1 train_loss 2.3401 heldout_macro 2.2880 heldout_tok 1.7386 lr 0.002063
+epoch 2 train_loss 1.6325 heldout_macro 2.0820 heldout_tok 1.5578 lr 0.002999
+epoch 3 train_loss 1.5011 heldout_macro 1.9909 heldout_tok 1.4738 lr 0.002992
+epoch 4 train_loss 1.4510 heldout_macro 1.9738 heldout_tok 1.4730 lr 0.002978
+epoch 5 train_loss 1.4262 heldout_macro 1.9363 heldout_tok 1.4226 lr 0.002957
+epoch 6 train_loss 1.4107 heldout_macro 1.9292 heldout_tok 1.4230 lr 0.002930
+epoch 7 train_loss 1.3988 heldout_macro 1.9204 heldout_tok 1.4194 lr 0.002896
+epoch 8 train_loss 1.3895 heldout_macro 1.9028 heldout_tok 1.3950 lr 0.002856
+epoch 9 train_loss 1.3810 heldout_macro 1.9032 heldout_tok 1.3929 lr 0.002810
+epoch 10 train_loss 1.3743 heldout_macro 1.8904 heldout_tok 1.3886 lr 0.002757
+epoch 11 train_loss 1.3663 heldout_macro 1.8840 heldout_tok 1.3836 lr 0.002699
+epoch 12 train_loss 1.3594 heldout_macro 1.8748 heldout_tok 1.3654 lr 0.002636
+epoch 13 train_loss 1.3526 heldout_macro 1.8695 heldout_tok 1.3816 lr 0.002567
+epoch 14 train_loss 1.3466 heldout_macro 1.8553 heldout_tok 1.3436 lr 0.002494
+epoch 15 train_loss 1.3390 heldout_macro 1.8520 heldout_tok 1.3475 lr 0.002416
+epoch 16 train_loss 1.3319 heldout_macro 1.8405 heldout_tok 1.3376 lr 0.002333
+epoch 17 train_loss 1.3242 heldout_macro 1.8409 heldout_tok 1.3481 lr 0.002247
+epoch 18 train_loss 1.3179 heldout_macro 1.8339 heldout_tok 1.3415 lr 0.002158
+epoch 19 train_loss 1.3095 heldout_macro 1.8184 heldout_tok 1.3300 lr 0.002066
+epoch 20 train_loss 1.3024 heldout_macro 1.8173 heldout_tok 1.3246 lr 0.001971
+epoch 21 train_loss 1.2942 heldout_macro 1.7972 heldout_tok 1.3070 lr 0.001873

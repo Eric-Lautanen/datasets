@@ -24,6 +24,44 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+/// Fast deterministic hasher for the shingle-index maps: FxHash-style
+/// rotate/multiply over the key bytes. The default SipHash dominated the
+/// near-dup scan at 2M+ unique shingles, and these keys are local corpus
+/// strings, not attacker input. Not cryptographic.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0 ^ 0x517c_c1b7_2722_0a95;
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            let word = u64::from_le_bytes(*chunk);
+            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in rest {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct FastBuild;
+
+impl std::hash::BuildHasher for FastBuild {
+    type Hasher = FastHasher;
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, FastBuild>;
+
 #[derive(Debug, Clone)]
 pub struct CorpusRow {
     pub row: Row,
@@ -277,8 +315,12 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
     }
     let threshold = threshold.max(0.0);
     // Intern each shingle and count in how many sets it appears (df).
-    let mut ids: HashMap<&str, u32> = HashMap::new();
-    let mut df: Vec<usize> = Vec::new();
+    // Pre-sized from the token total so the table does not rehash its
+    // way up to ~2M keys.
+    let total_tokens: usize = sets.iter().map(BTreeSet::len).sum();
+    let mut ids: FastMap<&str, u32> =
+        FastMap::with_capacity_and_hasher(total_tokens / 2 + 16, FastBuild);
+    let mut df: Vec<usize> = Vec::with_capacity(total_tokens / 2 + 16);
     let mut rows: Vec<Vec<u32>> = Vec::with_capacity(sets.len());
     for set in sets {
         let mut v: Vec<u32> = Vec::with_capacity(set.len());
@@ -312,6 +354,8 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
         tokens.truncate(keep);
         prefixes.push(tokens);
     }
+    // Dense posting lists by shingle id (a sparsely filled hash map
+    // here was slower than the flat table at this size).
     let mut postings: Vec<Vec<usize>> = vec![Vec::new(); df.len()];
     let mut seen = vec![0usize; sets.len()];
     let mut stamp = 0usize;

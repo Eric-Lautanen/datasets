@@ -5,7 +5,6 @@
 //! errors. Corpus files are machine-checked data; a lenient parser here
 //! would let malformed rows drift in silently.
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +210,21 @@ impl<'a> Parser<'a> {
         self.expect(b'"')?;
         let mut out = String::new();
         loop {
+            // Fast path: copy a whole run of plain ASCII bytes at once.
+            // Corpus text is almost all ASCII, and decoding one char at a
+            // time through UTF-8 dominated JSON parsing.
+            let run = self.pos;
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if b == b'"' || b == b'\\' || !(0x20..0x80).contains(&b) {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > run {
+                let text = std::str::from_utf8(&self.bytes[run..self.pos])
+                    .map_err(|_| self.err("invalid utf-8 in string"))?;
+                out.push_str(text);
+            }
             let b = self.peek().ok_or_else(|| self.err("unterminated string"))?;
             self.pos += 1;
             match b {
@@ -316,7 +330,6 @@ impl<'a> Parser<'a> {
     fn object(&mut self) -> Result<Value, ParseError> {
         self.expect(b'{')?;
         let mut pairs: Vec<(String, Value)> = Vec::new();
-        let mut seen: BTreeSet<String> = BTreeSet::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -328,7 +341,9 @@ impl<'a> Parser<'a> {
                 return Err(self.err("object key must be a string"));
             }
             let key = self.string()?;
-            if !seen.insert(key.clone()) {
+            // Small objects: a scan over the keys so far is cheaper than
+            // a seen-set clone of every key.
+            if pairs.iter().any(|(k, _)| *k == key) {
                 return Err(self.err(&format!("duplicate object key {key:?}")));
             }
             self.skip_ws();

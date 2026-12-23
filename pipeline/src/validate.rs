@@ -555,13 +555,29 @@ pub fn exchange_echo_gap(user: &str, reply: &str) -> bool {
         .all(|w| u.binary_search(&w).is_err())
 }
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn contains_ignore_ascii_case(s: &str, needle: &str) -> bool {
+    let hay = s.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    hay.windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// True when a user turn asks for a definition: `what is ...`,
 /// `what does ... mean ...`, or a bare `define ...` request.
 fn is_define_question(user: &str) -> bool {
-    let u = user.trim().to_ascii_lowercase();
-    u.starts_with("what is")
-        || u.starts_with("define ")
-        || (u.starts_with("what does") && u.contains(" mean"))
+    let u = user.trim();
+    starts_with_ignore_ascii_case(u, "what is")
+        || starts_with_ignore_ascii_case(u, "define ")
+        || (starts_with_ignore_ascii_case(u, "what does") && contains_ignore_ascii_case(u, " mean"))
 }
 
 /// Riddle-frame predicate (Fable's refinement): the copula must sit
@@ -573,21 +589,33 @@ fn is_frame_sentence(text: &str) -> bool {
     let first = text.split(['.', '?', '!']).next().unwrap_or(text);
     // Only word index 2..=6 and the length bounds 4..=14 matter, so the
     // first 15 words are enough (15 means "too long" and returns false).
-    let words: Vec<Cow<'_, str>> = first
-        .split_whitespace()
-        .take(15)
-        .map(normalize_word_cow)
-        .collect();
-    if words.len() < 4 || words.len() > 14 {
+    // Words are trimmed and compared without allocation or lowercasing.
+    let mut words: [&str; 7] = [""; 7];
+    let mut n = 0usize;
+    for raw in first.split_whitespace() {
+        if n > 14 {
+            break;
+        }
+        if n < words.len() {
+            words[n] = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+        }
+        n += 1;
+    }
+    if !(4..=14).contains(&n) {
         return false;
     }
     for i in 2..=5usize {
-        if i + 1 >= words.len() {
+        if i + 1 >= n {
             break;
         }
-        if matches!(words[i].as_ref(), "is" | "are")
-            && matches!(words[i + 1].as_ref(), "a" | "an" | "the")
-            && !matches!(words[i - 1].as_ref(), "what" | "which" | "who" | "how")
+        if (words[i].eq_ignore_ascii_case("is") || words[i].eq_ignore_ascii_case("are"))
+            && (words[i + 1].eq_ignore_ascii_case("a")
+                || words[i + 1].eq_ignore_ascii_case("an")
+                || words[i + 1].eq_ignore_ascii_case("the"))
+            && !(words[i - 1].eq_ignore_ascii_case("what")
+                || words[i - 1].eq_ignore_ascii_case("which")
+                || words[i - 1].eq_ignore_ascii_case("who")
+                || words[i - 1].eq_ignore_ascii_case("how"))
         {
             return true;
         }
@@ -1084,23 +1112,29 @@ pub fn validate_row(
                     &mut errors,
                 );
             }
-            for ch in code.chars() {
-                if (ch as u32) < 0x20 && ch != '\n' && ch != '\t' {
+            let bytes = code.as_bytes();
+            let mut at = 0usize;
+            while at < bytes.len() {
+                let b = bytes[at];
+                if (0x20..0x7f).contains(&b) || b == b'\n' || b == b'\t' {
+                    at += 1;
+                    continue;
+                }
+                if b < 0x20 {
                     err(
                         "control_char",
-                        format!("code has control character U+{:04X}", ch as u32),
+                        format!("code has control character U+{:04X}", b),
                         &mut errors,
                     );
                     break;
                 }
-                if (ch as u32) > 0x7E {
-                    err(
-                        "non_ascii",
-                        format!("code has non-ASCII {ch:?} (plain ASCII only)"),
-                        &mut errors,
-                    );
-                    break;
-                }
+                let ch = code[at..].chars().next().expect("char boundary");
+                err(
+                    "non_ascii",
+                    format!("code has non-ASCII {ch:?} (plain ASCII only)"),
+                    &mut errors,
+                );
+                break;
             }
             for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
                 if code.contains(pat) {
@@ -1115,18 +1149,22 @@ pub fn validate_row(
             for line in code.lines() {
                 let t = line.trim();
                 if let Some(rest) = t.strip_prefix("use ") {
-                    let head: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if rules.code_forbidden_crates.iter().any(|c| c == &head) {
+                    let end = rest
+                        .bytes()
+                        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                        .count();
+                    let head = &rest[..end];
+                    if rules
+                        .code_forbidden_crates
+                        .iter()
+                        .any(|c| c.as_str() == head)
+                    {
                         err(
                             "forbidden_crate",
                             format!("code imports forbidden crate {head:?}"),
                             &mut errors,
                         );
-                    } else if rules.std_only
-                        && !matches!(head.as_str(), "std" | "crate" | "self" | "super")
+                    } else if rules.std_only && !matches!(head, "std" | "crate" | "self" | "super")
                     {
                         err(
                             "non_std_import",
@@ -1298,26 +1336,33 @@ pub fn validate_row(
                 &mut errors,
             );
         }
-        for m in MARKERS {
-            if text.contains(m) {
-                err(
-                    "marker_string",
-                    format!("turn {i} contains wire marker {m:?}"),
-                    &mut errors,
-                );
-                break;
+        // Every marker below holds one of these bytes, so a plain turn
+        // without them skips all six substring searches.
+        if text.bytes().any(|b| matches!(b, b'<' | b'|' | b'[' | b'O')) {
+            for m in MARKERS {
+                if text.contains(m) {
+                    err(
+                        "marker_string",
+                        format!("turn {i} contains wire marker {m:?}"),
+                        &mut errors,
+                    );
+                    break;
+                }
             }
         }
         // No allow blocks anywhere (operator standing order): lint
-        // suppression attributes in dataset code are hard errors.
-        for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
-            if text.contains(pat) {
-                err(
-                    "allow_block",
-                    format!("turn {i} contains {pat:?}; fix the code, never suppress"),
-                    &mut errors,
-                );
-                break;
+        // suppression attributes in dataset code are hard errors. All
+        // four patterns hold '#', so skip them when it is absent.
+        if text.contains('#') {
+            for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
+                if text.contains(pat) {
+                    err(
+                        "allow_block",
+                        format!("turn {i} contains {pat:?}; fix the code, never suppress"),
+                        &mut errors,
+                    );
+                    break;
+                }
             }
         }
         // Std-only datasets: imports inside fences must be std or the
@@ -1328,11 +1373,12 @@ pub fn validate_row(
                 for line in block.lines() {
                     let t = line.trim();
                     if let Some(rest) = t.strip_prefix("use ") {
-                        let head: String = rest
-                            .chars()
-                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                            .collect();
-                        if !matches!(head.as_str(), "std" | "crate" | "self" | "super") {
+                        let end = rest
+                            .bytes()
+                            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                            .count();
+                        let head = &rest[..end];
+                        if !matches!(head, "std" | "crate" | "self" | "super") {
                             err(
                                 "non_std_import",
                                 format!("turn {i} imports {head:?}; std only in this dataset"),

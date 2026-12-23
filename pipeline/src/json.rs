@@ -208,6 +208,28 @@ impl<'a> Parser<'a> {
 
     fn string(&mut self) -> Result<String, ParseError> {
         self.expect(b'"')?;
+        // Fast path: a whole plain ASCII string with no escape. Copy it
+        // straight from the closing quote in one allocation. Any escape,
+        // control byte or non-ASCII byte falls through to the general
+        // loop below, which keeps the original error positions.
+        let bytes = self.bytes;
+        let start = self.pos;
+        let mut pos = start;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' {
+                let text = std::str::from_utf8(&bytes[start..pos]).map_err(|_| ParseError {
+                    pos,
+                    msg: "invalid utf-8 in string".into(),
+                })?;
+                self.pos = pos + 1;
+                return Ok(text.to_string());
+            }
+            if b == b'\\' || !(0x20..0x80).contains(&b) {
+                break;
+            }
+            pos += 1;
+        }
         let mut out = String::new();
         loop {
             // Fast path: copy a whole run of plain ASCII bytes at once.

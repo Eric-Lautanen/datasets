@@ -599,77 +599,93 @@ fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+/// Remove and return the first value under `key`, keeping the rest of
+/// the pair list in order. `strict_row` consumes the parsed object, so
+/// the row's strings move out of it instead of being cloned.
+fn take_field(pairs: &mut Vec<(String, Value)>, key: &str) -> Option<Value> {
+    let pos = pairs.iter().position(|(k, _)| k == key)?;
+    Some(pairs.remove(pos).1)
+}
+
+fn take_string_field(
+    pairs: &mut Vec<(String, Value)>,
+    errors: &mut Vec<Issue>,
+    key: &str,
+) -> String {
+    match take_field(pairs, key) {
+        Some(Value::Str(s)) => s,
+        _ => {
+            errors.push(Issue::new("missing_key", format!("{key} must be a string")));
+            String::new()
+        }
+    }
+}
+
 /// Parse a strict corpus row object into a Row (shape only; the law is
-/// checked in `validate_row`).
-pub fn strict_row(v: &Value) -> Result<Row, Vec<Issue>> {
+/// checked in `validate_row`). Consumes the parsed value and moves its
+/// strings into the row; the caller does not need the value afterwards.
+pub fn strict_row(v: Value) -> Result<Row, Vec<Issue>> {
     let mut errors = Vec::new();
-    let shards = |code: &str, detail: String| Issue::new(code, detail);
-    let obj = match v.as_obj() {
-        Some(o) => o,
-        None => {
-            return Err(vec![shards(
+    let mut pairs = match v {
+        Value::Obj(o) => o,
+        _ => {
+            return Err(vec![Issue::new(
                 "bad_shape",
                 "row must be a JSON object".to_string(),
             )]);
         }
     };
-    for (k, _) in obj {
+    for (k, _) in &pairs {
         if !ROW_KEYS.contains(&k.as_str()) {
-            errors.push(shards("unknown_key", format!("unknown row key {k:?}")));
+            errors.push(Issue::new("unknown_key", format!("unknown row key {k:?}")));
         }
     }
-    let mut req = |key: &str| -> String {
-        match str_field(v, key) {
-            Some(s) => s.to_string(),
-            None => {
-                errors.push(shards("missing_key", format!("{key} must be a string")));
-                String::new()
-            }
-        }
-    };
-    let id = req("id");
-    let category = req("category");
-    let intent = req("intent");
-    let difficulty = req("difficulty");
-    let batch = match v.get("batch") {
+    let id = take_string_field(&mut pairs, &mut errors, "id");
+    let category = take_string_field(&mut pairs, &mut errors, "category");
+    let intent = take_string_field(&mut pairs, &mut errors, "intent");
+    let difficulty = take_string_field(&mut pairs, &mut errors, "difficulty");
+    let batch = match take_field(&mut pairs, "batch") {
         None => None,
-        Some(Value::Str(s)) => Some(s.clone()),
+        Some(Value::Str(s)) => Some(s),
         Some(_) => {
-            errors.push(shards("bad_batch", "batch must be a string".to_string()));
+            errors.push(Issue::new(
+                "bad_batch",
+                "batch must be a string".to_string(),
+            ));
             None
         }
     };
-    let thinking = match v.get("thinking") {
+    let thinking = match take_field(&mut pairs, "thinking") {
         None => None,
-        Some(Value::Str(s)) => Some(s.clone()),
+        Some(Value::Str(s)) => Some(s),
         Some(_) => {
-            errors.push(shards(
+            errors.push(Issue::new(
                 "bad_thinking",
                 "thinking must be a string".to_string(),
             ));
             None
         }
     };
-    let code = match v.get("code") {
+    let code = match take_field(&mut pairs, "code") {
         None => None,
-        Some(Value::Str(s)) => Some(s.clone()),
+        Some(Value::Str(s)) => Some(s),
         Some(_) => {
-            errors.push(shards("bad_code", "code must be a string".to_string()));
+            errors.push(Issue::new("bad_code", "code must be a string".to_string()));
             None
         }
     };
-    let code_check = match v.get("code_check") {
+    let code_check = match take_field(&mut pairs, "code_check") {
         None => None,
-        Some(Value::Str(s)) => Some(s.clone()),
+        Some(Value::Str(s)) => Some(s),
         Some(_) => {
-            errors.push(shards(
+            errors.push(Issue::new(
                 "bad_code_check",
                 "code_check must be a string".to_string(),
             ));
             None
         }
     };
-    let turns = parse_turns_strict(v.get("turns"), &mut errors);
+    let turns = parse_turns_strict(take_field(&mut pairs, "turns"), &mut errors);
     if errors.is_empty() {
         Ok(Row {
             id,
@@ -687,11 +703,11 @@ pub fn strict_row(v: &Value) -> Result<Row, Vec<Issue>> {
     }
 }
 
-fn parse_turns_strict(val: Option<&Value>, errors: &mut Vec<Issue>) -> Vec<(String, String)> {
+fn parse_turns_strict(val: Option<Value>, errors: &mut Vec<Issue>) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let arr = match val.and_then(Value::as_arr) {
-        Some(a) => a,
-        None => {
+    let items = match val {
+        Some(Value::Arr(a)) => a,
+        _ => {
             errors.push(Issue::new(
                 "bad_turns",
                 "turns must be an array".to_string(),
@@ -699,10 +715,10 @@ fn parse_turns_strict(val: Option<&Value>, errors: &mut Vec<Issue>) -> Vec<(Stri
             return out;
         }
     };
-    for (i, t) in arr.iter().enumerate() {
-        let tobj = match t.as_obj() {
-            Some(o) => o,
-            None => {
+    for (i, t) in items.into_iter().enumerate() {
+        let mut tobj = match t {
+            Value::Obj(o) => o,
+            _ => {
                 errors.push(Issue::new(
                     "bad_turns",
                     format!("turn {i} must be an object"),
@@ -710,7 +726,7 @@ fn parse_turns_strict(val: Option<&Value>, errors: &mut Vec<Issue>) -> Vec<(Stri
                 continue;
             }
         };
-        for (k, _) in tobj {
+        for (k, _) in &tobj {
             if !TURN_KEYS.contains(&k.as_str()) {
                 errors.push(Issue::new(
                     "unknown_key",
@@ -718,8 +734,16 @@ fn parse_turns_strict(val: Option<&Value>, errors: &mut Vec<Issue>) -> Vec<(Stri
                 ));
             }
         }
-        match (str_field(t, "role"), str_field(t, "text")) {
-            (Some(r), Some(x)) => out.push((r.to_string(), x.to_string())),
+        let role = take_field(&mut tobj, "role").and_then(|v| match v {
+            Value::Str(s) => Some(s),
+            _ => None,
+        });
+        let text = take_field(&mut tobj, "text").and_then(|v| match v {
+            Value::Str(s) => Some(s),
+            _ => None,
+        });
+        match (role, text) {
+            (Some(r), Some(x)) => out.push((r, x)),
             _ => errors.push(Issue::new(
                 "bad_turns",
                 format!("turn {i}: role and text must be strings"),
@@ -1762,9 +1786,9 @@ mod tests {
             r#"{"id":"en_greeting_000001","category":"greeting","intent":"confirm","difficulty":"easy","turns":[{"role":"user","text":"hi there friend"},{"role":"assistant","text":"hello there friend how are you doing today"}]}"#,
         )
         .expect("parse");
-        let row = strict_row(&v).expect("row");
+        let row = strict_row(v).expect("row");
         assert_eq!(row.id, "en_greeting_000001");
         let bad = crate::json::parse(r#"{"id":"x","zzz":1}"#).expect("parse");
-        assert!(strict_row(&bad).is_err());
+        assert!(strict_row(bad).is_err());
     }
 }

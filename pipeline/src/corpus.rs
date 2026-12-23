@@ -734,18 +734,27 @@ fn corpus_checks(
             continue;
         }
         // Opener concentration: first two words of the first user turn.
+        // The key is built in one scratch string, so a row whose opener
+        // already exists costs no allocation.
         let mut openers: HashMap<String, usize> = HashMap::new();
+        let mut key = String::new();
         for r in group {
             if let Some((_, first)) = r.row.turns.first() {
-                let key: Vec<String> = first
-                    .split_whitespace()
-                    .take(2)
-                    .map(|w| {
-                        w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
-                            .to_ascii_lowercase()
-                    })
-                    .collect();
-                *openers.entry(key.join(" ")).or_insert(0) += 1;
+                key.clear();
+                for (i, w) in first.split_whitespace().take(2).enumerate() {
+                    if i > 0 {
+                        key.push(' ');
+                    }
+                    for ch in w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).chars() {
+                        key.push(ch.to_ascii_lowercase());
+                    }
+                }
+                match openers.get_mut(key.as_str()) {
+                    Some(count) => *count += 1,
+                    None => {
+                        openers.insert(key.clone(), 1);
+                    }
+                }
             }
         }
         // Largest count wins; ties break on the opener text so the

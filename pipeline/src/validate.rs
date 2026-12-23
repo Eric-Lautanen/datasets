@@ -8,6 +8,7 @@
 
 use crate::categories::{is_token, Category, Rules};
 use crate::json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -258,26 +259,38 @@ fn normalize_word(raw: &str) -> String {
 /// judge echo identically. Exactly one suffix is stripped
 /// (`strip_suffix`, never repeated trimming), so `needed` keeps
 /// `need` and `classes` keeps `class`, matching their base forms.
+#[cfg(test)]
 pub fn stem_word(word: &str) -> String {
+    stem_cow(word).into_owned()
+}
+
+fn stem_cow(word: &str) -> Cow<'_, str> {
     let stemmed = stem_once(word);
     // One trailing e is silent in most verb and noun forms:
     // create/created, move/moved, cache/caches all meet once the
     // e is dropped from both sides.
     if stemmed.len() > 3 && stemmed.ends_with('e') {
-        return stemmed[..stemmed.len() - 1].to_string();
+        return match stemmed {
+            Cow::Borrowed(s) => Cow::Borrowed(&s[..s.len() - 1]),
+            Cow::Owned(s) => Cow::Owned(s[..s.len() - 1].to_string()),
+        };
     }
     stemmed
 }
 
-fn stem_once(word: &str) -> String {
+/// Same rules as `stem_word`, but borrows the input when no rule
+/// applies and borrows a slice of it when a suffix is cut. The echo
+/// scan runs over every word of every exchange, so most words need no
+/// allocation at all.
+fn stem_once(word: &str) -> Cow<'_, str> {
     if word.len() > 4 {
         if let Some(base) = word.strip_suffix("ies") {
-            return format!("{base}y");
+            return Cow::Owned(format!("{base}y"));
         }
     }
     // Common verb forms whose stem needs the final e restored.
     if matches!(word, "used" | "using" | "uses") {
-        return "use".to_string();
+        return Cow::Borrowed("use");
     }
     for suffix in ["ingly", "edly", "ing", "ed"] {
         if word.len() > suffix.len() + 2 {
@@ -301,7 +314,7 @@ fn stem_once(word: &str) -> String {
                 {
                     cut = &cut[..cut.len() - 1];
                 }
-                return cut.to_string();
+                return Cow::Borrowed(cut);
             }
         }
     }
@@ -312,12 +325,12 @@ fn stem_once(word: &str) -> String {
         || word.ends_with("zes")
     {
         if let Some(base) = word.strip_suffix("es") {
-            return base.to_string();
+            return Cow::Borrowed(base);
         }
     }
     if word.len() > 5 && word.ends_with("ses") {
         if let Some(base) = word.strip_suffix("es") {
-            return base.to_string();
+            return Cow::Borrowed(base);
         }
     }
     if word.len() > 3
@@ -326,28 +339,37 @@ fn stem_once(word: &str) -> String {
         && !word.ends_with("us")
         && !word.ends_with("is")
     {
-        return word[..word.len() - 1].to_string();
+        return Cow::Borrowed(&word[..word.len() - 1]);
     }
-    word.to_string()
+    Cow::Borrowed(word)
 }
 
 /// One token's content word: 3-letter floor, lowercased, stopword
 /// filter, stemmed. Shared by `content_words` and the lazy echo scan.
-fn content_word_of(raw: &str) -> Option<String> {
+/// Borrows the token when it is already lowercase and unstemmed.
+fn content_word_of(raw: &str) -> Option<Cow<'_, str>> {
     if raw.len() < 3 {
         return None;
     }
-    let w = raw.to_ascii_lowercase();
-    if STOPWORDS.contains(&w.as_str()) {
+    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        let w = raw.to_ascii_lowercase();
+        if STOPWORDS.contains(&w.as_str()) {
+            return None;
+        }
+        // The lowered word is local, so its stem must own its bytes.
+        return Some(Cow::Owned(stem_cow(&w).into_owned()));
+    }
+    if STOPWORDS.contains(&raw) {
         return None;
     }
-    Some(stem_word(&w))
+    Some(stem_cow(raw))
 }
 
 /// Content words for the zero-overlap finder (lexical echo is the
 /// learnable conditioning signal at small model sizes). Stemmed,
 /// 3-letter floor, shared stopwords: the one implementation both
 /// gates use.
+#[cfg(test)]
 pub fn content_words(text: &str) -> BTreeSet<String> {
     // Tokenize on every non-alphanumeric character so generic syntax
     // (Option<NonZeroU32>, Vec<u8>) yields its inner words, matching
@@ -355,6 +377,7 @@ pub fn content_words(text: &str) -> BTreeSet<String> {
     prose_lines(text)
         .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
         .filter_map(content_word_of)
+        .map(Cow::into_owned)
         .collect()
 }
 
@@ -366,16 +389,22 @@ pub fn exchange_echo_gap(user: &str, reply: &str) -> bool {
     if reply.trim_end().ends_with('?') {
         return false;
     }
-    let u = content_words(user);
+    let mut u: Vec<Cow<'_, str>> = prose_lines(user)
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter_map(content_word_of)
+        .collect();
     if u.is_empty() {
         return false;
     }
+    // Sorted list + binary search: the user turn is a handful of words,
+    // so this beats a tree with one node per word.
+    u.sort_unstable();
     // Scan the reply lazily and stop at the first echoed word: the
     // reply's word set is never built.
     prose_lines(reply)
         .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
         .filter_map(content_word_of)
-        .all(|w| !u.contains(&w))
+        .all(|w| u.binary_search(&w).is_err())
 }
 
 /// True when a user turn asks for a definition: `what is ...`,

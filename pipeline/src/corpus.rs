@@ -62,6 +62,120 @@ impl std::hash::BuildHasher for FastBuild {
 
 type FastMap<K, V> = HashMap<K, V, FastBuild>;
 
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = FastHasher(0);
+    h.write(bytes);
+    let v = h.finish();
+    v ^ (v >> 32)
+}
+
+/// Shingle interning table built by the near-dup scan and, when the load
+/// collects dedup data, handed to `add` so the door does not rebuild it.
+/// The keys live in one owned byte arena and the table is a small
+/// open-addressed slot array, so the index can be moved freely (it
+/// borrows nothing from the per-row sets) and `add` can look up a
+/// candidate shingle without copying or borrowing strings. `postings`
+/// holds the prefix posting lists the scan already built: shingle id ->
+/// base row indexes that carry that shingle in their prefix.
+#[derive(Debug)]
+pub struct ShingleIndex {
+    arena: Vec<u8>,
+    spans: Vec<(usize, usize)>,
+    slots: Vec<u32>,
+    df: Vec<u32>,
+    postings: Vec<Vec<u32>>,
+}
+
+impl ShingleIndex {
+    fn empty() -> Self {
+        ShingleIndex {
+            arena: Vec::new(),
+            spans: Vec::new(),
+            slots: vec![0; 16],
+            df: Vec::new(),
+            postings: Vec::new(),
+        }
+    }
+
+    fn with_tokens(total_tokens: usize) -> Self {
+        // Unique shingles run near half the token total; a 0.5 load
+        // factor on the slot array avoids growth on current corpora.
+        let estimate = total_tokens / 2 + 16;
+        let slots_len = (estimate * 2).next_power_of_two();
+        ShingleIndex {
+            arena: Vec::new(),
+            spans: Vec::with_capacity(estimate),
+            slots: vec![0; slots_len],
+            df: Vec::with_capacity(estimate),
+            postings: Vec::with_capacity(estimate),
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_len = (self.slots.len() * 2).max(16);
+        let mut slots = vec![0u32; new_len];
+        let mask = new_len - 1;
+        for (id, &(off, len)) in self.spans.iter().enumerate() {
+            let bytes = &self.arena[off..off + len];
+            let mut pos = hash_bytes(bytes) as usize & mask;
+            while slots[pos] != 0 {
+                pos = (pos + 1) & mask;
+            }
+            slots[pos] = id as u32 + 1;
+        }
+        self.slots = slots;
+    }
+
+    fn intern(&mut self, s: &str) -> u32 {
+        if (self.spans.len() + 1) * 10 >= self.slots.len() * 7 {
+            self.grow();
+        }
+        let bytes = s.as_bytes();
+        let mask = self.slots.len() - 1;
+        let mut pos = hash_bytes(bytes) as usize & mask;
+        loop {
+            let entry = self.slots[pos];
+            if entry == 0 {
+                let id = self.spans.len() as u32;
+                let start = self.arena.len();
+                self.arena.extend_from_slice(bytes);
+                self.spans.push((start, bytes.len()));
+                self.df.push(0);
+                self.postings.push(Vec::new());
+                self.slots[pos] = id + 1;
+                return id;
+            }
+            let id = entry - 1;
+            let (off, len) = self.spans[id as usize];
+            if len == bytes.len() && &self.arena[off..off + len] == bytes {
+                return id;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    /// Interned id of a shingle, or `None` when the corpus has never
+    /// seen it (then it cannot share a posting list with any base row).
+    pub fn get(&self, s: &str) -> Option<u32> {
+        let bytes = s.as_bytes();
+        let mask = self.slots.len() - 1;
+        let mut pos = hash_bytes(bytes) as usize & mask;
+        loop {
+            let entry = self.slots[pos];
+            if entry == 0 {
+                return None;
+            }
+            let id = entry - 1;
+            let (off, len) = self.spans[id as usize];
+            if len == bytes.len() && &self.arena[off..off + len] == bytes {
+                return Some(id);
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CorpusRow {
     pub row: Row,
@@ -92,6 +206,9 @@ pub struct LoadResult {
     /// rows). `Some` only for `load_corpus_with_prebuilt`, `None` for
     /// `load_corpus`.
     pub dedup_rows: Option<Vec<DedupRow>>,
+    /// Interned shingle index and prefix postings built by the near-dup
+    /// scan, kept for the append door only when `dedup_at_append` is on.
+    pub dedup_index: Option<ShingleIndex>,
 }
 
 pub fn categories_path(dir: &Path) -> PathBuf {
@@ -308,7 +425,7 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
         }
     }
 
-    let dedup_rows = corpus_checks(
+    let (dedup_rows, dedup_index) = corpus_checks(
         &rows,
         &rules,
         categories.as_ref(),
@@ -323,6 +440,7 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
         warnings,
         categories,
         dedup_rows,
+        dedup_index,
     })
 }
 
@@ -338,32 +456,34 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
 /// posting lists and the Jaccard merge are integer work, not string work.
 /// The length-ratio precheck stays as it was: similarity can never exceed
 /// min/max. Output sorted by (i, j) so reports are deterministic.
+#[cfg(test)]
 fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usize, f64)> {
+    near_dup_scan(sets, threshold, false).0
+}
+
+/// The scan behind `near_dup_pairs`. When `keep_index` is true it also
+/// returns the interned shingle table and the prefix posting lists it
+/// built, so the append door can reuse them instead of rebuilding its
+/// own index. Read-only callers pass false and drop both.
+fn near_dup_scan(
+    sets: &[BTreeSet<String>],
+    threshold: f64,
+    keep_index: bool,
+) -> (Vec<(usize, usize, f64)>, Option<ShingleIndex>) {
     if threshold.is_nan() || threshold >= 1.0 {
-        return Vec::new(); // similarity is at most 1.0, so nothing can exceed it
+        // similarity is at most 1.0, so nothing can exceed it
+        return (Vec::new(), keep_index.then(ShingleIndex::empty));
     }
     let threshold = threshold.max(0.0);
     // Intern each shingle and count in how many sets it appears (df).
-    // Pre-sized from the token total so the table does not rehash its
-    // way up to ~2M keys.
     let total_tokens: usize = sets.iter().map(BTreeSet::len).sum();
-    let mut ids: FastMap<&str, u32> =
-        FastMap::with_capacity_and_hasher(total_tokens / 2 + 16, FastBuild);
-    let mut df: Vec<usize> = Vec::with_capacity(total_tokens / 2 + 16);
+    let mut index = ShingleIndex::with_tokens(total_tokens);
     let mut rows: Vec<Vec<u32>> = Vec::with_capacity(sets.len());
     for set in sets {
         let mut v: Vec<u32> = Vec::with_capacity(set.len());
         for sh in set {
-            let id = match ids.get(sh.as_str()) {
-                Some(&id) => id,
-                None => {
-                    let id = df.len() as u32;
-                    ids.insert(sh.as_str(), id);
-                    df.push(0);
-                    id
-                }
-            };
-            df[id as usize] += 1;
+            let id = index.intern(sh);
+            index.df[id as usize] += 1;
             v.push(id);
         }
         v.sort_unstable(); // unique already: the input is a set
@@ -378,14 +498,18 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
             continue;
         }
         let mut tokens = row.clone();
-        tokens.sort_by(|a, b| df[*a as usize].cmp(&df[*b as usize]).then_with(|| a.cmp(b)));
+        tokens.sort_by(|a, b| {
+            index.df[*a as usize]
+                .cmp(&index.df[*b as usize])
+                .then_with(|| a.cmp(b))
+        });
         let keep = len - (threshold * len as f64).floor() as usize;
         tokens.truncate(keep);
         prefixes.push(tokens);
     }
     // Dense posting lists by shingle id (a sparsely filled hash map
-    // here was slower than the flat table at this size).
-    let mut postings: Vec<Vec<usize>> = vec![Vec::new(); df.len()];
+    // here was slower than the flat table at this size). The lists stay
+    // inside `index`, so the append door gets them for free.
     let mut seen = vec![0usize; sets.len()];
     let mut stamp = 0usize;
     let mut touched: Vec<usize> = Vec::new();
@@ -393,7 +517,8 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
     for (j, prefix) in prefixes.iter().enumerate() {
         stamp += 1;
         for &sh in prefix {
-            for &i in &postings[sh as usize] {
+            for &i in &index.postings[sh as usize] {
+                let i = i as usize;
                 if seen[i] != stamp {
                     seen[i] = stamp;
                     touched.push(i);
@@ -428,11 +553,46 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
         }
         touched.clear();
         for &sh in prefix {
-            postings[sh as usize].push(j);
+            index.postings[sh as usize].push(j as u32);
         }
     }
     out.sort_by_key(|(i, j, _)| (*i, *j));
-    out
+    (out, keep_index.then_some(index))
+}
+
+/// Candidate-side prefix filter over a loaded index: the rarest
+/// `len - floor(t * len)` shingles of the candidate in the same (df, id)
+/// order the corpus scan used, then the base rows whose prefixes carry
+/// one of them. A shingle the corpus has never seen cannot be shared,
+/// so it sorts first (df 0) and probes nothing. Any base row above the
+/// gate is found (the prefix theorem), and the caller still computes
+/// the exact Jaccard over the full sets before it reports a duplicate.
+fn prefix_partners(
+    index: &ShingleIndex,
+    set: &BTreeSet<String>,
+    threshold: f64,
+    partners: &mut BTreeSet<usize>,
+) {
+    if threshold.is_nan() || threshold >= 1.0 || set.is_empty() {
+        return;
+    }
+    let threshold = threshold.max(0.0);
+    let mut tokens: Vec<(u32, u32)> = set
+        .iter()
+        .map(|sh| match index.get(sh) {
+            Some(id) => (index.df[id as usize], id),
+            None => (0, u32::MAX),
+        })
+        .collect();
+    tokens.sort_unstable();
+    let keep = set.len() - (threshold * set.len() as f64).floor() as usize;
+    for &(_, id) in tokens.iter().take(keep) {
+        if id != u32::MAX {
+            for &r in &index.postings[id as usize] {
+                partners.insert(r as usize);
+            }
+        }
+    }
 }
 
 /// Corpus-wide checks. Returns the per-row dedup data (id, conversation
@@ -445,7 +605,7 @@ fn corpus_checks(
     collect_dedup: bool,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
-) -> Option<Vec<DedupRow>> {
+) -> (Option<Vec<DedupRow>>, Option<ShingleIndex>) {
     let valid: Vec<&CorpusRow> = rows.iter().filter(|r| r.valid).collect();
 
     // Duplicate ids.
@@ -506,7 +666,9 @@ fn corpus_checks(
     } else {
         warnings
     };
-    for (i, j, sim) in near_dup_pairs(&sets, rules.near_dup_similarity) {
+    let keep_index = collect_dedup && rules.dedup_at_append;
+    let (pairs, dedup_index) = near_dup_scan(&sets, rules.near_dup_similarity, keep_index);
+    for (i, j, sim) in pairs {
         near_sink.push(format!(
             "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
             valid[i].row.id,
@@ -699,7 +861,7 @@ fn corpus_checks(
             ));
         }
     }
-    dedup_rows
+    (dedup_rows, dedup_index)
 }
 
 pub fn serialize_row(row: &Row) -> String {
@@ -1065,10 +1227,11 @@ pub fn add_rows(
 
     // Near-dup state. The shingle sets and sketches were built during
     // load (the same sets the near-duplicate law used) and stay in
-    // `base_sets`, which is never changed after this point: that lets
-    // the index borrow their shingle strings as keys, so the door does
-    // not clone ~2M unique strings. Rows accepted in this batch live in
-    // `new_sets` with a small owned index beside it.
+    // `base_sets`. The interned shingle table and prefix postings that
+    // the near-dup scan already built come from the load as well
+    // (`dedup_index`), so the door does not intern ~2M shingles again.
+    // Rows accepted in this batch live in `new_sets` with a small owned
+    // index beside it.
     let base_sets: Vec<(String, BTreeSet<String>, String)> = loaded
         .dedup_rows
         .take()
@@ -1077,41 +1240,14 @@ pub fn add_rows(
         .map(|d| (d.id, d.shingles, d.sketch))
         .collect();
     let base_len = base_sets.len();
+    let dedup_index = loaded.dedup_index.take();
 
-    // Inverted index built once per run: shingle -> id -> corpus row
-    // indexes, plus sketch -> id for exact duplicates. A candidate is
-    // compared only against rows sharing a shingle (dedup at append
-    // time, not at training time). The fast hasher keeps the 2M+ key
-    // lookups cheap and the maps are pre-sized from the token total.
-    // Posting lists are a flat linked list per shingle (head index into
-    // row/next arrays) instead of one `Vec` per shingle: ~2M unique
-    // shingles meant ~2M tiny heap allocations on every start-up.
-    const NO_POSTING: u32 = u32::MAX;
-    let total_shingles: usize = base_sets.iter().map(|(_, set, _)| set.len()).sum();
-    let mut shingle_ids: FastMap<&str, u32> =
-        FastMap::with_capacity_and_hasher(total_shingles / 2 + 16, FastBuild);
-    let mut posting_head: Vec<u32> = Vec::with_capacity(total_shingles / 2 + 16);
-    let mut posting_next: Vec<u32> = Vec::with_capacity(total_shingles);
-    let mut posting_row: Vec<u32> = Vec::with_capacity(total_shingles);
+    // Sketch -> id for exact duplicates. Small next to the shingle
+    // table, so it is built here from the loaded sketches.
     let mut sketch_map: FastMap<&str, &str> =
         FastMap::with_capacity_and_hasher(base_len, FastBuild);
-    for (idx, (id, set, sk)) in base_sets.iter().enumerate() {
+    for (id, _, sk) in &base_sets {
         sketch_map.entry(sk.as_str()).or_insert(id.as_str());
-        for sh in set {
-            let sid = match shingle_ids.get(sh.as_str()) {
-                Some(&sid) => sid,
-                None => {
-                    let sid = posting_head.len() as u32;
-                    shingle_ids.insert(sh.as_str(), sid);
-                    posting_head.push(NO_POSTING);
-                    sid
-                }
-            };
-            let entry = posting_row.len() as u32;
-            posting_row.push(idx as u32);
-            posting_next.push(posting_head[sid as usize]);
-            posting_head[sid as usize] = entry;
-        }
     }
     // Rows accepted in this batch: owned mirrors, small by design.
     let mut new_sets: Vec<(String, BTreeSet<String>, String)> = Vec::new();
@@ -1286,17 +1422,15 @@ pub fn add_rows(
         let mut dup: Option<(String, f64)> = None;
         if rules.dedup_at_append {
             let mut partners: BTreeSet<usize> = BTreeSet::new();
+            // Batch rows accepted so far: the small owned index.
             for sh in &cand_set {
-                if let Some(&sid) = shingle_ids.get(sh.as_str()) {
-                    let mut entry = posting_head[sid as usize];
-                    while entry != NO_POSTING {
-                        partners.insert(posting_row[entry as usize] as usize);
-                        entry = posting_next[entry as usize];
-                    }
-                }
                 if let Some(idxs) = batch_index.get(sh.as_str()) {
                     partners.extend(idxs.iter().copied());
                 }
+            }
+            // Corpus rows: prefix filter over the index the load built.
+            if let Some(index) = &dedup_index {
+                prefix_partners(index, &cand_set, rules.near_dup_similarity, &mut partners);
             }
             for idx in partners {
                 // Corpus rows occupy 0..base_len; rows accepted in this
@@ -1487,7 +1621,10 @@ pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), Str
 
 #[cfg(test)]
 mod tests {
-    use super::{input_has_rust, near_dup_pairs, LockGuard, ERR_LOCKED_PREFIX};
+    use super::{
+        input_has_rust, near_dup_pairs, near_dup_scan, prefix_partners, LockGuard,
+        ERR_LOCKED_PREFIX,
+    };
     use crate::validate::{jaccard_similarity, InputRow};
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -1596,6 +1733,56 @@ mod tests {
                 }
                 assert_eq!(got, want, "round {round} threshold {threshold}");
             }
+        }
+    }
+
+    #[test]
+    fn prefix_filter_candidates_cover_every_pair_above_the_gate() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let mut make_sets = |count: usize, with_new: bool| -> Vec<BTreeSet<String>> {
+            (0..count)
+                .map(|_| {
+                    let len = 1 + next() % 12;
+                    let mut s: BTreeSet<String> =
+                        (0..len).map(|_| format!("t{}", next() % 14)).collect();
+                    if with_new && next() % 3 == 0 {
+                        s.insert("unseen".to_string());
+                    }
+                    s
+                })
+                .collect()
+        };
+        let base = make_sets(30, false);
+        let queries = make_sets(12, true);
+        for threshold in [0.0, 0.2, 0.4, 0.6, 0.8] {
+            let (_pairs, index) = near_dup_scan(&base, threshold, true);
+            let index = index.expect("index kept when asked");
+            for q in &queries {
+                let mut got = BTreeSet::new();
+                prefix_partners(&index, q, threshold, &mut got);
+                for (i, b) in base.iter().enumerate() {
+                    if jaccard_similarity(q, b) > threshold {
+                        assert!(
+                            got.contains(&i),
+                            "threshold {threshold}: row {i} above gate not found"
+                        );
+                    }
+                }
+            }
+            // A shingle the corpus never saw probes nothing.
+            let fresh: BTreeSet<String> = ["unseen", "also_unseen"]
+                .iter()
+                .map(|w| w.to_string())
+                .collect();
+            let mut none = BTreeSet::new();
+            prefix_partners(&index, &fresh, threshold, &mut none);
+            assert!(none.is_empty());
         }
     }
 

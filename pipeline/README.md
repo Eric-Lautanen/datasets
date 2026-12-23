@@ -90,10 +90,12 @@ Rust gate → exact-duplicate check → near-duplicate check against the
 whole corpus and the batch (the prefix-filtered inverted index below) (`similarity > rules.near_dup_similarity`,
 0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
 Dedup happens here, at append time — never deferred to training. The
-per-row shingle sets and sketches come from the same load that checks the
-corpus (`load_corpus_with_prebuilt`); the door does not shingle or sketch
-rows a second time, and read-only commands use plain `load_corpus` so
-they pay nothing for it. An inverted index (shingle → row ids) is built
+per-row sketches and shingle counts come from the same load that checks
+the corpus (`load_corpus_with_prebuilt`); the near-dup scan cuts shingles
+from each sketch directly, and the door builds a base row's shingle set
+only when that row becomes a partner of a candidate, so no per-row set is
+built up front. Read-only commands use plain `load_corpus` and pay
+nothing for the dedup data. An inverted index (shingle → row ids) is built
 once per run and kept across appends in the run, so a candidate is
 compared only against rows sharing a shingle. The load hands the door
 the shingle table and prefix posting lists that the near-dup scan

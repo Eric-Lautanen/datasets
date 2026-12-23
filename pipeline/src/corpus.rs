@@ -203,14 +203,15 @@ pub struct CorpusRow {
 }
 
 /// One valid row's dedup data for the append door: the row id, the
-/// conversation shingle set and the conversation sketch. The load
-/// builds it only when the caller asks, so read-only commands do not
-/// pay for it.
+/// conversation sketch and its shingle count. The load builds it only
+/// when the caller asks, so read-only commands do not pay for it. The
+/// shingle set itself is cut from the sketch on demand for the few
+/// rows that become near-dup partners of a candidate.
 #[derive(Debug)]
 pub struct DedupRow {
     pub id: String,
-    pub shingles: BTreeSet<String>,
     pub sketch: String,
+    pub shingle_count: usize,
 }
 
 #[derive(Debug)]
@@ -485,10 +486,9 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
     near_dup_scan(sets, threshold, false).0
 }
 
-/// The scan behind `near_dup_pairs`. When `keep_index` is true it also
-/// returns the interned shingle table and the prefix posting lists it
-/// built, so the append door can reuse them instead of rebuilding its
-/// own index. Read-only callers pass false and drop both.
+/// The scan behind `near_dup_pairs`, kept as a test over explicit
+/// shingle sets. Production callers intern straight from the sketches.
+#[cfg(test)]
 fn near_dup_scan(
     sets: &[BTreeSet<String>],
     threshold: f64,
@@ -516,32 +516,38 @@ fn near_dup_scan(
     near_dup_finish(index, rows, threshold, keep_index)
 }
 
-/// Near-duplicate scan for read-only callers that have the row sketches
-/// but do not need the shingle sets. Shingles are cut out of the sketch
-/// as slices and interned directly, so no per-shingle String or tree
-/// node is ever built. Same scan core as `near_dup_scan`.
+/// Number of shingles a normalized sketch produces at this size.
+fn shingle_count(sk: &str, size: usize) -> usize {
+    if sk.is_empty() {
+        return 0;
+    }
+    let size = size.max(1);
+    let words = sk.bytes().filter(|&b| b == b' ').count() + 1;
+    if words <= size {
+        words
+    } else {
+        words - size + 1
+    }
+}
+
+/// Near-duplicate scan over row sketches. Shingles are cut out of the
+/// sketch as slices and interned directly, so no per-shingle String or
+/// tree node is built. When `keep_index` is true it also returns the
+/// interned shingle table and the prefix posting lists it built, so
+/// the append door can reuse them instead of rebuilding its own index.
 fn near_dup_scan_sketches(
     sketches: &[String],
     shingle_size: usize,
     threshold: f64,
-) -> Vec<(usize, usize, f64)> {
+    keep_index: bool,
+) -> (Vec<(usize, usize, f64)>, Option<ShingleIndex>) {
     if threshold.is_nan() || threshold >= 1.0 {
-        return Vec::new();
+        // similarity is at most 1.0, so nothing can exceed it
+        return (Vec::new(), keep_index.then(ShingleIndex::empty));
     }
     let threshold = threshold.max(0.0);
     let size = shingle_size.max(1);
-    let mut total_tokens = 0usize;
-    for sk in sketches {
-        if sk.is_empty() {
-            continue;
-        }
-        let words = sk.bytes().filter(|&b| b == b' ').count() + 1;
-        total_tokens += if words <= size {
-            words
-        } else {
-            words - size + 1
-        };
-    }
+    let total_tokens: usize = sketches.iter().map(|sk| shingle_count(sk, size)).sum();
     let mut index = ShingleIndex::with_tokens(total_tokens);
     let mut rows: Vec<Vec<u32>> = Vec::with_capacity(sketches.len());
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -585,7 +591,7 @@ fn near_dup_scan_sketches(
         }
         rows.push(v);
     }
-    near_dup_finish(index, rows, threshold, false).0
+    near_dup_finish(index, rows, threshold, keep_index)
 }
 
 fn near_dup_finish(
@@ -749,22 +755,10 @@ fn corpus_checks(
     }
 
     // One normalized pass per row: the sketch feeds exact-duplicate
-    // detection and the append door's dedup data, and the shingle set is
-    // built from that same sketch. Separate loops used to join the turns
-    // and normalize the conversation three times for every row.
+    // detection, the near-dup scan and the append door's dedup data.
     let mut sketches: Vec<String> = Vec::with_capacity(valid.len());
-    let mut sets: Vec<BTreeSet<String>> = Vec::new();
-    if collect_dedup {
-        sets.reserve(valid.len());
-        for r in &valid {
-            let sk = sketch(&conversation_text(&r.row));
-            sets.push(shingles_of_sketch(&sk, rules.shingle_size));
-            sketches.push(sk);
-        }
-    } else {
-        for r in &valid {
-            sketches.push(sketch(&conversation_text(&r.row)));
-        }
+    for r in &valid {
+        sketches.push(sketch(&conversation_text(&r.row)));
     }
 
     // Exact duplicate conversations (normalized sketch).
@@ -794,14 +788,12 @@ fn corpus_checks(
         warnings
     };
     let keep_index = collect_dedup && rules.dedup_at_append;
-    let (pairs, dedup_index) = if collect_dedup {
-        near_dup_scan(&sets, rules.near_dup_similarity, keep_index)
-    } else {
-        (
-            near_dup_scan_sketches(&sketches, rules.shingle_size, rules.near_dup_similarity),
-            None,
-        )
-    };
+    let (pairs, dedup_index) = near_dup_scan_sketches(
+        &sketches,
+        rules.shingle_size,
+        rules.near_dup_similarity,
+        keep_index,
+    );
     for (i, j, sim) in pairs {
         near_sink.push(format!(
             "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",
@@ -812,18 +804,17 @@ fn corpus_checks(
             rules.near_dup_similarity
         ));
     }
-    // Dedup data for the append door: hand over the sets just built
-    // instead of making `add` shingle every row again. Ordered like
-    // `valid`, so it lines up with `rows` filtered to valid rows.
+    // Dedup data for the append door: hand over the sketches just built.
+    // Ordered like `valid`, so it lines up with `rows` filtered to valid
+    // rows.
     let dedup_rows = if collect_dedup {
         Some(
             valid
                 .iter()
-                .zip(sets)
                 .zip(sketches)
-                .map(|((r, set), sk)| DedupRow {
+                .map(|(r, sk)| DedupRow {
                     id: r.row.id.clone(),
-                    shingles: set,
+                    shingle_count: shingle_count(&sk, rules.shingle_size),
                     sketch: sk,
                 })
                 .collect(),
@@ -1368,28 +1359,29 @@ pub fn add_rows(
     };
     let mut next_seq = max_id_seq(&loaded.rows, slug, &rules.id_prefix) + 1;
 
-    // Near-dup state. The shingle sets and sketches were built during
-    // load (the same sets the near-duplicate law used) and stay in
-    // `base_sets`. The interned shingle table and prefix postings that
-    // the near-dup scan already built come from the load as well
-    // (`dedup_index`), so the door does not intern ~2M shingles again.
-    // Rows accepted in this batch live in `new_sets` with a small owned
-    // index beside it.
-    let base_sets: Vec<(String, BTreeSet<String>, String)> = loaded
+    // Near-dup state. The sketches were built during load (the same
+    // sketches the near-duplicate law used) and stay in `base_sets`. The
+    // interned shingle table and prefix postings that the near-dup scan
+    // already built come from the load as well (`dedup_index`), so the
+    // door does not intern ~2M shingles again. A base row's shingle set
+    // is cut from its sketch only when that row becomes a partner of a
+    // candidate. Rows accepted in this batch live in `new_sets` with a
+    // small owned index beside it.
+    let base_rows: Vec<(String, String, usize)> = loaded
         .dedup_rows
         .take()
         .unwrap_or_default()
         .into_iter()
-        .map(|d| (d.id, d.shingles, d.sketch))
+        .map(|d| (d.id, d.sketch, d.shingle_count))
         .collect();
-    let base_len = base_sets.len();
+    let base_len = base_rows.len();
     let dedup_index = loaded.dedup_index.take();
 
     // Sketch -> id for exact duplicates. Small next to the shingle
     // table, so it is built here from the loaded sketches.
     let mut sketch_map: FastMap<&str, &str> =
         FastMap::with_capacity_and_hasher(base_len, FastBuild);
-    for (id, _, sk) in &base_sets {
+    for (id, sk, _) in &base_rows {
         sketch_map.entry(sk.as_str()).or_insert(id.as_str());
     }
     // Rows accepted in this batch: owned mirrors, small by design.
@@ -1578,20 +1570,29 @@ pub fn add_rows(
             for idx in partners {
                 // Corpus rows occupy 0..base_len; rows accepted in this
                 // batch follow them as base_len + k in `new_sets`.
-                let (other_id, other_set) = if idx < base_len {
-                    (&base_sets[idx].0, &base_sets[idx].1)
+                let (other_id, sim) = if idx < base_len {
+                    let (other_id, other_sk, other_len) = &base_rows[idx];
+                    let (mn, mx) = (
+                        cand_set.len().min(*other_len),
+                        cand_set.len().max(*other_len),
+                    );
+                    if mx == 0 || (mn as f64) <= rules.near_dup_similarity * (mx as f64) {
+                        continue;
+                    }
+                    let other_set = shingles_of_sketch(other_sk, rules.shingle_size);
+                    (other_id, jaccard_similarity(&cand_set, &other_set))
                 } else {
                     let r = &new_sets[idx - base_len];
-                    (&r.0, &r.1)
+                    let other_set = &r.1;
+                    let (mn, mx) = (
+                        cand_set.len().min(other_set.len()),
+                        cand_set.len().max(other_set.len()),
+                    );
+                    if mx == 0 || (mn as f64) <= rules.near_dup_similarity * (mx as f64) {
+                        continue;
+                    }
+                    (&r.0, jaccard_similarity(&cand_set, other_set))
                 };
-                let (mn, mx) = (
-                    cand_set.len().min(other_set.len()),
-                    cand_set.len().max(other_set.len()),
-                );
-                if mx == 0 || (mn as f64) <= rules.near_dup_similarity * (mx as f64) {
-                    continue;
-                }
-                let sim = jaccard_similarity(&cand_set, other_set);
                 if sim > rules.near_dup_similarity && dup.as_ref().is_none_or(|(_, s)| sim > *s) {
                     dup = Some((other_id.clone(), sim));
                 }

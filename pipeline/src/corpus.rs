@@ -761,21 +761,41 @@ fn corpus_checks(
         sketches.push(sketch(&conversation_text(&r.row)));
     }
 
-    // Exact duplicate conversations (normalized sketch).
-    let mut by_sketch: HashMap<&str, Vec<String>> = HashMap::new();
-    for (r, sk) in valid.iter().zip(&sketches) {
-        by_sketch
-            .entry(sk.as_str())
-            .or_default()
-            .push(r.row.id.clone());
+    // Exact duplicate conversations (normalized sketch). Most sketches
+    // are unique, so the map holds one borrowed id until a second row
+    // shares the sketch; no id or list is cloned for unique rows.
+    enum Seen<'a> {
+        One(&'a str),
+        Many(Vec<&'a str>),
     }
-    let mut dup_sketch: Vec<&Vec<String>> =
-        by_sketch.values().filter(|ids| ids.len() > 1).collect();
+    let mut by_sketch: HashMap<&str, Seen<'_>> = HashMap::new();
+    for (r, sk) in valid.iter().zip(&sketches) {
+        let id = r.row.id.as_str();
+        match by_sketch.entry(sk.as_str()) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(Seen::One(id));
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
+                Seen::One(first) => {
+                    let first = *first;
+                    *o.get_mut() = Seen::Many(vec![first, id]);
+                }
+                Seen::Many(ids) => ids.push(id),
+            },
+        }
+    }
+    let mut dup_sketch: Vec<&Vec<&str>> = by_sketch
+        .values()
+        .filter_map(|seen| match seen {
+            Seen::One(_) => None,
+            Seen::Many(ids) => Some(ids),
+        })
+        .collect();
     dup_sketch.sort();
     for ids in dup_sketch {
         errors.push(format!(
             "duplicate_conversation: {} share one normalized conversation",
-            ids.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+            ids.iter().take(4).copied().collect::<Vec<_>>().join(", ")
         ));
     }
 

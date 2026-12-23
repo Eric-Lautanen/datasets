@@ -326,23 +326,43 @@ pub fn sketch(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last_hash = false;
     let mut last_space = true; // trims leading space too
-    for ch in text.chars() {
-        if ch.is_ascii_digit() {
-            if !last_hash {
-                out.push('#');
-                last_hash = true;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_digit() {
+                if !last_hash {
+                    out.push('#');
+                    last_hash = true;
+                }
+                last_space = false;
+            } else if matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+                last_hash = false;
+            } else {
+                out.push(b.to_ascii_lowercase() as char);
+                last_hash = false;
+                last_space = false;
             }
-            last_space = false;
-        } else if ch.is_whitespace() {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-            last_hash = false;
+            i += 1;
         } else {
-            out.push(ch.to_ascii_lowercase());
-            last_hash = false;
-            last_space = false;
+            let ch = text[i..].chars().next().expect("char boundary");
+            if ch.is_whitespace() {
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+                last_hash = false;
+            } else {
+                out.push(ch);
+                last_hash = false;
+                last_space = false;
+            }
+            i += ch.len_utf8();
         }
     }
     let end = out.trim_end().len();

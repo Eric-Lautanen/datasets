@@ -70,19 +70,152 @@ const QUESTION_STARTERS: &[&str] = &[
 /// Function words that carry no subject. This one list is shared by
 /// validate's zero-overlap finder and check-voice's echo rule (via
 /// `content_words`), so the two gates cannot disagree on what counts
-/// as a word.
-const STOPWORDS: &[&str] = &[
-    "the", "and", "for", "you", "your", "that", "this", "these", "those", "with", "from", "are",
-    "was", "were", "have", "has", "had", "not", "but", "can", "will", "would", "could", "should",
-    "its", "our", "their", "then", "than", "when", "what", "which", "who", "whom", "why", "how",
-    "does", "did", "doing", "done", "get", "got", "let", "may", "might", "must", "out", "onto",
-    "into", "over", "under", "about", "after", "before", "while", "still", "only", "very", "just",
-    "here", "there", "where", "also",
-];
+/// as a word. A `match` lets the compiler pick on length and first
+/// bytes instead of walking a 66-entry slice for every word.
+fn is_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "the"
+            | "and"
+            | "for"
+            | "you"
+            | "your"
+            | "that"
+            | "this"
+            | "these"
+            | "those"
+            | "with"
+            | "from"
+            | "are"
+            | "was"
+            | "were"
+            | "have"
+            | "has"
+            | "had"
+            | "not"
+            | "but"
+            | "can"
+            | "will"
+            | "would"
+            | "could"
+            | "should"
+            | "its"
+            | "our"
+            | "their"
+            | "then"
+            | "than"
+            | "when"
+            | "what"
+            | "which"
+            | "who"
+            | "whom"
+            | "why"
+            | "how"
+            | "does"
+            | "did"
+            | "doing"
+            | "done"
+            | "get"
+            | "got"
+            | "let"
+            | "may"
+            | "might"
+            | "must"
+            | "out"
+            | "onto"
+            | "into"
+            | "over"
+            | "under"
+            | "about"
+            | "after"
+            | "before"
+            | "while"
+            | "still"
+            | "only"
+            | "very"
+            | "just"
+            | "here"
+            | "there"
+            | "where"
+            | "also"
+    )
+}
 const KNOWN_DIFFICULTIES: &[&str] = &["easy", "medium", "hard"];
 
+/// Same result as `text.split_whitespace().count()`. Printable ASCII
+/// chunks are handled eight bytes at a time: spaces and word starts are
+/// computed as bit masks, and only a chunk with a tab, newline, control
+/// byte or non-ASCII byte falls back to the scalar loop (which decodes
+/// Unicode whitespace one character at a time).
 pub fn word_count(text: &str) -> usize {
-    text.split_whitespace().count()
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    let mut in_word = false;
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        let chunk: &[u8; 8] = match bytes[i..i + 8].try_into() {
+            Ok(c) => c,
+            Err(_) => break,
+        };
+        let clean = chunk.iter().all(|&b| (0x20..0x7f).contains(&b));
+        if clean {
+            let word = u64::from_le_bytes(*chunk);
+            // Byte == 0x20 (space) test. Every byte is below 0x80, so
+            // the add cannot carry into the next byte and the mask is
+            // exact per byte: high bit set means the byte is a space.
+            let x = word ^ 0x2020_2020_2020_2020;
+            let spaces = !(((x & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | x)
+                & 0x8080_8080_8080_8080;
+            let ns = !spaces & 0x8080_8080_8080_8080;
+            let prev = if in_word { 0x80u64 } else { 0 };
+            let starts = ns & !((ns << 8) | prev);
+            count += starts.count_ones() as usize;
+            in_word = (ns >> 63) != 0;
+            i += 8;
+            continue;
+        }
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                count += 1;
+            }
+            i += 1;
+        } else {
+            let ch = text[i..].chars().next().expect("char boundary");
+            if ch.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                count += 1;
+            }
+            i += ch.len_utf8();
+        }
+    }
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                count += 1;
+            }
+            i += 1;
+        } else {
+            let ch = text[i..].chars().next().expect("char boundary");
+            if ch.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                count += 1;
+            }
+            i += ch.len_utf8();
+        }
+    }
+    count
 }
 
 /// Text with fenced code blocks removed. Word bands in agents.md cover
@@ -134,9 +267,7 @@ fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn word_count_prose(text: &str) -> usize {
-    prose_lines(text)
-        .map(|line| line.split_whitespace().count())
-        .sum()
+    prose_lines(text).map(word_count).sum()
 }
 
 pub fn has_rust_fence(text: &str) -> bool {
@@ -353,13 +484,13 @@ fn content_word_of(raw: &str) -> Option<Cow<'_, str>> {
     }
     if raw.bytes().any(|b| b.is_ascii_uppercase()) {
         let w = raw.to_ascii_lowercase();
-        if STOPWORDS.contains(&w.as_str()) {
+        if is_stopword(&w) {
             return None;
         }
         // The lowered word is local, so its stem must own its bytes.
         return Some(Cow::Owned(stem_cow(&w).into_owned()));
     }
-    if STOPWORDS.contains(&raw) {
+    if is_stopword(raw) {
         return None;
     }
     Some(stem_cow(raw))
@@ -1558,6 +1689,29 @@ mod tests {
         // Nested doc-comment fences stay code, never prose.
         let nested = "one two three.\n```rust\n/// ```\n/// let many_words_here = 1;\n/// ```\npub fn f() {}\n```\nfour five.";
         assert_eq!(word_count_prose(nested), 5);
+    }
+
+    #[test]
+    fn word_count_matches_split_whitespace() {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let alphabet: &[&str] = &[
+            "a", "b", "z", "W", " ", " ", "\t", "\n", "\r", "\u{a0}", "\u{2003}", "\u{85}",
+            "\u{3000}", "-", ".", "é", "—", "0", "_", "\u{7f}", "\u{1}",
+        ];
+        for _ in 0..200 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let len = (state >> 40) as usize % 90;
+            let mut s = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                s.push_str(alphabet[(state >> 33) as usize % alphabet.len()]);
+            }
+            assert_eq!(word_count(&s), s.split_whitespace().count(), "text {s:?}");
+        }
     }
 
     #[test]

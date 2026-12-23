@@ -1054,40 +1054,51 @@ pub fn add_rows(
     };
     let mut next_seq = max_id_seq(&loaded.rows, slug, &rules.id_prefix) + 1;
 
-    // Near-dup state: valid corpus rows plus rows accepted in this batch.
-    // The shingle sets and sketches were built during load (the same
-    // sets the near-duplicate law used) and are moved in here; only the
-    // index below is built at the door.
-    let mut corpus_sets: Vec<(String, BTreeSet<String>, String)> = loaded
+    // Near-dup state. The shingle sets and sketches were built during
+    // load (the same sets the near-duplicate law used) and stay in
+    // `base_sets`, which is never changed after this point: that lets
+    // the index borrow their shingle strings as keys, so the door does
+    // not clone ~2M unique strings. Rows accepted in this batch live in
+    // `new_sets` with a small owned index beside it.
+    let base_sets: Vec<(String, BTreeSet<String>, String)> = loaded
         .dedup_rows
         .take()
         .unwrap_or_default()
         .into_iter()
         .map(|d| (d.id, d.shingles, d.sketch))
         .collect();
+    let base_len = base_sets.len();
 
-    // Inverted index built once per run: shingle -> corpus row indexes,
-    // plus sketch -> id for exact duplicates. A candidate is compared
-    // only against rows sharing a shingle (dedup at append time, not at
-    // training time); the index grows with each accepted row. A shingle
-    // key is cloned only on its first insert, and the maps use the fast
-    // hasher.
-    let total_shingles: usize = corpus_sets.iter().map(|(_, set, _)| set.len()).sum();
-    let mut shingle_index: FastMap<String, Vec<usize>> =
+    // Inverted index built once per run: shingle -> id -> corpus row
+    // indexes, plus sketch -> id for exact duplicates. A candidate is
+    // compared only against rows sharing a shingle (dedup at append
+    // time, not at training time). The fast hasher keeps the 2M+ key
+    // lookups cheap and the maps are pre-sized from the token total.
+    let total_shingles: usize = base_sets.iter().map(|(_, set, _)| set.len()).sum();
+    let mut shingle_ids: FastMap<&str, u32> =
         FastMap::with_capacity_and_hasher(total_shingles / 2 + 16, FastBuild);
-    let mut sketch_map: FastMap<String, String> =
-        FastMap::with_capacity_and_hasher(corpus_sets.len(), FastBuild);
-    for (idx, (id, set, sk)) in corpus_sets.iter().enumerate() {
-        sketch_map.entry(sk.clone()).or_insert_with(|| id.clone());
+    let mut postings: Vec<Vec<u32>> = Vec::with_capacity(total_shingles / 2 + 16);
+    let mut sketch_map: FastMap<&str, &str> =
+        FastMap::with_capacity_and_hasher(base_len, FastBuild);
+    for (idx, (id, set, sk)) in base_sets.iter().enumerate() {
+        sketch_map.entry(sk.as_str()).or_insert(id.as_str());
         for sh in set {
-            match shingle_index.get_mut(sh) {
-                Some(list) => list.push(idx),
+            let sid = match shingle_ids.get(sh.as_str()) {
+                Some(&sid) => sid,
                 None => {
-                    shingle_index.insert(sh.clone(), vec![idx]);
+                    let sid = postings.len() as u32;
+                    shingle_ids.insert(sh.as_str(), sid);
+                    postings.push(Vec::new());
+                    sid
                 }
-            }
+            };
+            postings[sid as usize].push(idx as u32);
         }
     }
+    // Rows accepted in this batch: owned mirrors, small by design.
+    let mut new_sets: Vec<(String, BTreeSet<String>, String)> = Vec::new();
+    let mut batch_index: FastMap<String, Vec<usize>> = FastMap::default();
+    let mut batch_sketch: FastMap<String, String> = FastMap::default();
 
     // Template state: reply-skeleton and Rust-block-skeleton shingle
     // indexes over this category's rows, extended as rows are accepted.
@@ -1245,7 +1256,11 @@ pub fn add_rows(
         let cand_sketch = sketch(&cand_text);
         let cand_set = shingles(&cand_text, rules.shingle_size);
         if rules.dedup_at_append {
-            if let Some(other_id) = sketch_map.get(&cand_sketch) {
+            if let Some(other_id) = sketch_map
+                .get(cand_sketch.as_str())
+                .copied()
+                .or_else(|| batch_sketch.get(&cand_sketch).map(String::as_str))
+            {
                 skipped.push(format!("row {n}: duplicate of {other_id}"));
                 continue;
             }
@@ -1254,12 +1269,22 @@ pub fn add_rows(
         if rules.dedup_at_append {
             let mut partners: BTreeSet<usize> = BTreeSet::new();
             for sh in &cand_set {
-                if let Some(idxs) = shingle_index.get(sh) {
+                if let Some(&sid) = shingle_ids.get(sh.as_str()) {
+                    partners.extend(postings[sid as usize].iter().map(|&r| r as usize));
+                }
+                if let Some(idxs) = batch_index.get(sh.as_str()) {
                     partners.extend(idxs.iter().copied());
                 }
             }
             for idx in partners {
-                let (other_id, other_set, _) = &corpus_sets[idx];
+                // Corpus rows occupy 0..base_len; rows accepted in this
+                // batch follow them as base_len + k in `new_sets`.
+                let (other_id, other_set) = if idx < base_len {
+                    (&base_sets[idx].0, &base_sets[idx].1)
+                } else {
+                    let r = &new_sets[idx - base_len];
+                    (&r.0, &r.1)
+                };
                 let (mn, mx) = (
                     cand_set.len().min(other_set.len()),
                     cand_set.len().max(other_set.len()),
@@ -1354,19 +1379,14 @@ pub fn add_rows(
             ));
             continue;
         }
-        let new_idx = corpus_sets.len();
-        sketch_map
+        let new_idx = base_len + new_sets.len();
+        batch_sketch
             .entry(cand_sketch.clone())
             .or_insert_with(|| candidate.id.clone());
         for sh in &cand_set {
-            match shingle_index.get_mut(sh) {
-                Some(list) => list.push(new_idx),
-                None => {
-                    shingle_index.insert(sh.clone(), vec![new_idx]);
-                }
-            }
+            batch_index.entry(sh.clone()).or_default().push(new_idx);
         }
-        corpus_sets.push((candidate.id.clone(), cand_set, cand_sketch));
+        new_sets.push((candidate.id.clone(), cand_set, cand_sketch));
         if !cand_skel_set.is_empty() {
             let idx = skel_sets.len();
             for sh in &cand_skel_set {

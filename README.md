@@ -17,10 +17,10 @@ validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus: English 108,406 rows (83.4% of 130,000) and Rust 61,415 (32.5% of 189,000), 169,821 total; `validate` reports 0 errors in both lanes.
+- Corpus: English 119,402 rows (91.8% of 130,000) and Rust 65,255 (34.5% of 189,000), 184,657 total; `validate` reports 0 errors in both lanes.
 - Previous, v21 (complete): vocab 3072, d64 L12, 789,592 params. `heldout_tok` 1.2129, `heldout_macro` 1.8022; domain en 2.3135 / rs 0.8510. The 256-token probe ended EOS on 11 of 12 prompts but is still not coherent.
-- Current, v22: 21 of 48 epochs done, d96 L8, 1,084,528 params, vocab 2048, 153,604 train / 11,484 heldout rows. Best so far `heldout_tok` 1.3070 (epoch 21), `heldout_macro` 1.7972 (epoch 21), train loss 1.2942; still falling slowly. Lane breakdown at epoch 19: en 2.2720 / rs 0.9967, worst in the thin request_english categories (tool_results_and_errors 3.15, tool_calling 3.10), so English prose still carries the loss.
-- Probe (epoch-21 checkpoint): still not coherent. None of the 12 prompts fully passes the rubric; 4 of 12 run to the 256-token cap with runaway repetition (worse than epoch 19's 1 of 12) even though loss improved, and code replies remain malformed. Prose is occasionally sensible (the exit-code check), but loss alone is not the verdict.
+- Current, v22: 25 of 48 epochs done, d96 L8, 1,084,528 params, vocab 2048, 153,604 train / 11,484 heldout rows. Best so far `heldout_tok` 1.2762 (epoch 25), `heldout_macro` 1.7677 (epoch 25), train loss 1.2587; still falling slowly.
+- Probe (epoch-25 checkpoint): still not coherent. None of the 12 prompts fully passes the rubric, but it is clearly better than epoch 21: the borrow, hash-map, shadowing and `mut` replies are sensible and two code blocks compile, while 1 of 12 still runs to the 256-token cap. 11 of 12 end on EOS. Loss alone is not the verdict.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

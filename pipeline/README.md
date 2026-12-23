@@ -68,7 +68,9 @@ cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_ex
 `validate` compiles a row only when it has a separate `code` field
 (rustfmt + rustc `-D warnings`). Fenced blocks are compiled by the
 append gate, so a corpus-wide `validate` stays fast even at 25k Rust
-rows.
+rows. `validate` and `add` both run the near-duplicate law through one
+prefix-filtered inverted shingle index (exact: it reports only pairs
+above the gate, and never misses one).
 
 ## add: the one door
 
@@ -85,7 +87,7 @@ to find one that is still short), and inside a batch the rows past
 
 Per row, in order: shape/style law → target remaining → FFI law →
 Rust gate → exact-duplicate check → near-duplicate check against the
-whole corpus and the batch (`similarity > rules.near_dup_similarity`,
+whole corpus and the batch (the prefix-filtered inverted index below) (`similarity > rules.near_dup_similarity`,
 0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
 Dedup happens here, at append time — never deferred to training. An inverted
 index (shingle → row ids) is built once per run and kept across appends
@@ -399,8 +401,8 @@ Open decisions flagged for the operator (not silently settled):
    rejecting; the floor matches the lane agents.md and the word caps come
    from `rules` in categories.json. Flip the floor to a hard error only if
    the operator wants it strict.
-2. Corpus-wide near-duplicate reporting in `validate` is O(n²) shingle
-   comparison with the synth2 size prune; fine at seed scale. The
-   append path already uses an inverted index. Revisit validate
-   (candidate generation via the same index) if a category approaches
-   its ~500-row target across all 100 files.
+2. Corpus-wide near-duplicate reporting in `validate` and the append
+   path both use an inverted shingle index with prefix filtering
+   (`near_dup_pairs` in `corpus.rs`): exact, no pairwise scan. The
+   remaining `validate` cost is row loading and per-row law, not dedup
+   candidates; revisit only if a lane grows well past the 100k line.

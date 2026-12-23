@@ -164,6 +164,41 @@ fn init_add_validate_cycle() {
 }
 
 #[test]
+fn add_reports_the_input_row_number_after_a_malformed_row() {
+    let dir = temp_project("rownumbers");
+    let english = dir.join("data/english");
+    write(&english.join("categories.json"), CATEGORIES);
+    assert_eq!(run(&dir, &["init"]).0, 0);
+    // Row 1 lacks intent (parse error). Row 3 repeats row 2, so its skip
+    // report must name row 3 in the file, not row 2 among parsed rows.
+    let batch = r#"[
+      {"difficulty": "easy", "turns": [
+        {"role": "user", "text": "how do I list files here?"},
+        {"role": "assistant", "text": "run the list command inside the folder you want to inspect."}]},
+      {"intent": "explain", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "why does the shell stop here?"},
+        {"role": "assistant", "text": "the shell stops when a command exits with a failure code."}]},
+      {"intent": "how_to", "difficulty": "easy", "turns": [
+        {"role": "user", "text": "why does the shell stop here?"},
+        {"role": "assistant", "text": "the shell stops when a command exits with a failure code."}]}
+    ]"#;
+    write(&dir.join("batch.json"), batch);
+    let (code, out) = run(
+        &dir,
+        &["add", "--category", "terminal", "--rows", "batch.json"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("appended 1 row(s)"), "{out}");
+    assert!(out.contains("SKIPPED row 1: missing_key"), "{out}");
+    assert!(
+        out.contains("SKIPPED row 3: duplicate of en_terminal_000001"),
+        "{out}"
+    );
+    assert!(!out.contains("SKIPPED row 2:"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn dry_run_writes_nothing() {
     let dir = temp_project("dryrun");
     let english = dir.join("data/english");

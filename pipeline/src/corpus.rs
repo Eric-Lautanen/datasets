@@ -259,46 +259,94 @@ pub fn load_corpus(dir: &Path) -> Result<LoadResult, String> {
     })
 }
 
-/// Near-duplicate pairs over shingle sets, via an inverted index:
-/// count shared shingles per pair (only pairs sharing at least one
-/// shingle can exceed a positive threshold), then Jaccard from the
-/// counts. The length-ratio precheck matches the old O(n^2) loop:
-/// similarity can never exceed min/max. Output sorted by (i, j) so
-/// reports are deterministic.
+/// Near-duplicate pairs over shingle sets, via a prefix-filtered inverted
+/// index (an exact All-Pairs filter): Jaccard above `threshold` implies
+/// `shared > t * max(len_a, len_b)` (the union is at least the larger set),
+/// so the two sets share more than `t * len_a` and more than `t * len_b`
+/// shingles. Each set is therefore indexed only on its rarest
+/// `len - floor(t * len)` shingles. Any pair above the gate shares at
+/// least one of those; the exact Jaccard is then computed over the full
+/// sets. No pair is missed and none is reported that the old pairwise
+/// scan would not report. Shingles are interned to integer ids once, so
+/// posting lists and the Jaccard merge are integer work, not string work.
+/// The length-ratio precheck stays as it was: similarity can never exceed
+/// min/max. Output sorted by (i, j) so reports are deterministic.
 fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usize, f64)> {
-    let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, set) in sets.iter().enumerate() {
-        for sh in set {
-            index.entry(sh.as_str()).or_default().push(i);
-        }
+    if threshold.is_nan() || threshold >= 1.0 {
+        return Vec::new(); // similarity is at most 1.0, so nothing can exceed it
     }
-    // Count shared shingles per pair against earlier rows only,
-    // with a reusable counter array: memory stays O(rows + touched)
-    // instead of O(pairs), which matters on templated rows whose
-    // shingles appear in thousands of posting lists. Similarity is
-    // judged inline; only above-threshold pairs are kept.
-    let mut counts = vec![0usize; sets.len()];
+    let threshold = threshold.max(0.0);
+    // Intern each shingle and count in how many sets it appears (df).
+    let mut ids: HashMap<&str, u32> = HashMap::new();
+    let mut df: Vec<usize> = Vec::new();
+    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(sets.len());
+    for set in sets {
+        let mut v: Vec<u32> = Vec::with_capacity(set.len());
+        for sh in set {
+            let id = match ids.get(sh.as_str()) {
+                Some(&id) => id,
+                None => {
+                    let id = df.len() as u32;
+                    ids.insert(sh.as_str(), id);
+                    df.push(0);
+                    id
+                }
+            };
+            df[id as usize] += 1;
+            v.push(id);
+        }
+        v.sort_unstable(); // unique already: the input is a set
+        rows.push(v);
+    }
+    // Prefixes: the rarest shingles first, ties by id for determinism.
+    let mut prefixes: Vec<Vec<u32>> = Vec::with_capacity(sets.len());
+    for row in &rows {
+        let len = row.len();
+        if len == 0 {
+            prefixes.push(Vec::new());
+            continue;
+        }
+        let mut tokens = row.clone();
+        tokens.sort_by(|a, b| df[*a as usize].cmp(&df[*b as usize]).then_with(|| a.cmp(b)));
+        let keep = len - (threshold * len as f64).floor() as usize;
+        tokens.truncate(keep);
+        prefixes.push(tokens);
+    }
+    let mut postings: Vec<Vec<usize>> = vec![Vec::new(); df.len()];
+    let mut seen = vec![0usize; sets.len()];
+    let mut stamp = 0usize;
     let mut touched: Vec<usize> = Vec::new();
     let mut out: Vec<(usize, usize, f64)> = Vec::new();
-    for (j, set_j) in sets.iter().enumerate() {
-        for sh in set_j {
-            for &i in &index[sh.as_str()] {
-                if i >= j {
-                    break; // posting lists are in increasing row order
-                }
-                if counts[i] == 0 {
+    for (j, prefix) in prefixes.iter().enumerate() {
+        stamp += 1;
+        for &sh in prefix {
+            for &i in &postings[sh as usize] {
+                if seen[i] != stamp {
+                    seen[i] = stamp;
                     touched.push(i);
                 }
-                counts[i] += 1;
             }
         }
         for &i in &touched {
-            let common = counts[i];
-            counts[i] = 0;
-            let (la, lb) = (sets[i].len(), sets[j].len());
-            let (min, max) = (la.min(lb), la.max(lb));
-            if max == 0 || (min as f64) <= threshold * (max as f64) {
+            let (a, b) = (&rows[i], &rows[j]);
+            let (la, lb) = (a.len(), b.len());
+            let (mn, mx) = (la.min(lb), la.max(lb));
+            if mx == 0 || (mn as f64) <= threshold * (mx as f64) {
                 continue; // similarity cannot exceed min/max
+            }
+            // Sorted id lists: count the shared ids with one merge walk.
+            let mut common = 0usize;
+            let (mut x, mut y) = (0usize, 0usize);
+            while x < a.len() && y < b.len() {
+                if a[x] < b[y] {
+                    x += 1;
+                } else if a[x] > b[y] {
+                    y += 1;
+                } else {
+                    common += 1;
+                    x += 1;
+                    y += 1;
+                }
             }
             let sim = common as f64 / (la + lb - common) as f64;
             if sim > threshold {
@@ -306,6 +354,9 @@ fn near_dup_pairs(sets: &[BTreeSet<String>], threshold: f64) -> Vec<(usize, usiz
             }
         }
         touched.clear();
+        for &sh in prefix {
+            postings[sh as usize].push(j);
+        }
     }
     out.sort_by_key(|(i, j, _)| (*i, *j));
     out
@@ -695,6 +746,10 @@ impl Drop for LockGuard {
 
 pub struct ParsedInput {
     pub rows: Vec<InputRow>,
+    /// 1-based row number of each parsed row in the input file. Reports
+    /// use it instead of the position in `rows`, so a malformed row in
+    /// the middle of a batch does not shift every later row number.
+    pub row_numbers: Vec<usize>,
     pub errors: Vec<String>,
 }
 
@@ -737,9 +792,13 @@ pub fn parse_input_file(path: &Path, slug: &str) -> Result<ParsedInput, String> 
         }
     }
     let mut rows = Vec::new();
+    let mut row_numbers = Vec::new();
     for (i, v) in values.iter().enumerate() {
         match loose_row(v, slug) {
-            Ok(r) => rows.push(r),
+            Ok(r) => {
+                rows.push(r);
+                row_numbers.push(i + 1);
+            }
             Err(issues) => {
                 for issue in &issues {
                     errors.push(format!("row {}: {}: {}", i + 1, issue.code, issue.detail));
@@ -747,7 +806,11 @@ pub fn parse_input_file(path: &Path, slug: &str) -> Result<ParsedInput, String> 
             }
         }
     }
-    Ok(ParsedInput { rows, errors })
+    Ok(ParsedInput {
+        rows,
+        row_numbers,
+        errors,
+    })
 }
 
 pub struct AddReport {
@@ -815,6 +878,7 @@ pub fn add_rows(
     cats: &Categories,
     slug: &str,
     inputs: Vec<InputRow>,
+    row_numbers: Option<&[usize]>,
     by: Option<&str>,
     dry_run: bool,
 ) -> Result<AddReport, String> {
@@ -970,6 +1034,13 @@ pub fn add_rows(
     let mut accepted: Vec<Row> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for (i, input) in inputs.iter().enumerate() {
+        // The row number in the author's input file, not the position
+        // among the rows that parsed. They differ when an earlier row
+        // was malformed.
+        let n = row_numbers
+            .and_then(|ns| ns.get(i))
+            .copied()
+            .unwrap_or(i + 1);
         let candidate = Row {
             id: format!("{}_{slug}_{next_seq:06}", rules.id_prefix),
             category: slug.to_string(),
@@ -989,13 +1060,12 @@ pub fn add_rows(
                 .map(|e| format!("{}: {}", e.code, e.detail))
                 .collect::<Vec<_>>()
                 .join("; ");
-            skipped.push(format!("row {}: rejected ({why})", i + 1));
+            skipped.push(format!("row {n}: rejected ({why})"));
             continue;
         }
         if accepted.len() >= remaining {
             skipped.push(format!(
-                "row {}: target_reached ({slug} at {}/{} rows)",
-                i + 1,
+                "row {n}: target_reached ({slug} at {}/{} rows)",
                 current_rows + accepted.len(),
                 target
             ));
@@ -1008,8 +1078,7 @@ pub fn add_rows(
         if !rules.ffi_allowed_categories.is_empty() && shapes[i].has_ffi {
             if !rules.ffi_allowed_categories.iter().any(|c| c == slug) {
                 skipped.push(format!(
-                    "row {}: ffi_out_of_category ({slug} may not use unsafe or extern; allowed: {})",
-                    i + 1,
+                    "row {n}: ffi_out_of_category ({slug} may not use unsafe or extern; allowed: {})",
                     rules.ffi_allowed_categories.join(", ")
                 ));
                 continue;
@@ -1021,15 +1090,13 @@ pub fn add_rows(
                 .any(|b| !crate::rust_check::block_has_safety_comment(b))
             {
                 skipped.push(format!(
-                    "row {}: unsafe_without_safety (every FFI or unsafe block needs a // SAFETY: comment)",
-                    i + 1
+                    "row {n}: unsafe_without_safety (every FFI or unsafe block needs a // SAFETY: comment)"
                 ));
                 continue;
             }
             if rules.ffi_requires_tests && !shapes[i].has_tests {
                 skipped.push(format!(
-                    "row {}: ffi_without_tests (FFI and unsafe examples must include a #[test])",
-                    i + 1
+                    "row {n}: ffi_without_tests (FFI and unsafe examples must include a #[test])"
                 ));
                 continue;
             }
@@ -1066,7 +1133,7 @@ pub fn add_rows(
                 }
             }
             if let Some(why) = failure {
-                skipped.push(format!("row {}: {why}", i + 1));
+                skipped.push(format!("row {n}: {why}"));
                 continue;
             }
         }
@@ -1075,7 +1142,7 @@ pub fn add_rows(
         let cand_set = shingles(&cand_text, rules.shingle_size);
         if rules.dedup_at_append {
             if let Some(other_id) = sketch_map.get(&cand_sketch) {
-                skipped.push(format!("row {}: duplicate of {other_id}", i + 1));
+                skipped.push(format!("row {n}: duplicate of {other_id}"));
                 continue;
             }
         }
@@ -1104,8 +1171,7 @@ pub fn add_rows(
         }
         if let Some((other_id, sim)) = dup {
             skipped.push(format!(
-                "row {}: near_duplicate of {other_id} (similarity {sim:.2} > {})",
-                i + 1,
+                "row {n}: near_duplicate of {other_id} (similarity {sim:.2} > {})",
                 rules.near_dup_similarity
             ));
             continue;
@@ -1134,8 +1200,7 @@ pub fn add_rows(
             }
             if let Some((other_id, sim)) = best {
                 skipped.push(format!(
-                    "row {}: template_skeleton of {other_id} (similarity {sim:.2} > {})",
-                    i + 1,
+                    "row {n}: template_skeleton of {other_id} (similarity {sim:.2} > {})",
                     rules.skeleton_similarity
                 ));
                 continue;
@@ -1169,8 +1234,7 @@ pub fn add_rows(
             }
             if let Some((other_id, sim)) = best {
                 skipped.push(format!(
-                    "row {}: template_block of {other_id} (similarity {sim:.2} > {})",
-                    i + 1,
+                    "row {n}: template_block of {other_id} (similarity {sim:.2} > {})",
                     rules.block_skeleton_similarity
                 ));
                 continue;
@@ -1181,8 +1245,7 @@ pub fn add_rows(
         // here was otherwise landable.
         if let Err(feature) = budget.admit(&shapes[i]) {
             skipped.push(format!(
-                "row {}: template_batch_quota ({feature}; batch of {})",
-                i + 1,
+                "row {n}: template_batch_quota ({feature}; batch of {})",
                 budget.rows()
             ));
             continue;
@@ -1339,6 +1402,49 @@ mod tests {
                 }
             }
             assert_eq!(got, want, "threshold {threshold}");
+        }
+    }
+
+    #[test]
+    fn near_dup_prefix_filter_matches_brute_force_on_random_sets() {
+        // Deterministic pseudo-random sets over a small vocabulary, so
+        // common shingles produce long posting lists and the prefix
+        // filter has to drop only candidates that cannot reach the gate.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for round in 0..20 {
+            let rows = 30 + round * 5;
+            let sets: Vec<BTreeSet<String>> = (0..rows)
+                .map(|_| {
+                    let len = 1 + next() % 12;
+                    (0..len).map(|_| format!("t{}", next() % 14)).collect()
+                })
+                .collect();
+            for threshold in [0.0, 0.2, 0.4, 0.6, 0.8] {
+                let got: Vec<(usize, usize)> = near_dup_pairs(&sets, threshold)
+                    .iter()
+                    .map(|(i, j, _)| (*i, *j))
+                    .collect();
+                let mut want = Vec::new();
+                for i in 0..sets.len() {
+                    for j in (i + 1)..sets.len() {
+                        let (a, b) = (&sets[i], &sets[j]);
+                        let (mn, mx) = (a.len().min(b.len()), a.len().max(b.len()));
+                        if mx == 0 || (mn as f64) <= threshold * (mx as f64) {
+                            continue;
+                        }
+                        if jaccard_similarity(a, b) > threshold {
+                            want.push((i, j));
+                        }
+                    }
+                }
+                assert_eq!(got, want, "round {round} threshold {threshold}");
+            }
         }
     }
 

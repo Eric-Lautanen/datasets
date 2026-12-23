@@ -271,10 +271,10 @@ line was about 154k rows.
   is now about 168k rows (2026-12-22) and the 256-token probe is still
   not coherent, so the estimate is not a promise. The probe is the
   verdict, not the loss.
-- **Scaling prerequisite**: `pipeline validate` still runs the near-dup
-  law pairwise, O(n squared). The append path is already indexed. The
-  corpus is past the 100k line (about 168k rows on 2026-12-22), so
-  making validate indexed is overdue, not a prerequisite.
+- **Scaling note**: the near-dup law in `validate` and at append both use
+  one prefix-filtered inverted shingle index (exact, no pairwise scan).
+  The remaining `validate` and `add` start-up cost is row loading and
+  per-row law.
 
 ## Landing work
 

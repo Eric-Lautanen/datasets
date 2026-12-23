@@ -806,6 +806,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                 &cats,
                 &slug,
                 rows.clone(),
+                None,
                 Some("scrape-repos"),
                 o.dry_run,
             ) {

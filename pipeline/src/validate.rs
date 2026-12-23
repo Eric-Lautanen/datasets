@@ -150,14 +150,6 @@ fn fence_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// A newline is allowed inside a fence, or directly before one (the
-/// structural line break between prose and the opening fence).
-fn fence_newline_allowed(text: &str, byte_idx: usize) -> bool {
-    fence_spans(text)
-        .iter()
-        .any(|(s, e)| (byte_idx >= *s && byte_idx < *e) || byte_idx + 1 == *s)
-}
-
 /// Contents of each fenced block (between opening and closing fences).
 fn fence_blocks(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -380,7 +372,7 @@ pub fn strict_row(v: &Value) -> Result<Row, Vec<Issue>> {
     let mut errors = Vec::new();
     let shards = |code: &str, detail: String| Issue::new(code, detail);
     let obj = match v.as_obj() {
-        Some(o) => o.clone(),
+        Some(o) => o,
         None => {
             return Err(vec![shards(
                 "bad_shape",
@@ -388,7 +380,7 @@ pub fn strict_row(v: &Value) -> Result<Row, Vec<Issue>> {
             )]);
         }
     };
-    for (k, _) in &obj {
+    for (k, _) in obj {
         if !ROW_KEYS.contains(&k.as_str()) {
             errors.push(shards("unknown_key", format!("unknown row key {k:?}")));
         }
@@ -999,9 +991,19 @@ pub fn validate_row(
             );
         }
         // Newlines are allowed only inside a fenced block (rust_examples
-        // code) or directly before one; other controls are errors.
+        // code) or directly before one; other controls are errors. The
+        // fence spans are computed once per turn, not per newline.
+        let spans = if text.contains('\n') {
+            fence_spans(text)
+        } else {
+            Vec::new()
+        };
         for (byte_idx, ch) in text.char_indices() {
-            if ch == '\n' && fence_newline_allowed(text, byte_idx) {
+            if ch == '\n'
+                && spans
+                    .iter()
+                    .any(|(s, e)| (byte_idx >= *s && byte_idx < *e) || byte_idx + 1 == *s)
+            {
                 continue;
             }
             if (ch as u32) < 0x20 {
@@ -1083,8 +1085,10 @@ pub fn validate_row(
                 }
             }
         }
-        // Word bands cover prose only; fenced code is not prose.
-        let words = word_count_prose(text);
+        // Word bands cover prose only; fenced code is not prose. The
+        // prose is cut once per turn and reused by the dash finder.
+        let prose = prose_text(text);
+        let words = word_count(&prose);
         let in_rust = expected_category == Some("rust_examples")
             || cat_def.is_some_and(|d| d.name == "rust_examples");
         if has_rust_fence(text) && !in_rust && !rules.fence_required {
@@ -1143,7 +1147,7 @@ pub fn validate_row(
         }
         // Spaced-dash is a prose fault: judge the prose only, so
         // binary minus inside code fences (index - 1) never trips it.
-        if prose_text(text).contains(" - ") {
+        if prose.contains(" - ") {
             warnings.push(Issue::new(
                 "spaced_dash",
                 format!("turn {i} uses a spaced dash; use a comma or a full stop"),

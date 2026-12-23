@@ -658,6 +658,7 @@ fn cmd_add(cli: &Cli) -> i32 {
         &cats,
         &slug,
         parsed.rows,
+        Some(&parsed.row_numbers),
         cli.flags.get("by").map(|s| s.as_str()),
         cli.dry_run,
     ) {

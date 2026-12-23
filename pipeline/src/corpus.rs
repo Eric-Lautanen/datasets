@@ -70,21 +70,30 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     v ^ (v >> 32)
 }
 
+/// No posting entry: a shingle id whose prefix list is empty.
+const NO_POSTING: u32 = u32::MAX;
+
 /// Shingle interning table built by the near-dup scan and, when the load
 /// collects dedup data, handed to `add` so the door does not rebuild it.
 /// The keys live in one owned byte arena and the table is a small
 /// open-addressed slot array, so the index can be moved freely (it
 /// borrows nothing from the per-row sets) and `add` can look up a
-/// candidate shingle without copying or borrowing strings. `postings`
-/// holds the prefix posting lists the scan already built: shingle id ->
+/// candidate shingle without copying or borrowing strings. The prefix
+/// posting lists the scan already built live here too: shingle id ->
 /// base row indexes that carry that shingle in their prefix.
 #[derive(Debug)]
 pub struct ShingleIndex {
     arena: Vec<u8>,
-    spans: Vec<(usize, usize)>,
+    spans: Vec<(u32, u32)>,
     slots: Vec<u32>,
     df: Vec<u32>,
-    postings: Vec<Vec<u32>>,
+    /// Prefix postings as a flat linked list per shingle id: `head` is
+    /// the first entry (or `NO_POSTING`), and an entry is a row index in
+    /// `row` plus the next entry in `next`. One `Vec` per shingle id
+    /// meant one heap allocation per distinct prefix shingle.
+    head: Vec<u32>,
+    next: Vec<u32>,
+    row: Vec<u32>,
 }
 
 impl ShingleIndex {
@@ -94,21 +103,26 @@ impl ShingleIndex {
             spans: Vec::new(),
             slots: vec![0; 16],
             df: Vec::new(),
-            postings: Vec::new(),
+            head: Vec::new(),
+            next: Vec::new(),
+            row: Vec::new(),
         }
     }
 
     fn with_tokens(total_tokens: usize) -> Self {
-        // Unique shingles run near half the token total; a 0.5 load
-        // factor on the slot array avoids growth on current corpora.
+        // Unique shingles run near half the token total. A slot array
+        // about 1.5x that estimate keeps the load factor near 0.5
+        // without the power-of-two jump to twice the size.
         let estimate = total_tokens / 2 + 16;
-        let slots_len = (estimate * 2).next_power_of_two();
+        let slots_len = ((estimate * 3) / 2).next_power_of_two().max(16);
         ShingleIndex {
             arena: Vec::new(),
             spans: Vec::with_capacity(estimate),
             slots: vec![0; slots_len],
             df: Vec::with_capacity(estimate),
-            postings: Vec::with_capacity(estimate),
+            head: Vec::with_capacity(estimate),
+            next: Vec::new(),
+            row: Vec::new(),
         }
     }
 
@@ -117,7 +131,7 @@ impl ShingleIndex {
         let mut slots = vec![0u32; new_len];
         let mask = new_len - 1;
         for (id, &(off, len)) in self.spans.iter().enumerate() {
-            let bytes = &self.arena[off..off + len];
+            let bytes = &self.arena[off as usize..off as usize + len as usize];
             let mut pos = hash_bytes(bytes) as usize & mask;
             while slots[pos] != 0 {
                 pos = (pos + 1) & mask;
@@ -140,15 +154,17 @@ impl ShingleIndex {
                 let id = self.spans.len() as u32;
                 let start = self.arena.len();
                 self.arena.extend_from_slice(bytes);
-                self.spans.push((start, bytes.len()));
+                self.spans.push((start as u32, bytes.len() as u32));
                 self.df.push(0);
-                self.postings.push(Vec::new());
+                self.head.push(NO_POSTING);
                 self.slots[pos] = id + 1;
                 return id;
             }
             let id = entry - 1;
             let (off, len) = self.spans[id as usize];
-            if len == bytes.len() && &self.arena[off..off + len] == bytes {
+            if len as usize == bytes.len()
+                && &self.arena[off as usize..off as usize + len as usize] == bytes
+            {
                 return id;
             }
             pos = (pos + 1) & mask;
@@ -168,7 +184,9 @@ impl ShingleIndex {
             }
             let id = entry - 1;
             let (off, len) = self.spans[id as usize];
-            if len == bytes.len() && &self.arena[off..off + len] == bytes {
+            if len as usize == bytes.len()
+                && &self.arena[off as usize..off as usize + len as usize] == bytes
+            {
                 return Some(id);
             }
             pos = (pos + 1) & mask;
@@ -517,12 +535,14 @@ fn near_dup_scan(
     for (j, prefix) in prefixes.iter().enumerate() {
         stamp += 1;
         for &sh in prefix {
-            for &i in &index.postings[sh as usize] {
-                let i = i as usize;
+            let mut entry = index.head[sh as usize];
+            while entry != NO_POSTING {
+                let i = index.row[entry as usize] as usize;
                 if seen[i] != stamp {
                     seen[i] = stamp;
                     touched.push(i);
                 }
+                entry = index.next[entry as usize];
             }
         }
         for &i in &touched {
@@ -533,9 +553,17 @@ fn near_dup_scan(
                 continue; // similarity cannot exceed min/max
             }
             // Sorted id lists: count the shared ids with one merge walk.
+            // Jaccard above the gate needs more than `need` shared ids,
+            // so stop as soon as even a perfect match of the elements
+            // left cannot reach it. A pair that can pass never stops
+            // early, so the result is the same.
+            let need = (threshold * (la + lb) as f64 / (1.0 + threshold)).floor() as usize + 1;
             let mut common = 0usize;
             let (mut x, mut y) = (0usize, 0usize);
-            while x < a.len() && y < b.len() {
+            while x < la && y < lb {
+                if common + (la - x).min(lb - y) < need {
+                    break;
+                }
                 if a[x] < b[y] {
                     x += 1;
                 } else if a[x] > b[y] {
@@ -553,7 +581,10 @@ fn near_dup_scan(
         }
         touched.clear();
         for &sh in prefix {
-            index.postings[sh as usize].push(j as u32);
+            let entry = index.row.len() as u32;
+            index.row.push(j as u32);
+            index.next.push(index.head[sh as usize]);
+            index.head[sh as usize] = entry;
         }
     }
     out.sort_by_key(|(i, j, _)| (*i, *j));
@@ -588,8 +619,10 @@ fn prefix_partners(
     let keep = set.len() - (threshold * set.len() as f64).floor() as usize;
     for &(_, id) in tokens.iter().take(keep) {
         if id != u32::MAX {
-            for &r in &index.postings[id as usize] {
-                partners.insert(r as usize);
+            let mut entry = index.head[id as usize];
+            while entry != NO_POSTING {
+                partners.insert(index.row[entry as usize] as usize);
+                entry = index.next[entry as usize];
             }
         }
     }

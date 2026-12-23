@@ -243,11 +243,14 @@ pub fn load_categories(dir: &Path) -> Result<Option<Categories>, String> {
 }
 
 fn conversation_text(row: &Row) -> String {
-    row.turns
-        .iter()
-        .map(|(_, t)| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(row.turns.iter().map(|(_, t)| t.len() + 1).sum::<usize>());
+    for (i, (_, t)) in row.turns.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
 }
 
 fn fmt_issue(file: &str, line: usize, id: &str, issue: &Issue) -> String {
@@ -510,8 +513,89 @@ fn near_dup_scan(
         v.sort_unstable(); // unique already: the input is a set
         rows.push(v);
     }
+    near_dup_finish(index, rows, threshold, keep_index)
+}
+
+/// Near-duplicate scan for read-only callers that have the row sketches
+/// but do not need the shingle sets. Shingles are cut out of the sketch
+/// as slices and interned directly, so no per-shingle String or tree
+/// node is ever built. Same scan core as `near_dup_scan`.
+fn near_dup_scan_sketches(
+    sketches: &[String],
+    shingle_size: usize,
+    threshold: f64,
+) -> Vec<(usize, usize, f64)> {
+    if threshold.is_nan() || threshold >= 1.0 {
+        return Vec::new();
+    }
+    let threshold = threshold.max(0.0);
+    let size = shingle_size.max(1);
+    let mut total_tokens = 0usize;
+    for sk in sketches {
+        if sk.is_empty() {
+            continue;
+        }
+        let words = sk.bytes().filter(|&b| b == b' ').count() + 1;
+        total_tokens += if words <= size {
+            words
+        } else {
+            words - size + 1
+        };
+    }
+    let mut index = ShingleIndex::with_tokens(total_tokens);
+    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(sketches.len());
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for sk in sketches {
+        spans.clear();
+        let mut at = 0usize;
+        while at < sk.len() {
+            let start = at;
+            match sk[at..].find(' ') {
+                Some(off) => {
+                    at += off;
+                    spans.push((start, at));
+                    at += 1;
+                }
+                None => {
+                    spans.push((start, sk.len()));
+                    at = sk.len();
+                }
+            }
+        }
+        let mut v: Vec<u32> = Vec::with_capacity(if spans.len() <= size {
+            spans.len()
+        } else {
+            spans.len() - size + 1
+        });
+        if spans.len() <= size {
+            for &(s, e) in &spans {
+                v.push(index.intern(&sk[s..e]));
+            }
+        } else {
+            for w in spans.windows(size) {
+                let s = w[0].0;
+                let e = w[w.len() - 1].1;
+                v.push(index.intern(&sk[s..e]));
+            }
+        }
+        v.sort_unstable();
+        v.dedup();
+        for &id in &v {
+            index.df[id as usize] += 1;
+        }
+        rows.push(v);
+    }
+    near_dup_finish(index, rows, threshold, false).0
+}
+
+fn near_dup_finish(
+    mut index: ShingleIndex,
+    rows: Vec<Vec<u32>>,
+    threshold: f64,
+    keep_index: bool,
+) -> (Vec<(usize, usize, f64)>, Option<ShingleIndex>) {
     // Prefixes: the rarest shingles first, ties by id for determinism.
-    let mut prefixes: Vec<Vec<u32>> = Vec::with_capacity(sets.len());
+    let mut prefixes: Vec<Vec<u32>> = Vec::with_capacity(rows.len());
     for row in &rows {
         let len = row.len();
         if len == 0 {
@@ -531,7 +615,7 @@ fn near_dup_scan(
     // Dense posting lists by shingle id (a sparsely filled hash map
     // here was slower than the flat table at this size). The lists stay
     // inside `index`, so the append door gets them for free.
-    let mut seen = vec![0usize; sets.len()];
+    let mut seen = vec![0usize; rows.len()];
     let mut stamp = 0usize;
     let mut touched: Vec<usize> = Vec::new();
     let mut out: Vec<(usize, usize, f64)> = Vec::new();
@@ -669,11 +753,18 @@ fn corpus_checks(
     // built from that same sketch. Separate loops used to join the turns
     // and normalize the conversation three times for every row.
     let mut sketches: Vec<String> = Vec::with_capacity(valid.len());
-    let mut sets: Vec<BTreeSet<String>> = Vec::with_capacity(valid.len());
-    for r in &valid {
-        let sk = sketch(&conversation_text(&r.row));
-        sets.push(shingles_of_sketch(&sk, rules.shingle_size));
-        sketches.push(sk);
+    let mut sets: Vec<BTreeSet<String>> = Vec::new();
+    if collect_dedup {
+        sets.reserve(valid.len());
+        for r in &valid {
+            let sk = sketch(&conversation_text(&r.row));
+            sets.push(shingles_of_sketch(&sk, rules.shingle_size));
+            sketches.push(sk);
+        }
+    } else {
+        for r in &valid {
+            sketches.push(sketch(&conversation_text(&r.row)));
+        }
     }
 
     // Exact duplicate conversations (normalized sketch).
@@ -703,7 +794,14 @@ fn corpus_checks(
         warnings
     };
     let keep_index = collect_dedup && rules.dedup_at_append;
-    let (pairs, dedup_index) = near_dup_scan(&sets, rules.near_dup_similarity, keep_index);
+    let (pairs, dedup_index) = if collect_dedup {
+        near_dup_scan(&sets, rules.near_dup_similarity, keep_index)
+    } else {
+        (
+            near_dup_scan_sketches(&sketches, rules.shingle_size, rules.near_dup_similarity),
+            None,
+        )
+    };
     for (i, j, sim) in pairs {
         near_sink.push(format!(
             "near_duplicate: {} ({}) ~ {} ({}) similarity {sim:.2} > {}",

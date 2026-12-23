@@ -380,9 +380,26 @@ pub fn jaccard_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     inter / union
 }
 
+fn normalize_word_cow(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(trimmed)
+    }
+}
+
 fn normalize_word(raw: &str) -> String {
-    raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
-        .to_ascii_lowercase()
+    normalize_word_cow(raw).into_owned()
+}
+
+/// Number of chars without decoding: every byte that is not a UTF-8
+/// continuation byte starts one char.
+fn char_count(text: &str) -> usize {
+    text.as_bytes()
+        .iter()
+        .filter(|&&b| (b & 0xc0) != 0x80)
+        .count()
 }
 
 /// Word forms count as the same word: `retries` and `retry` echo
@@ -554,7 +571,13 @@ fn is_define_question(user: &str) -> bool {
 /// the frame; "the cause is the empty field" (index 2) is.
 fn is_frame_sentence(text: &str) -> bool {
     let first = text.split(['.', '?', '!']).next().unwrap_or(text);
-    let words: Vec<String> = first.split_whitespace().map(normalize_word).collect();
+    // Only word index 2..=6 and the length bounds 4..=14 matter, so the
+    // first 15 words are enough (15 means "too long" and returns false).
+    let words: Vec<Cow<'_, str>> = first
+        .split_whitespace()
+        .take(15)
+        .map(normalize_word_cow)
+        .collect();
     if words.len() < 4 || words.len() > 14 {
         return false;
     }
@@ -562,9 +585,9 @@ fn is_frame_sentence(text: &str) -> bool {
         if i + 1 >= words.len() {
             break;
         }
-        if matches!(words[i].as_str(), "is" | "are")
-            && matches!(words[i + 1].as_str(), "a" | "an" | "the")
-            && !matches!(words[i - 1].as_str(), "what" | "which" | "who" | "how")
+        if matches!(words[i].as_ref(), "is" | "are")
+            && matches!(words[i + 1].as_ref(), "a" | "an" | "the")
+            && !matches!(words[i - 1].as_ref(), "what" | "which" | "who" | "how")
         {
             return true;
         }
@@ -1029,14 +1052,11 @@ pub fn validate_row(
                     &mut errors,
                 );
             }
-            if code.chars().count() as i64 > rules.max_code_chars {
+            let code_chars = char_count(code);
+            if code_chars as i64 > rules.max_code_chars {
                 err(
                     "code_too_long",
-                    format!(
-                        "code is {} chars (cap {})",
-                        code.chars().count(),
-                        rules.max_code_chars
-                    ),
+                    format!("code is {code_chars} chars (cap {})", rules.max_code_chars),
                     &mut errors,
                 );
             }
@@ -1189,11 +1209,12 @@ pub fn validate_row(
                 &mut errors,
             );
         }
-        if text.trim().is_empty() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
             err("empty_turn", format!("turn {i} is empty"), &mut errors);
             continue;
         }
-        if text != text.trim() {
+        if text != trimmed {
             err(
                 "untrimmed_turn",
                 format!("turn {i} has leading/trailing space"),
@@ -1208,37 +1229,46 @@ pub fn validate_row(
         } else {
             Vec::new()
         };
-        for (byte_idx, ch) in text.char_indices() {
-            if ch == '\n'
-                && spans
-                    .iter()
-                    .any(|(s, e)| (byte_idx >= *s && byte_idx < *e) || byte_idx + 1 == *s)
-            {
+        // Printable ASCII passes without decoding; only a newline,
+        // control byte or non-ASCII byte needs a closer look.
+        let bytes = text.as_bytes();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            let b = bytes[at];
+            if (0x20..0x7f).contains(&b) {
+                at += 1;
                 continue;
             }
-            if (ch as u32) < 0x20 {
+            if b == b'\n'
+                && spans
+                    .iter()
+                    .any(|(s, e)| (at >= *s && at < *e) || at + 1 == *s)
+            {
+                at += 1;
+                continue;
+            }
+            if b < 0x20 {
                 err(
                     "control_char",
-                    format!("turn {i} has control character U+{:04X}", ch as u32),
+                    format!("turn {i} has control character U+{:04X}", b),
                     &mut errors,
                 );
                 break;
             }
-            if (ch as u32) > 0x7E {
-                err(
-                    "non_ascii",
-                    format!("turn {i} has non-ASCII {ch:?} (plain ASCII only)"),
-                    &mut errors,
-                );
-                break;
-            }
+            let ch = text[at..].chars().next().expect("char boundary");
+            err(
+                "non_ascii",
+                format!("turn {i} has non-ASCII {ch:?} (plain ASCII only)"),
+                &mut errors,
+            );
+            break;
         }
-        if text.chars().count() as i64 > rules.max_chars_per_turn {
+        let turn_chars = char_count(text);
+        if turn_chars as i64 > rules.max_chars_per_turn {
             err(
                 "turn_too_long",
                 format!(
-                    "turn {i} is {} chars (cap {})",
-                    text.chars().count(),
+                    "turn {i} is {turn_chars} chars (cap {})",
                     rules.max_chars_per_turn
                 ),
                 &mut errors,
@@ -1414,7 +1444,7 @@ pub fn validate_row(
 }
 
 pub fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if char_count(s) <= max {
         s.to_string()
     } else {
         let mut out: String = s.chars().take(max).collect();

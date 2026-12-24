@@ -8,6 +8,7 @@
 //!   next      biggest deficits first (where the next rows belong)
 //!   atlas     read-only per-category measurement (where to add, where to clean)
 //!   check-rust  rustfmt + rustc -D warnings on .rs files / jsonl fences
+//!   clean-scratch  remove stray root compiler artifacts (*.exe, *.rlib, ...)
 //!   gate      house gate for this crate: fmt + clippy strict + tests
 
 mod atlas;
@@ -17,6 +18,7 @@ mod freshness;
 mod json;
 mod rust_check;
 mod scrape;
+mod scratch;
 mod template;
 mod validate;
 mod voice;
@@ -41,6 +43,7 @@ usage:
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
   pipeline scrape-repos [--english DIR] [--repos-root DIR] [--repo NAME]
                         [--max-lines N] [--no-sync] [--dry-run]
+  pipeline clean-scratch [--dry-run]
   pipeline gate
 
 exit codes: 0 ok, 1 validation/add/check failures, 2 usage or config errors
@@ -653,7 +656,7 @@ fn cmd_add(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    match corpus::add_rows(
+    let code = match corpus::add_rows(
         &cli.english,
         &cats,
         &slug,
@@ -681,15 +684,20 @@ fn cmd_add(cli: &Cli) -> i32 {
                 report.batch
             );
             if report.accepted.is_empty() {
-                return 1;
+                1
+            } else {
+                0
             }
-            0
         }
         Err(e) => {
             eprintln!("{e}");
             2
         }
+    };
+    if let Ok(root) = std::env::current_dir() {
+        auto_clean_scratch(&root);
     }
+    code
 }
 
 fn cmd_scrape_repos(cli: &Cli) -> i32 {
@@ -758,32 +766,94 @@ fn cmd_scrape_repos(cli: &Cli) -> i32 {
     }
 }
 
-fn cmd_check_rust(cli: &Cli) -> i32 {
-    if cli.positionals.is_empty() {
-        eprintln!("check-rust needs at least one path (.rs, .jsonl, or directory)");
-        return 2;
+fn auto_clean_scratch(root: &Path) {
+    match scratch::sweep_scratch(root, false) {
+        Ok(sweep) => {
+            if !sweep.removed.is_empty() {
+                println!(
+                    "clean-scratch: removed {} compiler artifact(s) from {}",
+                    sweep.removed.len(),
+                    root.display()
+                );
+            }
+            for failure in &sweep.failed {
+                eprintln!("clean-scratch: left {failure}");
+            }
+        }
+        Err(e) => eprintln!("clean-scratch: {e}"),
     }
-    let paths: Vec<PathBuf> = cli.positionals.iter().map(PathBuf::from).collect();
-    match rust_check::check_paths(&paths, &cli.edition, cli.clippy, cli.run, cli.run_timeout) {
-        Ok((checked, with_tests, failures)) => {
-            for f in &failures {
-                println!("FAIL {f}");
+}
+
+fn cmd_clean_scratch(cli: &Cli) -> i32 {
+    let root = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("cannot read current directory: {e}");
+            return 2;
+        }
+    };
+    match scratch::sweep_scratch(&root, cli.dry_run) {
+        Ok(sweep) => {
+            let verb = if cli.dry_run {
+                "would remove"
+            } else {
+                "removed"
+            };
+            for path in &sweep.removed {
+                println!("{}", path.display());
+            }
+            for failure in &sweep.failed {
+                eprintln!("could not remove {failure}");
             }
             println!(
-                "check-rust: {checked} rust unit(s), {with_tests} with tests, {} failure(s)",
-                failures.len()
+                "clean-scratch: {verb} {} compiler artifact(s) in {}",
+                sweep.removed.len(),
+                root.display()
             );
-            if failures.is_empty() {
+            if sweep.failed.is_empty() {
                 0
             } else {
                 1
             }
         }
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("clean-scratch: {e}");
             2
         }
     }
+}
+
+fn cmd_check_rust(cli: &Cli) -> i32 {
+    if cli.positionals.is_empty() {
+        eprintln!("check-rust needs at least one path (.rs, .jsonl, or directory)");
+        return 2;
+    }
+    let paths: Vec<PathBuf> = cli.positionals.iter().map(PathBuf::from).collect();
+    let code =
+        match rust_check::check_paths(&paths, &cli.edition, cli.clippy, cli.run, cli.run_timeout) {
+            Ok((checked, with_tests, failures)) => {
+                for f in &failures {
+                    println!("FAIL {f}");
+                }
+                println!(
+                    "check-rust: {checked} rust unit(s), {with_tests} with tests, {} failure(s)",
+                    failures.len()
+                );
+                if failures.is_empty() {
+                    0
+                } else {
+                    1
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                2
+            }
+        };
+    if let Ok(root) = std::env::current_dir() {
+        auto_clean_scratch(&root);
+    }
+    code
 }
 
 fn run_gate_step(label: &str, mut cmd: Command) -> bool {
@@ -861,6 +931,8 @@ fn cmd_gate() -> i32 {
         }
         _ => println!("gate: no data/english beside pipeline/, skipping corpus validate"),
     }
+    let root = manifest_dir.parent().unwrap_or_else(|| Path::new("."));
+    auto_clean_scratch(root);
     println!("gate: ok");
     0
 }
@@ -891,6 +963,7 @@ fn run() -> i32 {
         "check-template" => cmd_template(&cli),
         "vocab" => cmd_vocab(&cli),
         "scrape-repos" => cmd_scrape_repos(&cli),
+        "clean-scratch" => cmd_clean_scratch(&cli),
         "gate" => cmd_gate(),
         other => {
             eprintln!("unknown subcommand {other:?}\n{USAGE}");

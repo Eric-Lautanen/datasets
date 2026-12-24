@@ -22,6 +22,7 @@ pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
 pipeline check-rust PATH... [--edition 2021]
 pipeline check-voice [--english DIR]
 pipeline check-template [--english DIR] [--top N]
+pipeline clean-scratch [--dry-run]
 pipeline gate
 ```
 
@@ -334,6 +335,22 @@ strictness as crate code. `add` uses the same tests gate on the way in.
 `gate` is the house gate for this crate and any future crate code:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test`, then corpus `validate` on `data/english` when present.
+
+## clean-scratch
+
+A stray `rustc foo.rs` run from the repo root drops `foo.exe` (and
+`*.rlib`, `*.rmeta`, `*.pdb`) beside the sources, and those artifacts
+pile up because `/*.exe` and friends are gitignored. `clean-scratch`
+removes them: direct child files of the current directory whose
+extension is one of those four (case-insensitive). Source, data,
+directories and symlinks are never touched, and `--dry-run` lists what
+would go without deleting anything.
+
+The compiler commands sweep the current directory themselves after
+they finish, so a run cannot leave the root dirty: `check-rust`, `add`
+and `gate` each call the same sweep and print `clean-scratch: removed N
+compiler artifact(s) from <dir>` when anything was found. `clean-scratch`
+is the explicit door for cleaning up by hand or in a script.
 
 ## Layout
 

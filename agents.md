@@ -182,6 +182,8 @@ cargo run --manifest-path pipeline/Cargo.toml -- add --category <slug> \
   --rows tmp/batch.jsonl --by <your-name>
 # check-rust is for ad-hoc files and direct patches; add already gated code
 cargo run --manifest-path pipeline/Cargo.toml -- check-rust --clippy tmp/batch.jsonl
+# sweep stray root compiler artifacts (*.exe, *.rlib, *.rmeta, *.pdb)
+cargo run --manifest-path pipeline/Cargo.toml -- clean-scratch --dry-run
 cargo run --manifest-path pipeline/Cargo.toml -- atlas --english data/rust --top 10
 cargo run --manifest-path pipeline/Cargo.toml -- check-template --english data/english --top 15
 cargo run --manifest-path pipeline/Cargo.toml -- gate
@@ -290,7 +292,11 @@ Generated run artifacts (`models/runs/`, `target/`, scratch `tmp/`)
 stay gitignored.
 **Keep the repo spotless.** Delete scratch and tmp files as soon as
 the step that made them is done; `git status` should show only work
-that is actively in flight.
+that is actively in flight. Never compile snippets in the repo root
+(use a scratch directory under `tmp/` or the temp dir); `pipeline
+check-rust`, `pipeline add` and `pipeline gate` sweep stray root
+`*.exe`, `*.rlib`, `*.rmeta` and `*.pdb` files after they run, and
+`pipeline clean-scratch` does the same on demand.
 
 **README status is the one live dashboard.** After every training run,
 replace the block between `<!-- status:start -->` and

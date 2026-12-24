@@ -978,3 +978,38 @@ fn target_cap_fills_to_target_and_refuses_more() {
     assert!(out.contains("every category is at target"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn clean_scratch_sweeps_root_artifacts_only() {
+    let dir = temp_project("scratch");
+    write(&dir.join("stray.exe"), "x");
+    write(&dir.join("libstray.rlib"), "x");
+    write(&dir.join("notes.txt"), "keep me");
+    write(&dir.join("data/keep.exe"), "nested");
+
+    let (code, out) = run(&dir, &["clean-scratch", "--dry-run"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("would remove 2 compiler artifact(s)"), "{out}");
+    assert!(dir.join("stray.exe").is_file());
+
+    let (code, out) = run(&dir, &["clean-scratch"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("removed 2 compiler artifact(s)"), "{out}");
+    assert!(!dir.join("stray.exe").exists());
+    assert!(!dir.join("libstray.rlib").exists());
+    assert!(dir.join("notes.txt").is_file());
+    assert!(dir.join("data/keep.exe").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_rust_sweeps_root_scratch_after_a_check() {
+    let dir = temp_project("scratchsweep");
+    write(&dir.join("stray.exe"), "x");
+    write(&dir.join("one.rs"), "pub fn one() -> u32 {\n    1\n}\n");
+    let (code, out) = run(&dir, &["check-rust", "one.rs"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("clean-scratch: removed 1"), "{out}");
+    assert!(!dir.join("stray.exe").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

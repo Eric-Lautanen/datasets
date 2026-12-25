@@ -142,6 +142,10 @@ impl Tokenizer {
         self.vocab.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.vocab.is_empty()
+    }
+
     /// Marker id for the thinking segment, when this vocab has one
     /// (checkpoints packed before the marker existed return None).
     pub fn think_id(&self) -> Option<u32> {

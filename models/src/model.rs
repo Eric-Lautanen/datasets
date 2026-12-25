@@ -356,6 +356,10 @@ impl Params {
         if pos != data.len() {
             return Err("checkpoint has trailing bytes".into());
         }
+        let tok = Tokenizer::from_vocab(vocab);
+        if tok.is_empty() {
+            return Err("checkpoint tokenizer is empty".into());
+        }
         Ok((
             cfg,
             Params {
@@ -364,7 +368,7 @@ impl Params {
                 layers,
                 final_norm,
             },
-            Tokenizer::from_vocab(vocab),
+            tok,
         ))
     }
 }
@@ -1765,6 +1769,93 @@ pub fn scale_grads(g: &mut Params, factor: f32) {
 }
 
 // ---------------------------------------------------------------- generation
+
+/// Repetition penalty applies to content tokens only: penalizing
+/// spaces, punctuation, and function words ("the", "a") fights the
+/// grammar itself and wrecks greedy output (generation review).
+pub fn penalizable(tok: &Tokenizer, id: u32) -> bool {
+    let Some(text) = tok.vocab.get(id as usize) else {
+        return false;
+    };
+    let core = text.trim();
+    if core.is_empty() || !core.chars().any(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    // Keep English function words and Rust keywords/common prelude
+    // names unpenalized: repeating `let`, `mut`, `fn`, `self`, `Ok`,
+    // `Err`, `Some`, `None`, `std` is required syntax in code.
+    !matches!(
+        core.to_ascii_lowercase().as_str(),
+        "the"
+            | "a"
+            | "an"
+            | "is"
+            | "are"
+            | "of"
+            | "to"
+            | "and"
+            | "in"
+            | "it"
+            | "so"
+            | "with"
+            | "for"
+            | "on"
+            | "that"
+            | "this"
+            | "as"
+            | "by"
+            | "or"
+            | "if"
+            | "not"
+            | "be"
+            | "at"
+            | "from"
+            | "let"
+            | "mut"
+            | "fn"
+            | "pub"
+            | "use"
+            | "mod"
+            | "const"
+            | "static"
+            | "struct"
+            | "enum"
+            | "impl"
+            | "trait"
+            | "type"
+            | "where"
+            | "while"
+            | "loop"
+            | "else"
+            | "match"
+            | "return"
+            | "break"
+            | "continue"
+            | "self"
+            | "super"
+            | "crate"
+            | "ref"
+            | "move"
+            | "unsafe"
+            | "extern"
+            | "async"
+            | "await"
+            | "dyn"
+            | "true"
+            | "false"
+            | "std"
+            | "core"
+            | "alloc"
+            | "ok"
+            | "err"
+            | "some"
+            | "none"
+            | "string"
+            | "vec"
+            | "option"
+            | "result"
+    )
+}
 
 pub struct GenState {
     pub states: Vec<Vec<f32>>,

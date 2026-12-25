@@ -22,12 +22,80 @@ pub enum Event {
     MouseLeave,
     Char(char),
     Key(Key),
+    Copy,
+    Paste(String),
     Tick,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct Surrogate {
+    pending: Option<u16>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Surrogate {
+    fn push(&mut self, unit: u16) -> Option<char> {
+        if (0xd800..=0xdbff).contains(&unit) {
+            self.pending = Some(unit);
+            return None;
+        }
+        if (0xdc00..=0xdfff).contains(&unit) {
+            let high = self.pending.take()?;
+            let code = 0x10000 + (((high as u32 - 0xd800) << 10) | (unit as u32 - 0xdc00));
+            return char::from_u32(code);
+        }
+        self.pending = None;
+        char::from_u32(unit as u32)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_char(text: &[std::ffi::c_char]) -> Option<char> {
+    let bytes: Vec<u8> = text
+        .iter()
+        .take_while(|byte| **byte != 0)
+        .map(|byte| *byte as u8)
+        .collect();
+    std::str::from_utf8(&bytes).ok()?.chars().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{x11_char, Surrogate};
+    use std::ffi::c_char;
+
+    #[test]
+    fn surrogate_pairs_combine_into_one_char() {
+        let mut input = Surrogate::default();
+        assert_eq!(input.push(0xd83d), None);
+        assert_eq!(input.push(0xde00), Some('\u{1f600}'));
+        assert_eq!(input.push(b'a' as u16), Some('a'));
+        assert_eq!(input.push(0xde00), None);
+        assert_eq!(input.push(0xd83d), None);
+        assert_eq!(input.push(b'z' as u16), Some('z'));
+    }
+
+    #[test]
+    fn x11_utf8_lookup_decodes_accented_letters() {
+        let accent = [0xc3u8 as c_char, 0xa9u8 as c_char, 0];
+        assert_eq!(x11_char(&accent), Some('\u{e9}'));
+        let emoji = [
+            0xf0u8 as c_char,
+            0x9fu8 as c_char,
+            0x98u8 as c_char,
+            0x80u8 as c_char,
+            0,
+        ];
+        assert_eq!(x11_char(&emoji), Some('\u{1f600}'));
+        assert_eq!(x11_char(&[b'A' as c_char, 0]), Some('A'));
+        assert_eq!(x11_char(&[0xe9u8 as c_char, 0]), None);
+    }
 }
 
 #[cfg(target_os = "windows")]
 mod windows {
-    use super::{Canvas, Event, Key};
+    use super::{Canvas, Event, Key, Surrogate};
     use crate::draw::{text_pixels, BG_TOP, TEXT_MEASURE, TEXT_RENDERER};
     use crate::ui::{title_hit, TITLE_H};
     use std::cell::RefCell;
@@ -178,6 +246,20 @@ mod windows {
             height: i32,
             options: u32,
         ) -> Handle;
+        fn OpenClipboard(window: Handle) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> Handle;
+        fn SetClipboardData(format: u32, data: Handle) -> Handle;
+        fn CloseClipboard() -> i32;
+        fn GetKeyState(key: i32) -> i16;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+        fn GlobalLock(handle: Handle) -> *mut c_void;
+        fn GlobalUnlock(handle: Handle) -> i32;
+        fn GlobalFree(handle: Handle) -> Handle;
     }
 
     #[link(name = "advapi32")]
@@ -297,11 +379,65 @@ mod windows {
     const TRANSPARENT: i32 = 1;
     const DIB_RGB_COLORS: u32 = 0;
     const SRCCOPY: u32 = 0x00cc_0020;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const VK_CONTROL: i32 = 0x11;
+
+    fn clipboard_read() -> Option<String> {
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            let mut out = None;
+            if !handle.is_null() {
+                let ptr = GlobalLock(handle) as *const u16;
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    while *ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                        ptr, len,
+                    )));
+                    GlobalUnlock(handle);
+                }
+            }
+            CloseClipboard();
+            out
+        }
+    }
+
+    fn clipboard_write(text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return;
+            }
+            EmptyClipboard();
+            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if !handle.is_null() {
+                let ptr = GlobalLock(handle) as *mut u16;
+                if ptr.is_null() {
+                    GlobalFree(handle);
+                } else {
+                    ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                    GlobalUnlock(handle);
+                    if SetClipboardData(CF_UNICODETEXT, handle).is_null() {
+                        GlobalFree(handle);
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+    }
 
     struct State {
         events: Vec<Event>,
         canvas: Canvas,
         tracking: bool,
+        surrogate: Surrogate,
     }
 
     unsafe fn paint(dc: Handle, canvas: &Canvas) {
@@ -421,12 +557,27 @@ mod windows {
                     0
                 }
                 WM_CHAR => {
-                    if let Some(ch) = char::from_u32(wparam as u32) {
+                    if let Some(ch) = state.surrogate.push(wparam as u16) {
                         state.events.push(Event::Char(ch));
                     }
                     0
                 }
                 WM_KEYDOWN => {
+                    if GetKeyState(VK_CONTROL) < 0 {
+                        match wparam as u32 {
+                            0x43 => {
+                                state.events.push(Event::Copy);
+                                return 0;
+                            }
+                            0x56 => {
+                                if let Some(text) = clipboard_read() {
+                                    state.events.push(Event::Paste(text));
+                                }
+                                return 0;
+                            }
+                            _ => {}
+                        }
+                    }
                     let key = match wparam {
                         0x25 => Key::Left,
                         0x27 => Key::Right,
@@ -774,6 +925,7 @@ mod windows {
                     events: Vec::new(),
                     canvas: Canvas::new(width as usize, height as usize),
                     tracking: false,
+                    surrogate: Surrogate::default(),
                 }));
                 let instance = GetModuleHandleW(ptr::null());
                 let icon_path = std::env::temp_dir().join("chatcompanion-icon.ico");
@@ -889,6 +1041,10 @@ mod windows {
             }
         }
 
+        pub fn set_clipboard(&mut self, text: &str) {
+            clipboard_write(text);
+        }
+
         pub fn minimize(&mut self) {
             unsafe {
                 ShowWindow(self.window, 6);
@@ -979,6 +1135,7 @@ mod macos {
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {
         static NSDeviceRGBColorSpace: Id;
+        static NSPasteboardTypeString: Id;
     }
 
     thread_local! {
@@ -1118,9 +1275,64 @@ mod macos {
         EVENTS.with(|queue| queue.borrow_mut().push(Event::Resize(width, height)));
     }
 
+    fn clipboard_read() -> Option<String> {
+        unsafe {
+            let pasteboard = send(class(b"NSPasteboard\0"), b"generalPasteboard\0");
+            if pasteboard.is_null() {
+                return None;
+            }
+            let string = send(pasteboard, b"string\0");
+            if string.is_null() {
+                return None;
+            }
+            let text = send(string, b"UTF8String\0") as *const c_char;
+            if text.is_null() {
+                return None;
+            }
+            CStr::from_ptr(text).to_str().ok().map(String::from)
+        }
+    }
+
+    fn clipboard_write(text: &str) {
+        unsafe {
+            let pasteboard = send(class(b"NSPasteboard\0"), b"generalPasteboard\0");
+            if pasteboard.is_null() {
+                return;
+            }
+            objc_msgSend(pasteboard, selector(b"clearContents\0"));
+            let value = CString::new(text).unwrap_or_default();
+            let string = objc_msgSend(
+                class(b"NSString\0"),
+                selector(b"stringWithUTF8String:\0"),
+                value.as_ptr(),
+            );
+            if !string.is_null() {
+                objc_msgSend(
+                    pasteboard,
+                    selector(b"setString:forType:\0"),
+                    string,
+                    NSPasteboardTypeString,
+                );
+            }
+        }
+    }
+
     unsafe extern "C" fn key_down(_view: Id, _selector: Sel, event: Id) {
         unsafe {
             let code = send_u64(event, b"keyCode\0") as u16;
+            let flags = send_u64(event, b"modifierFlags\0");
+            if flags & (1 << 20) != 0 {
+                if code == 8 {
+                    EVENTS.with(|queue| queue.borrow_mut().push(Event::Copy));
+                    return;
+                }
+                if code == 9 {
+                    if let Some(text) = clipboard_read() {
+                        EVENTS.with(|queue| queue.borrow_mut().push(Event::Paste(text)));
+                    }
+                    return;
+                }
+            }
             let key = match code {
                 123 => Key::Left,
                 124 => Key::Right,
@@ -1364,6 +1576,10 @@ mod macos {
             }
         }
 
+        pub fn set_clipboard(&mut self, text: &str) {
+            clipboard_write(text);
+        }
+
         pub fn present(&mut self) {
             let canvas = &self.canvas;
             unsafe {
@@ -1437,7 +1653,7 @@ pub use macos::{init_text, install, uninstall, Platform};
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use super::{Canvas, Event, Key};
+    use super::{x11_char, Canvas, Event, Key};
     use crate::ui::{title_hit, TITLE_H};
     use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
     use std::ptr;
@@ -1488,6 +1704,26 @@ mod x11 {
             keysym: *mut c_ulong,
             compose: *mut c_void,
         ) -> c_int;
+        fn Xutf8LookupString(
+            context: *mut c_void,
+            event: *const u8,
+            buffer: *mut c_char,
+            max: c_int,
+            keysym: *mut c_ulong,
+            status: *mut c_int,
+        ) -> c_int;
+        fn XOpenIM(
+            display: *mut c_void,
+            resource: *mut c_void,
+            name: *mut c_char,
+            class: *mut c_char,
+        ) -> *mut c_void;
+        fn XCloseIM(input_method: *mut c_void) -> c_int;
+        fn XCreateIC(input_method: *mut c_void, ...) -> *mut c_void;
+        fn XDestroyIC(context: *mut c_void);
+        fn XSetICFocus(context: *mut c_void);
+        fn XSetLocaleModifiers(modifiers: *const c_char) -> *mut c_char;
+        fn XFilterEvent(event: *mut u8, window: c_ulong) -> c_int;
         fn XCreateImage(
             display: *mut c_void,
             visual: *mut c_void,
@@ -1536,8 +1772,52 @@ mod x11 {
         fn XIconifyWindow(display: *mut c_void, window: c_ulong, screen: c_int) -> c_int;
         fn XDisplayWidth(display: *mut c_void, screen: c_int) -> c_int;
         fn XDisplayHeight(display: *mut c_void, screen: c_int) -> c_int;
+        fn XSetSelectionOwner(
+            display: *mut c_void,
+            selection: c_ulong,
+            owner: c_ulong,
+            time: c_ulong,
+        ) -> c_int;
+        fn XGetSelectionOwner(display: *mut c_void, selection: c_ulong) -> c_ulong;
+        fn XConvertSelection(
+            display: *mut c_void,
+            selection: c_ulong,
+            target: c_ulong,
+            property: c_ulong,
+            requestor: c_ulong,
+            time: c_ulong,
+        ) -> c_int;
+        fn XGetWindowProperty(
+            display: *mut c_void,
+            window: c_ulong,
+            property: c_ulong,
+            offset: c_long,
+            length: c_long,
+            delete: c_int,
+            req_type: c_ulong,
+            actual_type: *mut c_ulong,
+            actual_format: *mut c_int,
+            nitems: *mut c_ulong,
+            bytes_after: *mut c_ulong,
+            prop: *mut *mut u8,
+        ) -> c_int;
+        fn XSendEvent(
+            display: *mut c_void,
+            window: c_ulong,
+            propagate: c_int,
+            event_mask: c_long,
+            event: *mut u8,
+        ) -> c_int;
+        fn XFree(data: *mut c_void) -> c_int;
     }
 
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+    }
+
+    const LC_ALL: c_int = 6;
+    const XIM_STYLE: c_ulong = 0x0408;
     const EXPOSE: c_int = 12;
     const KEY_PRESS: c_int = 2;
     const BUTTON_PRESS: c_int = 4;
@@ -1545,7 +1825,10 @@ mod x11 {
     const MOTION_NOTIFY: c_int = 6;
     const CONFIGURE_NOTIFY: c_int = 22;
     const CLIENT_MESSAGE: c_int = 33;
+    const SELECTION_REQUEST: c_int = 30;
+    const SELECTION_NOTIFY: c_int = 31;
     const LEAVE_NOTIFY: c_int = 10;
+    const CONTROL_MASK: c_uint = 1 << 2;
     const BUTTON1_MASK: c_uint = 1 << 8;
     const Z_PIXMAP: c_int = 2;
     const EXPOSURE_MASK: c_long = 1 << 1;
@@ -1592,6 +1875,33 @@ mod x11 {
     }
 
     #[repr(C)]
+    struct SelectionRequestEvent {
+        kind: c_int,
+        serial: c_ulong,
+        send_event: c_int,
+        display: *mut c_void,
+        owner: c_ulong,
+        requestor: c_ulong,
+        selection: c_ulong,
+        target: c_ulong,
+        property: c_ulong,
+        time: c_ulong,
+    }
+
+    #[repr(C)]
+    struct SelectionNotifyEvent {
+        kind: c_int,
+        serial: c_ulong,
+        send_event: c_int,
+        display: *mut c_void,
+        requestor: c_ulong,
+        selection: c_ulong,
+        target: c_ulong,
+        property: c_ulong,
+        time: c_ulong,
+    }
+
+    #[repr(C)]
     struct ClientMessage {
         kind: c_int,
         serial: c_ulong,
@@ -1619,6 +1929,11 @@ mod x11 {
         gc: *mut c_void,
         visual: *mut c_void,
         close_atom: c_ulong,
+        clipboard_atom: c_ulong,
+        utf8_atom: c_ulong,
+        clipboard: String,
+        input_method: *mut c_void,
+        input_context: *mut c_void,
         canvas: Canvas,
         screen: c_int,
         win_x: i32,
@@ -1630,6 +1945,8 @@ mod x11 {
     impl Platform {
         pub fn new(title: &str, width: u32, height: u32) -> Result<Self, String> {
             unsafe {
+                setlocale(LC_ALL, c"".as_ptr());
+                XSetLocaleModifiers(c"".as_ptr());
                 let display = XOpenDisplay(ptr::null());
                 if display.is_null() {
                     return Err("X display is unavailable".to_string());
@@ -1666,7 +1983,28 @@ mod x11 {
                         | STRUCTURE_NOTIFY_MASK,
                 );
                 let gc = XCreateGC(display, window, 0, ptr::null_mut());
+                let input_method =
+                    XOpenIM(display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+                let mut input_context = ptr::null_mut();
+                if !input_method.is_null() {
+                    let created = XCreateIC(
+                        input_method,
+                        c"inputStyle".as_ptr(),
+                        XIM_STYLE,
+                        c"clientWindow".as_ptr(),
+                        window as c_ulong,
+                        c"focusWindow".as_ptr(),
+                        window as c_ulong,
+                        ptr::null::<c_char>(),
+                    );
+                    if !created.is_null() {
+                        XSetICFocus(created);
+                        input_context = created;
+                    }
+                }
                 let close_atom = XInternAtom(display, c"WM_DELETE_WINDOW".as_ptr(), 0);
+                let clipboard_atom = XInternAtom(display, c"CLIPBOARD".as_ptr(), 0);
+                let utf8_atom = XInternAtom(display, c"UTF8_STRING".as_ptr(), 0);
                 XSetWMProtocols(display, window, &close_atom, 1);
                 let motif = XInternAtom(display, c"_MOTIF_WM_HINTS".as_ptr(), 0);
                 let hints = [2 as c_ulong, 0, 0, 0, 0];
@@ -1679,6 +2017,11 @@ mod x11 {
                     gc,
                     visual: XDefaultVisual(display, screen),
                     close_atom,
+                    clipboard_atom,
+                    utf8_atom,
+                    clipboard: String::new(),
+                    input_method,
+                    input_context,
                     canvas: Canvas::new(width as usize, height as usize),
                     screen,
                     win_x: start_x,
@@ -1757,16 +2100,43 @@ mod x11 {
                     }
                     LEAVE_NOTIFY => return Some(Event::MouseLeave),
                     KEY_PRESS => {
-                        let mut text = [0i8; 16];
+                        if unsafe { XFilterEvent(buffer.as_mut_ptr(), self.window) } != 0 {
+                            continue;
+                        }
+                        let control = unsafe {
+                            (&*(buffer.as_ptr() as *const ButtonEvent)).state & CONTROL_MASK != 0
+                        };
+                        let mut text = [0 as c_char; 32];
                         let mut keysym = 0 as c_ulong;
                         unsafe {
-                            XLookupString(
-                                buffer.as_ptr(),
-                                text.as_mut_ptr(),
-                                text.len() as c_int,
-                                &mut keysym,
-                                ptr::null_mut(),
-                            );
+                            if !self.input_context.is_null() {
+                                let mut status = 0 as c_int;
+                                Xutf8LookupString(
+                                    self.input_context,
+                                    buffer.as_ptr(),
+                                    text.as_mut_ptr(),
+                                    text.len() as c_int,
+                                    &mut keysym,
+                                    &mut status,
+                                );
+                            } else {
+                                XLookupString(
+                                    buffer.as_ptr(),
+                                    text.as_mut_ptr(),
+                                    text.len() as c_int,
+                                    &mut keysym,
+                                    ptr::null_mut(),
+                                );
+                            }
+                        }
+                        if control && (keysym == 0x63 || keysym == 0x43) {
+                            return Some(Event::Copy);
+                        }
+                        if control && (keysym == 0x76 || keysym == 0x56) {
+                            if let Some(text) = self.clipboard_text() {
+                                return Some(Event::Paste(text));
+                            }
+                            continue;
                         }
                         let key = match keysym {
                             0xff51 => Key::Left,
@@ -1781,17 +2151,12 @@ mod x11 {
                         if key != Key::Other {
                             return Some(Event::Key(key));
                         }
-                        let bytes: Vec<u8> = text
-                            .iter()
-                            .take_while(|byte| **byte != 0)
-                            .map(|byte| *byte as u8)
-                            .collect();
-                        if let Some(ch) = std::str::from_utf8(&bytes)
-                            .ok()
-                            .and_then(|value| value.chars().next())
-                        {
+                        if let Some(ch) = x11_char(&text) {
                             return Some(Event::Char(ch));
                         }
+                    }
+                    SELECTION_REQUEST => {
+                        self.answer_selection(&buffer);
                     }
                     CLIENT_MESSAGE => {
                         let event: &ClientMessage = unsafe { &*buffer.as_ptr().cast() };
@@ -1801,6 +2166,119 @@ mod x11 {
                     }
                     _ => {}
                 }
+            }
+        }
+
+        fn answer_selection(&mut self, buffer: &[u8; 192]) {
+            let event: &SelectionRequestEvent = unsafe { &*buffer.as_ptr().cast() };
+            if event.selection != self.clipboard_atom || self.clipboard.is_empty() {
+                return;
+            }
+            let property = if event.property == 0 {
+                event.target
+            } else {
+                event.property
+            };
+            unsafe {
+                XChangeProperty(
+                    self.display,
+                    event.requestor,
+                    property,
+                    self.utf8_atom,
+                    8,
+                    0,
+                    self.clipboard.as_bytes().as_ptr() as *const c_ulong,
+                    self.clipboard.len() as c_int,
+                );
+                let mut reply = [0u8; 192];
+                let notify: &mut SelectionNotifyEvent = &mut *(reply.as_mut_ptr().cast());
+                notify.kind = SELECTION_NOTIFY;
+                notify.display = self.display;
+                notify.requestor = event.requestor;
+                notify.selection = event.selection;
+                notify.target = event.target;
+                notify.property = property;
+                notify.time = event.time;
+                XSendEvent(self.display, event.requestor, 0, 0, reply.as_mut_ptr());
+                XFlush(self.display);
+            }
+        }
+
+        fn clipboard_text(&mut self) -> Option<String> {
+            unsafe {
+                let owner = XGetSelectionOwner(self.display, self.clipboard_atom);
+                if owner == 0 {
+                    return None;
+                }
+                if owner == self.window {
+                    return (!self.clipboard.is_empty()).then(|| self.clipboard.clone());
+                }
+                XConvertSelection(
+                    self.display,
+                    self.clipboard_atom,
+                    self.utf8_atom,
+                    self.clipboard_atom,
+                    self.window,
+                    0,
+                );
+                XFlush(self.display);
+                for _ in 0..200 {
+                    if XPending(self.display) == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        continue;
+                    }
+                    let mut buffer = [0u8; 192];
+                    XNextEvent(self.display, buffer.as_mut_ptr());
+                    let kind = *(buffer.as_ptr() as *const c_int);
+                    if kind != SELECTION_NOTIFY {
+                        continue;
+                    }
+                    let event: &SelectionNotifyEvent = &*buffer.as_ptr().cast();
+                    if event.selection != self.clipboard_atom {
+                        continue;
+                    }
+                    if event.property == 0 {
+                        return None;
+                    }
+                    let mut actual_type = 0 as c_ulong;
+                    let mut actual_format = 0 as c_int;
+                    let mut nitems = 0 as c_ulong;
+                    let mut bytes_after = 0 as c_ulong;
+                    let mut data = ptr::null_mut();
+                    let status = XGetWindowProperty(
+                        self.display,
+                        self.window,
+                        self.clipboard_atom,
+                        0,
+                        1 << 20,
+                        1,
+                        0,
+                        &mut actual_type,
+                        &mut actual_format,
+                        &mut nitems,
+                        &mut bytes_after,
+                        &mut data,
+                    );
+                    let mut out = None;
+                    if status == 0 && !data.is_null() {
+                        if actual_format == 8 && nitems > 0 {
+                            let bytes = std::slice::from_raw_parts(data, nitems as usize);
+                            out = Some(String::from_utf8_lossy(bytes).into_owned());
+                        }
+                        XFree(data.cast());
+                    }
+                    return out;
+                }
+                None
+            }
+        }
+
+        pub fn set_clipboard(&mut self, text: &str) {
+            self.clipboard.clear();
+            self.clipboard.push_str(text);
+            unsafe {
+                XSetSelectionOwner(self.display, self.clipboard_atom, self.window, 0);
+                XFlush(self.display);
             }
         }
 
@@ -1879,11 +2357,19 @@ mod x11 {
 
         pub fn shutdown(&mut self) {
             unsafe {
+                if !self.input_context.is_null() {
+                    XDestroyIC(self.input_context);
+                }
+                if !self.input_method.is_null() {
+                    XCloseIM(self.input_method);
+                }
                 XDestroyWindow(self.display, self.window);
                 XFreeGC(self.display, self.gc);
                 XCloseDisplay(self.display);
             }
             // Drop closes and frees only what is still open.
+            self.input_context = ptr::null_mut();
+            self.input_method = ptr::null_mut();
             self.gc = ptr::null_mut();
             self.display = ptr::null_mut();
         }
@@ -1893,9 +2379,17 @@ mod x11 {
         fn drop(&mut self) {
             if !self.display.is_null() {
                 unsafe {
+                    if !self.input_context.is_null() {
+                        XDestroyIC(self.input_context);
+                    }
+                    if !self.input_method.is_null() {
+                        XCloseIM(self.input_method);
+                    }
                     XFreeGC(self.display, self.gc);
                     XCloseDisplay(self.display);
                 }
+                self.input_context = ptr::null_mut();
+                self.input_method = ptr::null_mut();
                 self.display = ptr::null_mut();
             }
         }

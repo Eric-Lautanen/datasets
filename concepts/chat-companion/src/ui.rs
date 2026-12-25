@@ -1,5 +1,5 @@
 use crate::avatar;
-use crate::brain::{self, Generator, Model, ModelEntry};
+use crate::brain::{self, Generator, Model, ModelEntry, StopReason};
 use crate::draw::{self, Canvas, Region};
 use std::cell::RefCell;
 
@@ -44,6 +44,7 @@ pub enum Who {
 pub struct Message {
     pub who: Who,
     pub text: String,
+    pub stop: Option<StopReason>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +204,7 @@ enum ModelStatus {
 impl ModelStatus {
     fn text(&self) -> &str {
         match self {
-            ModelStatus::Missing => "No checkpoints found - built-in replies",
+            ModelStatus::Missing => "No checkpoints found",
             ModelStatus::Loaded(message) | ModelStatus::Failed(message) => message,
         }
     }
@@ -268,7 +269,7 @@ impl AppState {
     pub fn model_label(&self) -> &str {
         self.models
             .get(self.model_index)
-            .map_or("built-in replies", |entry| entry.label.as_str())
+            .map_or("no model", |entry| entry.label.as_str())
     }
 
     pub fn load_selected(&mut self) {
@@ -315,6 +316,7 @@ impl AppState {
         self.messages.push(Message {
             who: Who::User,
             text: text.clone(),
+            stop: None,
         });
         self.input.clear();
         self.scroll = 0;
@@ -323,12 +325,13 @@ impl AppState {
         self.speaking = false;
         self.talk_ticks = 0;
         if let Some(model) = &self.model {
-            self.generator = Some(model.start(&text, 56));
+            self.generator = Some(model.start(&text, brain::MAX_TOKENS));
         } else {
-            let answer = brain::fallback(&text);
+            let answer = brain::fallback();
             self.messages.push(Message {
                 who: Who::Bot,
                 text: answer,
+                stop: None,
             });
             self.emotion = self.base_emotion;
             self.speaking = true;
@@ -363,7 +366,7 @@ impl AppState {
         if let Some(generator) = self.generator.as_mut() {
             // A few tokens per tick keep the mouth animation live while
             // the answer streams into the bubble.
-            let (piece, ended) = generator.advance(3);
+            let (piece, stopped) = generator.advance(3);
             if !piece.is_empty() {
                 let streaming_into_bot = self
                     .messages
@@ -378,14 +381,16 @@ impl AppState {
                     self.messages.push(Message {
                         who: Who::Bot,
                         text: piece,
+                        stop: None,
                     });
                 }
             }
-            if ended {
+            if let Some(reason) = stopped {
                 self.generator = None;
                 self.speaking = true;
                 self.talk_ticks = 50;
                 if let Some(last) = self.messages.last_mut() {
+                    last.stop = Some(reason);
                     let detected = Emotion::from_text(&last.text);
                     if detected != Emotion::Neutral {
                         self.base_emotion = detected;
@@ -512,27 +517,91 @@ fn picker_parts(picker: Rect, count: usize) -> (Rect, Rect, Rect) {
     (list, up, down)
 }
 
-fn wrap(text: &str, max_width: i32, scale: u32) -> Vec<String> {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LineKind {
+    Text,
+    Code,
+}
+
+#[derive(Clone, Debug)]
+struct BubbleLine {
+    text: String,
+    kind: LineKind,
+}
+
+fn wrap_line(paragraph: &str, max_width: i32, scale: u32) -> Vec<String> {
     let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            let candidate = if line.is_empty() {
-                word.to_string()
-            } else {
-                format!("{line} {word}")
-            };
-            if Canvas::text_width(&candidate, scale) <= max_width || line.is_empty() {
-                line = candidate;
-            } else {
-                lines.push(line);
-                line = word.to_string();
+    let mut line = String::new();
+    for word in paragraph.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if Canvas::text_width(&candidate, scale) <= max_width || line.is_empty() {
+            line = candidate;
+        } else {
+            lines.push(line);
+            line = word.to_string();
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+fn wrap_code(line: &str, max_width: i32, scale: u32) -> Vec<String> {
+    let expanded = line.replace('\t', "    ");
+    if expanded.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for ch in expanded.chars() {
+        let mut candidate = current.clone();
+        candidate.push(ch);
+        if !current.is_empty() && Canvas::text_width(&candidate, scale) > max_width {
+            lines.push(current);
+            current = ch.to_string();
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn parse_markdown(text: &str, max_width: i32, scale: u32) -> Vec<BubbleLine> {
+    let mut lines = Vec::new();
+    let mut in_code = false;
+    for raw in text.split('\n') {
+        let line = raw.trim_end_matches('\r');
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            for chunk in wrap_code(line, max_width, scale) {
+                lines.push(BubbleLine {
+                    text: chunk,
+                    kind: LineKind::Code,
+                });
+            }
+        } else {
+            for chunk in wrap_line(line, max_width, scale) {
+                lines.push(BubbleLine {
+                    text: chunk,
+                    kind: LineKind::Text,
+                });
             }
         }
-        lines.push(line);
     }
     if lines.is_empty() {
-        lines.push(String::new());
+        lines.push(BubbleLine {
+            text: String::new(),
+            kind: LineKind::Text,
+        });
     }
     lines
 }
@@ -887,9 +956,10 @@ fn draw_picker(canvas: &mut Canvas, state: &AppState, l: &Layout) {
 
 struct Bubble {
     who: Who,
-    lines: Vec<String>,
+    lines: Vec<BubbleLine>,
     height: i32,
     typing: bool,
+    stop: Option<StopReason>,
 }
 
 fn draw_empty(canvas: &mut Canvas, rect: Rect) {
@@ -974,7 +1044,7 @@ fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, b
     let line_w = bubble
         .lines
         .iter()
-        .map(|line| Canvas::text_width(line, BODY_SCALE))
+        .map(|line| Canvas::text_width(&line.text, BODY_SCALE))
         .max()
         .unwrap_or(0);
     let max_bubble = max_bubble_width(rect);
@@ -988,6 +1058,10 @@ fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, b
         Who::Bot => ("Maya", x + 4, ACCENT),
     };
     draw_label(canvas, rect, name, name_x, label_y, name_color);
+    if let Some(reason) = bubble.stop {
+        let suffix_x = name_x + Canvas::text_width(name, 1) + 8;
+        draw_label(canvas, rect, reason.label(), suffix_x, label_y, draw::MUTED);
+    }
     let shape = Rect {
         x,
         y: bubble_y,
@@ -1008,9 +1082,31 @@ fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, b
     for (index, line) in bubble.lines.iter().enumerate() {
         let line_y = bubble_y + BUBBLE_TOP + index as i32 * LINE_H;
         if line_y >= rect.y + 2 && line_y + LINE_H <= rect.y + rect.h {
-            canvas.fit_text(line, x + 17, line_y, width - 30, BODY_SCALE, draw::TEXT);
+            let (line_color, line_fill) = match line.kind {
+                LineKind::Text => (draw::TEXT, None),
+                LineKind::Code => (
+                    draw::rgba(186, 230, 253, 255),
+                    Some(draw::rgba(5, 13, 24, 255)),
+                ),
+            };
+            if let Some(fill) = line_fill {
+                canvas.rounded(x + 8, line_y - 3, width - 16, LINE_H, 4, fill);
+            }
+            canvas.fit_text(
+                &line.text,
+                x + 17,
+                line_y,
+                width - 30,
+                BODY_SCALE,
+                line_color,
+            );
         }
     }
+}
+
+fn scroll_offset(scroll: usize, overflow: i32) -> i32 {
+    let max_scroll = (overflow + STEP - 1) / STEP;
+    (scroll.min(max_scroll as usize) as i32 * STEP).min(overflow)
 }
 
 fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
@@ -1027,13 +1123,14 @@ fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
         .messages
         .iter()
         .map(|message| {
-            let lines = wrap(&message.text, text_max, BODY_SCALE);
+            let lines = parse_markdown(&message.text, text_max, BODY_SCALE);
             let height = (lines.len() as i32 - 1) * LINE_H + 41;
             Bubble {
                 who: message.who,
                 lines,
                 height,
                 typing: false,
+                stop: message.stop,
             }
         })
         .collect();
@@ -1043,6 +1140,7 @@ fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
             lines: Vec::new(),
             height: 40,
             typing: true,
+            stop: None,
         });
     }
     let total: i32 = bubbles
@@ -1052,9 +1150,8 @@ fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
         - ITEM_GAP;
     let inner = (rect.h - 16).max(1);
     let overflow = (total - inner).max(0);
-    let max_scroll = (overflow + STEP - 1) / STEP;
-    let scroll = (state.scroll.min(max_scroll as usize) as i32 * STEP).min(overflow);
-    let mut y = rect.y + 8 - scroll;
+    let scroll = scroll_offset(state.scroll, overflow);
+    let mut y = rect.y + 8 - (overflow - scroll);
     canvas.set_clip(Some(Region {
         x0: rect.x.max(0) as usize,
         y0: rect.y.max(0) as usize,
@@ -1330,6 +1427,55 @@ mod tests {
     }
 
     #[test]
+    fn scroll_zero_shows_the_bottom_and_scroll_moves_up() {
+        assert_eq!(scroll_offset(0, 200), 0);
+        assert_eq!(scroll_offset(1, 200), STEP);
+        assert_eq!(scroll_offset(2, 200), STEP * 2);
+        assert_eq!(scroll_offset(999, 200), 200);
+        assert_eq!(scroll_offset(3, 0), 0);
+    }
+
+    #[test]
+    fn fenced_code_blocks_keep_spacing_and_hide_fences() {
+        let text = "before\n```rust\nfn main() {\n    let x = 1;\n\n    x\n}\n```\nafter";
+        let lines = parse_markdown(text, 600, BODY_SCALE);
+        let summary: Vec<(LineKind, &str)> = lines
+            .iter()
+            .map(|line| (line.kind, line.text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (LineKind::Text, "before"),
+                (LineKind::Code, "fn main() {"),
+                (LineKind::Code, "    let x = 1;"),
+                (LineKind::Code, ""),
+                (LineKind::Code, "    x"),
+                (LineKind::Code, "}"),
+                (LineKind::Text, "after"),
+            ]
+        );
+        assert!(lines.iter().all(|line| !line.text.contains("```")));
+    }
+
+    #[test]
+    fn unclosed_fence_streams_as_code() {
+        let lines = parse_markdown("intro\n```rust\n    let mut n = ", 600, BODY_SCALE);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].kind, LineKind::Text);
+        assert_eq!(lines[1].kind, LineKind::Code);
+        assert_eq!(lines[1].text, "    let mut n = ");
+        let long = parse_markdown("```\n    abcdefghij\n```", 30, BODY_SCALE);
+        assert!(long.iter().all(|line| line.kind == LineKind::Code));
+        assert_eq!(
+            long.iter()
+                .map(|line| line.text.as_str())
+                .collect::<String>(),
+            "    abcdefghij"
+        );
+    }
+
+    #[test]
     fn render_fills_canvas_without_panicking() {
         let mut state = state();
         let mut empty = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
@@ -1338,10 +1484,17 @@ mod tests {
         state.messages.push(Message {
             who: Who::User,
             text: "Hello, how are you today?".to_string(),
+            stop: None,
         });
         state.messages.push(Message {
             who: Who::Bot,
             text: "I'm doing well. What can I help you with?".to_string(),
+            stop: Some(StopReason::Eos),
+        });
+        state.messages.push(Message {
+            who: Who::Bot,
+            text: "Example:\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```".to_string(),
+            stop: Some(StopReason::Cap),
         });
         for emotion in [
             Emotion::Neutral,

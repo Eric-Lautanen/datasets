@@ -41,6 +41,33 @@ fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
     None
 }
 
+fn printable(ch: char) -> bool {
+    !ch.is_control() && !('\u{F700}'..='\u{F8FF}').contains(&ch)
+}
+
+fn clean_paste(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .filter(|ch| printable(*ch))
+        .collect()
+}
+
+fn copy_text(state: &AppState) -> String {
+    if !state.input.is_empty() {
+        return state.input.clone();
+    }
+    state
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.who == Who::Bot)
+        .map(|message| message.text.clone())
+        .unwrap_or_default()
+}
+
 fn apply_key(state: &mut AppState, key: Key) {
     if state.picker_open {
         match key {
@@ -70,18 +97,22 @@ fn demo(args: &[String]) {
     state.messages.push(Message {
         who: Who::User,
         text: "Hello, how are you today?".to_string(),
+        stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
         text: "I'm doing well, thanks for asking. What can I help you with?".to_string(),
+        stop: Some(brain::StopReason::Eos),
     });
     state.messages.push(Message {
         who: Who::User,
         text: "Can you explain how a borrow works in Rust?".to_string(),
+        stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
         text: "A borrow lets you use a value without taking ownership. The value stays with its owner, and the borrow ends when you are done with it.".to_string(),
+        stop: Some(brain::StopReason::Cap),
     });
     let mut suffix = String::new();
     for argument in args {
@@ -118,10 +149,12 @@ fn bench(args: &[String]) {
     state.messages.push(Message {
         who: Who::User,
         text: "Can you explain how a borrow works in Rust?".to_string(),
+        stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
         text: "A borrow lets you use a value without taking ownership.".to_string(),
+        stop: None,
     });
     let cold = args.iter().any(|argument| argument == "--cold");
     let frames = 120u32;
@@ -193,9 +226,24 @@ fn run() -> Result<(), String> {
                 dirty = true;
             }
             Some(Event::Char(ch)) => {
-                if !state.picker_open {
+                if !state.picker_open && printable(ch) {
                     state.input.push(ch);
                     dirty = true;
+                }
+            }
+            Some(Event::Copy) => {
+                let text = copy_text(&state);
+                if !text.is_empty() {
+                    platform.set_clipboard(&text);
+                }
+            }
+            Some(Event::Paste(text)) => {
+                if !state.picker_open {
+                    let pasted = clean_paste(&text);
+                    if !pasted.is_empty() {
+                        state.input.push_str(&pasted);
+                        dirty = true;
+                    }
                 }
             }
             Some(Event::Key(key)) => {
@@ -247,17 +295,18 @@ fn main() {
         let state = AppState::new();
         match &state.model {
             Some(model) => {
-                let mut generator = model.start(&prompt, 48);
-                loop {
-                    let (piece, ended) = generator.advance(8);
+                let mut generator = model.start(&prompt, brain::MAX_TOKENS);
+                let reason = loop {
+                    let (piece, stopped) = generator.advance(8);
                     print!("{piece}");
-                    if ended {
-                        break;
+                    if let Some(stop) = stopped {
+                        break stop;
                     }
-                }
+                };
                 println!();
+                println!("{}", reason.label());
             }
-            None => println!("{}", brain::fallback(&prompt)),
+            None => println!("{}", brain::fallback()),
         }
         return;
     }
@@ -362,6 +411,21 @@ mod tests {
         apply_key(&mut state, Key::Down);
         apply_key(&mut state, Key::Down);
         assert_eq!(state.scroll, 0);
+    }
+
+    #[test]
+    fn paste_filters_controls_and_copy_prefers_input_then_last_reply() {
+        assert_eq!(clean_paste("a\u{3}b\nc\td"), "ab c d");
+        let mut state = AppState::new();
+        state.model = None;
+        state.messages.push(Message {
+            who: Who::Bot,
+            text: "last reply".to_string(),
+            stop: None,
+        });
+        assert_eq!(copy_text(&state), "last reply");
+        state.input = "typed".to_string();
+        assert_eq!(copy_text(&state), "typed");
     }
 
     #[test]

@@ -25,10 +25,39 @@ cargo run --release --quiet --manifest-path concepts/chat-companion/Cargo.toml -
 so the screen can be checked without waiting on input. `DATASET_RUNS` overrides
 the checkpoint root if the app is run from elsewhere.
 
-The model file format and the gated-DeltaNet forward pass are the same as in
-`models/`; `brain.rs` reads them directly with no crate dependency. If no
-checkpoint loads, the app falls back to short built-in replies so the chat,
-clear, send and avatar states still work.
+## Model and generation
+
+The checkpoint loader, tokenizer and gated-DeltaNet forward pass come from
+`models/src` through `#[path]` modules in `src/lib.rs`, with no crate
+dependency. The app loads TMDL1 through TMDL4 checkpoints, including loops,
+short conv and the n-gram table.
+
+Replies use chat format (`[bos] prompt [sep] answer`), greedy decoding with
+the trainer's repetition penalty (1.15), and a 256-token cap. Each bot bubble
+shows why it stopped: `stopped: EOS` or `stopped: cap 256`. `--ask` prints the
+same reason after the reply.
+
+If no checkpoint loads, the header shows the load error and a reply says
+"No model is loaded."
+
+## Input, transcript and clipboard
+
+Typed text drops control characters and macOS private-use key codes; Windows
+surrogate pairs are combined into one character, and Linux uses X11 UTF-8
+lookup so accented letters survive.
+
+Copy and paste use `Ctrl+C`/`Ctrl+V` on Windows and Linux, and `Cmd+C`/`Cmd+V`
+on macOS. Copy takes the input text when it is not empty, otherwise the last
+bot reply. Paste enters the input, turns line breaks and tabs into spaces, and
+drops control characters.
+
+Fenced Markdown code blocks keep their indentation, blank lines and line
+breaks, hide the fence lines, wrap long lines by character, and draw in a dark
+code band. Prose wraps as before.
+
+The transcript starts at the newest message. New messages and streaming text
+stay at the bottom while not scrolled; Up and Down move through older
+messages.
 
 This is an operator-review concept app: no `VERIFIED` note has been written,
 so it is not prepared into `data/rust/concepts.jsonl` yet.

@@ -16,6 +16,7 @@ mod categories;
 mod corpus;
 mod freshness;
 mod json;
+mod overlap;
 mod rust_check;
 mod scrape;
 mod scratch;
@@ -38,6 +39,7 @@ usage:
   pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
                  [--breakdown FILE] [--top N] [--ngram N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
+  pipeline check-overlap [--english DIR | --data DIR[,DIR]] [--held-ids FILE] [--suite FILE]
   pipeline check-voice [--english DIR]
   pipeline check-template [--english DIR] [--top N]
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
@@ -88,7 +90,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
             | "--edition" | "--run-timeout" | "--repos-root" | "--repo" | "--max-lines"
-            | "--generated-dir" | "--out" | "--ngram" | "--detail" | "--breakdown" => {
+            | "--generated-dir" | "--out" | "--ngram" | "--detail" | "--breakdown"
+            | "--held-ids" | "--suite" | "--data" => {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} needs a value"))?;
@@ -613,6 +616,100 @@ fn cmd_atlas(cli: &Cli) -> i32 {
     }
 }
 
+fn overlap_paths(cli: &Cli) -> overlap::OverlapPaths {
+    let mut paths = overlap::OverlapPaths::default();
+    if let Some(p) = cli.flags.get("held-ids") {
+        paths.held_ids = PathBuf::from(p);
+    }
+    if let Some(p) = cli.flags.get("suite") {
+        paths.suite = PathBuf::from(p);
+    }
+    paths
+}
+
+fn cmd_check_overlap(cli: &Cli) -> i32 {
+    let dirs: Vec<PathBuf> = match cli.flags.get("data") {
+        Some(s) => s
+            .split(',')
+            .map(|p| PathBuf::from(p.trim()))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
+        None => vec![cli.english.clone()],
+    };
+    let mut rows = Vec::new();
+    for dir in &dirs {
+        let loaded = match corpus::load_corpus(dir) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        if !loaded.errors.is_empty() {
+            eprintln!(
+                "{}: {} corpus error(s); first: {}",
+                dir.display(),
+                loaded.errors.len(),
+                loaded.errors[0]
+            );
+            return 2;
+        }
+        rows.extend(loaded.rows);
+    }
+    let paths = overlap_paths(cli);
+    let refs = match overlap::load_refs(&rows, &paths) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let mut train_rows = 0usize;
+    let mut hits = 0usize;
+    let mut heldout_hits = 0usize;
+    let mut test_hits = 0usize;
+    for entry in &rows {
+        if !entry.valid || refs.is_held(&entry.row.id) {
+            continue;
+        }
+        train_rows += 1;
+        if let Some(hit) = refs.check_turns(&entry.row.turns) {
+            hits += 1;
+            if hit.kind == "test" {
+                test_hits += 1;
+            } else {
+                heldout_hits += 1;
+            }
+            if hits <= 40 {
+                let how = if hit.exact {
+                    "exact".to_string()
+                } else {
+                    format!("similarity {:.2}", hit.similarity)
+                };
+                println!(
+                    "OVERLAP {} ~ {} ({}, {how})",
+                    entry.row.id, hit.source, hit.kind
+                );
+            }
+        }
+    }
+    if hits > 40 {
+        println!("... and {} more overlapping train rows", hits - 40);
+    }
+    println!(
+        "check-overlap: suite={} held_ref_rows={} test_prompts={} missing_held_ids={} train_rows={} overlapping_train_rows={} heldout_hits={} test_hits={}",
+        refs.suite_version,
+        refs.held_ref_rows,
+        refs.test_prompts,
+        refs.missing_held_ids,
+        train_rows,
+        hits,
+        heldout_hits,
+        test_hits
+    );
+    0
+}
+
 fn cmd_add(cli: &Cli) -> i32 {
     // The door must run the gate it was built with. A prebuilt exe from
     // before the gate would append rows unchecked, so a stale binary
@@ -656,14 +753,18 @@ fn cmd_add(cli: &Cli) -> i32 {
             return 2;
         }
     };
+    let overlap_paths = overlap_paths(cli);
     let code = match corpus::add_rows(
         &cli.english,
         &cats,
         &slug,
         parsed.rows,
         Some(&parsed.row_numbers),
-        cli.flags.get("by").map(|s| s.as_str()),
-        cli.dry_run,
+        corpus::AddOpts {
+            by: cli.flags.get("by").map(|s| s.as_str()),
+            dry_run: cli.dry_run,
+            overlap: &overlap_paths,
+        },
     ) {
         Ok(report) => {
             for e in &parsed.errors {
@@ -959,6 +1060,7 @@ fn run() -> i32 {
         "next" => cmd_status(&cli, true),
         "atlas" => cmd_atlas(&cli),
         "check-rust" => cmd_check_rust(&cli),
+        "check-overlap" => cmd_check_overlap(&cli),
         "check-voice" => cmd_voice(&cli),
         "check-template" => cmd_template(&cli),
         "vocab" => cmd_vocab(&cli),

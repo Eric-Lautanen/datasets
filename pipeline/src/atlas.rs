@@ -100,16 +100,20 @@ pub struct Report {
     pub load_warnings: usize,
 }
 
-/// Prepared, borrowed-free view of one corpus row.
+/// Prepared view of one corpus row (borrows turns from `loaded.rows`).
 struct Item {
     index: usize,
-    turns: Vec<(String, String)>,
     shingle_set: BTreeSet<String>,
     ngrams: Vec<String>,
     prose: String,
     opener: String,
     echo_gap: bool,
+    exchanges: usize,
+    echo_gaps: usize,
     chars: usize,
+    words: usize,
+    prose_words: usize,
+    prose_turns: usize,
     fence: bool,
 }
 
@@ -259,30 +263,41 @@ impl RowStat {
     }
 }
 
-fn make_item(
-    index: usize,
-    turns: Vec<(String, String)>,
-    ngram: usize,
-    shingle_size: usize,
-) -> Item {
-    let text = conversation_text(&turns);
+fn make_item(index: usize, turns: &[(String, String)], ngram: usize, shingle_size: usize) -> Item {
+    let text = conversation_text(turns);
     let toks = words_of(&text);
     let ngrams = toks
         .windows(ngram.max(2))
         .map(|w| w.join(" "))
         .collect::<Vec<_>>();
     let mut chars = 0usize;
+    let mut words = 0usize;
+    let mut prose_words = 0usize;
+    let mut prose_turns = 0usize;
     let mut fence = false;
     let mut echo_gap = false;
-    for (role, t) in &turns {
+    let mut exchanges = 0usize;
+    let mut echo_gaps = 0usize;
+    let mut prose_parts: Vec<String> = Vec::new();
+    for (role, t) in turns {
         chars += t.len();
-        if role == "assistant" && has_rust_fence(t) {
-            fence = true;
+        words += word_count(t);
+        if role == "assistant" {
+            if has_rust_fence(t) {
+                fence = true;
+            }
+            prose_words += word_count_prose(t);
+            prose_turns += 1;
+            prose_parts.push(prose_text(t).trim().to_ascii_lowercase());
         }
     }
     for pair in turns.chunks(2) {
         if pair.len() == 2 && pair[0].0 == "user" && pair[1].0 == "assistant" {
-            echo_gap |= exchange_echo_gap(&pair[0].1, &pair[1].1);
+            exchanges += 1;
+            if exchange_echo_gap(&pair[0].1, &pair[1].1) {
+                echo_gaps += 1;
+                echo_gap = true;
+            }
         }
     }
     let opener = turns
@@ -290,21 +305,20 @@ fn make_item(
         .filter(|(r, _)| r == "user")
         .map(|(_, t)| opener_frame(t))
         .unwrap_or_default();
-    let prose = turns
-        .iter()
-        .filter(|(r, _)| r == "assistant")
-        .map(|(_, t)| prose_text(t).trim().to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let prose = prose_parts.join(" ");
     Item {
         index,
         shingle_set: shingles(&text, shingle_size),
-        turns,
         ngrams,
         prose,
         opener,
         echo_gap,
+        exchanges,
+        echo_gaps,
         chars,
+        words,
+        prose_words,
+        prose_turns,
         fence,
     }
 }
@@ -329,13 +343,13 @@ pub fn run(opts: &Opts) -> Result<Report, String> {
     let mut cat_stats = Vec::new();
     let mut row_stats = Vec::new();
     for cat in &cats.categories {
-        let indices = by_cat.get(&cat.name).cloned().unwrap_or_default();
+        let indices = by_cat.get(&cat.name).map(Vec::as_slice).unwrap_or(&[]);
         let items: Vec<Item> = indices
             .iter()
             .map(|&i| {
                 make_item(
                     i,
-                    loaded.rows[i].row.turns.clone(),
+                    &loaded.rows[i].row.turns,
                     opts.ngram,
                     cats.rules.shingle_size,
                 )
@@ -377,21 +391,11 @@ pub fn run(opts: &Opts) -> Result<Report, String> {
                 thinking += 1;
             }
             chars += r.chars;
-            for (role, t) in &r.turns {
-                words += word_count(t);
-                if role == "assistant" {
-                    prose_word_sum += word_count_prose(t);
-                    prose_turns += 1;
-                }
-            }
-            for pair in r.turns.chunks(2) {
-                if pair.len() == 2 && pair[0].0 == "user" && pair[1].0 == "assistant" {
-                    exchanges += 1;
-                    if exchange_echo_gap(&pair[0].1, &pair[1].1) {
-                        echo_gaps += 1;
-                    }
-                }
-            }
+            words += r.words;
+            prose_word_sum += r.prose_words;
+            prose_turns += r.prose_turns;
+            exchanges += r.exchanges;
+            echo_gaps += r.echo_gaps;
             if r.fence {
                 fence_rows += 1;
             }
@@ -513,12 +517,7 @@ pub fn run(opts: &Opts) -> Result<Report, String> {
                 category: cat.name.clone(),
                 intent: row.intent.clone(),
                 difficulty: row.difficulty.clone(),
-                prose_words: r
-                    .turns
-                    .iter()
-                    .filter(|(role, _)| role == "assistant")
-                    .map(|(_, t)| word_count_prose(t))
-                    .sum(),
+                prose_words: r.prose_words,
                 chars: r.chars,
                 thinking: row.thinking.is_some(),
                 fence: r.fence,

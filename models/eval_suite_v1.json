@@ -1,0 +1,30 @@
+{
+  "version": "v1",
+  "max_tokens": 256,
+  "cases": [
+    {"id": "hello_world_plain", "category": "hello_world", "variant": "plain", "prompt": "write a rust program that prints hello world", "expected": "hello world"},
+    {"id": "hello_world_casing", "category": "hello_world", "variant": "casing", "prompt": "Write A Rust Program That Prints Hello World", "expected": "hello world"},
+    {"id": "hello_world_typo", "category": "hello_world", "variant": "typo", "prompt": "write a rust progarm that prnts hello world", "expected": "hello world"},
+    {"id": "hello_world_phrasing", "category": "hello_world", "variant": "phrasing", "prompt": "show rust code that displays hello world", "expected": "hello world"},
+    {"id": "sum_plain", "category": "sum", "variant": "plain", "prompt": "write a rust program that prints the sum of 4 and 11", "expected": "15"},
+    {"id": "sum_casing", "category": "sum", "variant": "casing", "prompt": "Write A Rust Program That Prints The Sum Of 4 And 11", "expected": "15"},
+    {"id": "sum_typo", "category": "sum", "variant": "typo", "prompt": "write a rust progarm that prnts the sum of 4 and 11", "expected": "15"},
+    {"id": "sum_phrasing", "category": "sum", "variant": "phrasing", "prompt": "show rust code that computes and displays 4 plus 11", "expected": "15"},
+    {"id": "max_plain", "category": "max", "variant": "plain", "prompt": "write a rust program that prints the larger of 3 and 9", "expected": "9"},
+    {"id": "max_casing", "category": "max", "variant": "casing", "prompt": "Write A Rust Program That Prints The Larger Of 3 And 9", "expected": "9"},
+    {"id": "max_typo", "category": "max", "variant": "typo", "prompt": "write a rust progarm that prnts the larger of 3 and 9", "expected": "9"},
+    {"id": "max_phrasing", "category": "max", "variant": "phrasing", "prompt": "show rust code that finds and displays the maximum of 3 and 9", "expected": "9"},
+    {"id": "reverse_plain", "category": "reverse", "variant": "plain", "prompt": "write a rust program that prints the word rust reversed", "expected": "tsur"},
+    {"id": "reverse_casing", "category": "reverse", "variant": "casing", "prompt": "Write A Rust Program That Prints The Word Rust Reversed", "expected": "tsur"},
+    {"id": "reverse_typo", "category": "reverse", "variant": "typo", "prompt": "write a rust progarm that prnts the word rust reversed", "expected": "tsur"},
+    {"id": "reverse_phrasing", "category": "reverse", "variant": "phrasing", "prompt": "show rust code that reverses the text rust and displays it", "expected": "tsur"},
+    {"id": "even_odd_plain", "category": "even_odd", "variant": "plain", "prompt": "write a rust program that prints whether 7 is even or odd", "expected": "odd"},
+    {"id": "even_odd_casing", "category": "even_odd", "variant": "casing", "prompt": "Write A Rust Program That Prints Whether 7 Is Even Or Odd", "expected": "odd"},
+    {"id": "even_odd_typo", "category": "even_odd", "variant": "typo", "prompt": "write a rust progarm that prnts whether 7 is even or odd", "expected": "odd"},
+    {"id": "even_odd_phrasing", "category": "even_odd", "variant": "phrasing", "prompt": "show rust code that checks if 7 is even or odd and displays the answer", "expected": "odd"},
+    {"id": "char_count_plain", "category": "char_count", "variant": "plain", "prompt": "write a rust program that prints how many characters are in hello", "expected": "5"},
+    {"id": "char_count_casing", "category": "char_count", "variant": "casing", "prompt": "Write A Rust Program That Prints How Many Characters Are In Hello", "expected": "5"},
+    {"id": "char_count_typo", "category": "char_count", "variant": "typo", "prompt": "write a rust progarm that prnts how many characters are in hello", "expected": "5"},
+    {"id": "char_count_phrasing", "category": "char_count", "variant": "phrasing", "prompt": "show rust code that counts the characters in hello and displays the count", "expected": "5"}
+  ]
+}

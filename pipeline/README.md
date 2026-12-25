@@ -20,6 +20,7 @@ pipeline next [--english DIR] [--top N]
 pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
                [--breakdown FILE] [--top N] [--ngram N]
 pipeline check-rust PATH... [--edition 2021]
+pipeline check-overlap [--english DIR | --data DIR[,DIR]] [--held-ids FILE] [--suite FILE]
 pipeline check-voice [--english DIR]
 pipeline check-template [--english DIR] [--top N]
 pipeline clean-scratch [--dry-run]
@@ -86,7 +87,11 @@ to find one that is still short), and inside a batch the rows past
 `remaining` are skipped with `target_reached`. The door does not read
 `weight`; weight only orders `next` and `atlas`.
 
-Per row, in order: shape/style law → target remaining → FFI law →
+Per row, in order: shape/style law → target remaining → heldout/test
+overlap gate (normalized text plus word 3-gram Jaccard above 0.30
+against frozen heldout rows and frozen suite prompts; paths
+default to `models/frozen_held_ids_v1.txt` and `models/eval_suite_v1.json`,
+overridable with `--held-ids` / `--suite`) → FFI law →
 Rust gate → exact-duplicate check → near-duplicate check against the
 whole corpus and the batch (the prefix-filtered inverted index below) (`similarity > rules.near_dup_similarity`,
 0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
@@ -129,6 +134,11 @@ the temp dir (stale after 120 s; never inside `data/english/`, which
 holds no extra files) serializes writers. `add` refuses to run over a corpus that
 `validate` would fail — fix the corpus first, never dilute.
 `--dry-run` runs every gate and writes nothing.
+
+`pipeline check-overlap` is the read-only report for the same gate: it
+names overlapping train rows and prints the count of existing train rows
+that already duplicate or nearly duplicate frozen heldout or test content
+(`--data data/english,data/rust` checks both lanes in one pass).
 
 **Template gates (append time, per category).** A hand-written corpus
 still drifts into one frame; these are the mechanical detectors, all

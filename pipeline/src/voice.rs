@@ -112,23 +112,27 @@ fn strip_fences(text: &str) -> String {
 
 /// Prose with inline code removed: what the style rules judge.
 fn prose_only(text: &str) -> String {
-    let mut out = String::new();
-    let mut inside = false;
-    for ch in strip_fences(text).chars() {
-        if ch == '\n' {
-            // Inline code does not span lines here; a stray backtick
-            // must not swallow the rest of the reply.
-            inside = false;
-            out.push(ch);
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
             continue;
         }
-        if ch == '`' {
-            inside = !inside;
+        if in_fence {
             continue;
         }
-        if !inside {
-            out.push(ch);
+        let mut in_code = false;
+        for ch in line.chars() {
+            if ch == '`' {
+                in_code = !in_code;
+                continue;
+            }
+            if !in_code {
+                out.push(ch);
+            }
         }
+        out.push('\n');
     }
     out
 }
@@ -138,15 +142,20 @@ fn with_terms(text: &str) -> String {
     strip_fences(text).replace('`', "")
 }
 
-fn style_problem(prose: &str) -> bool {
+fn style_problem_lower(prose: &str, low: &str) -> bool {
     if prose.contains('!') || prose.contains('—') {
         return true;
     }
     if prose.contains(" - ") || prose.contains(" – ") {
         return true;
     }
-    let low = prose.to_lowercase();
     low.contains("is not just") || low.contains("isn't just") || low.contains("not only")
+}
+
+#[cfg(test)]
+fn style_problem(prose: &str) -> bool {
+    let low = prose.to_lowercase();
+    style_problem_lower(prose, &low)
 }
 
 /// True when the reply shares no content word with the user turn.
@@ -165,12 +174,17 @@ fn echo_gap(user: &str, reply: &str) -> bool {
 /// whole-phrase matching. Whole-word hits can still be legitimate
 /// technical uses (locking a mutex, a test harness); those are
 /// finder hits to hand-read, not verdicts.
-fn slop_hits(prose: &str) -> Vec<&'static str> {
-    let low = prose.to_lowercase();
+fn slop_hits_lower(low: &str) -> Vec<&'static str> {
     SLOP.iter()
         .copied()
-        .filter(|word| slop_match(&low, word))
+        .filter(|word| slop_match(low, word))
         .collect()
+}
+
+#[cfg(test)]
+fn slop_hits(prose: &str) -> Vec<&'static str> {
+    let low = prose.to_lowercase();
+    slop_hits_lower(&low)
 }
 
 fn slop_match(hay: &str, needle: &str) -> bool {
@@ -223,14 +237,19 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
                 continue;
             }
             let prose = prose_only(text);
-            for word in slop_hits(&prose) {
+            let low = if prose.bytes().any(|b| b.is_ascii_uppercase()) {
+                std::borrow::Cow::Owned(prose.to_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(prose.as_str())
+            };
+            for word in slop_hits_lower(&low) {
                 report.slop += 1;
                 report.findings.push(format!(
                     "{}:{} {} slop: {word:?}",
                     entry.file, entry.line, entry.row.id
                 ));
             }
-            if style_problem(&prose) {
+            if style_problem_lower(&prose, &low) {
                 report.style += 1;
                 report.findings.push(format!(
                     "{}:{} {} style: {}",
@@ -243,15 +262,18 @@ pub fn scan(dir: &Path) -> Result<Report, String> {
             // Question replies are exempt from echo (same rule as
             // validate): a clarifying question cannot echo a noun it
             // has not been told yet.
-            if i > 0 && turns[i - 1].0 == "user" && echo_gap(&turns[i - 1].1, &with_terms(text)) {
-                report.echo_gaps += 1;
-                report.findings.push(format!(
-                    "{}:{} {} echo: {}",
-                    entry.file,
-                    entry.line,
-                    entry.row.id,
-                    first_sentence(&with_terms(text))
-                ));
+            if i > 0 && turns[i - 1].0 == "user" {
+                let terms = with_terms(text);
+                if echo_gap(&turns[i - 1].1, &terms) {
+                    report.echo_gaps += 1;
+                    report.findings.push(format!(
+                        "{}:{} {} echo: {}",
+                        entry.file,
+                        entry.line,
+                        entry.row.id,
+                        first_sentence(&terms)
+                    ));
+                }
             }
             if !seen_opener {
                 seen_opener = true;

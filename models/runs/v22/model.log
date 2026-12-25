@@ -39,3 +39,14 @@ epoch 36 train_loss 1.1276 heldout_macro 1.6440 heldout_tok 1.1560 lr 0.000466
 epoch 37 train_loss 1.1125 heldout_macro 1.6352 heldout_tok 1.1495 lr 0.000395
 epoch 38 train_loss 1.0983 heldout_macro 1.6279 heldout_tok 1.1424 lr 0.000329
 epoch 39 train_loss 1.0837 heldout_macro 1.6170 heldout_tok 1.1345 lr 0.000268
+epoch 40 train_loss 1.0700 heldout_macro 1.6054 heldout_tok 1.1185 lr 0.000213
+epoch 41 train_loss 1.0559 heldout_macro 1.5989 heldout_tok 1.1143 lr 0.000164
+epoch 42 train_loss 1.0429 heldout_macro 1.5902 heldout_tok 1.1031 lr 0.000121
+epoch 43 train_loss 1.0310 heldout_macro 1.5853 heldout_tok 1.0977 lr 0.000085
+epoch 44 train_loss 1.0205 heldout_macro 1.5806 heldout_tok 1.0925 lr 0.000054
+epoch 45 train_loss 1.0116 heldout_macro 1.5784 heldout_tok 1.0897 lr 0.000031
+epoch 46 train_loss 1.0048 heldout_macro 1.5778 heldout_tok 1.0885 lr 0.000014
+epoch 47 train_loss 1.0000 heldout_macro 1.5776 heldout_tok 1.0876 lr 0.000003
+epoch 48 train_loss 0.9974 heldout_macro 1.5782 heldout_tok 1.0881 lr 0.000000
+run_stats wall_s 361655.153 train_wall_s 351046.567 eval_wall_s 10608.586 steps 921648 seq_tokens 1120790304 target_tokens 893045088 tokens_per_sec 3192.7
+saved models/runs/v22/model_final.bin and models/runs/v22/model_best.bin (best heldout 1.5776)

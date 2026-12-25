@@ -1,0 +1,628 @@
+//! Frozen prompt suite and safe code checker (std only).
+//!
+//! Generated Rust is untrusted. Before it reaches rustc it is screened
+//! against filesystem, network, process and FFI APIs. Compilation and
+//! execution happen inside a fresh temporary directory, with a timeout,
+//! stdin closed and output capped. The static screen is a fail-closed
+//! denylist: a rejected reply never runs at all.
+
+use crate::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub id: String,
+    pub category: String,
+    pub variant: String,
+    pub prompt: String,
+    pub expected: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Suite {
+    pub version: String,
+    pub max_tokens: usize,
+    pub cases: Vec<Case>,
+}
+
+pub fn load_suite(path: &Path) -> Result<Suite, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let value = json::parse(&text).map_err(|e| format!("{}: bad json: {e}", path.display()))?;
+    let version = value
+        .get("version")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| format!("{}: suite needs a string version", path.display()))?
+        .to_string();
+    let max_tokens = value
+        .get("max_tokens")
+        .and_then(|v| match v {
+            json::Value::Num(n) => n.parse::<usize>().ok(),
+            _ => None,
+        })
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("{}: suite needs a positive max_tokens", path.display()))?;
+    let arr = value
+        .get("cases")
+        .and_then(json::Value::as_arr)
+        .ok_or_else(|| format!("{}: suite needs a cases array", path.display()))?;
+    if arr.is_empty() {
+        return Err(format!("{}: suite has no cases", path.display()));
+    }
+    let mut cases = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    for (i, c) in arr.iter().enumerate() {
+        let field = |key: &str| -> Result<String, String> {
+            c.get(key)
+                .and_then(json::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("{}: case {i} needs string {key}", path.display()))
+        };
+        let id = field("id")?;
+        if !seen.insert(id.clone()) {
+            return Err(format!("{}: duplicate case id {id}", path.display()));
+        }
+        cases.push(Case {
+            id,
+            category: field("category")?,
+            variant: field("variant")?,
+            prompt: field("prompt")?,
+            expected: field("expected")?,
+        });
+    }
+    Ok(Suite {
+        version,
+        max_tokens,
+        cases,
+    })
+}
+
+/// Extract the first Rust fenced block from a reply. An untagged block
+/// is accepted only when it looks like a complete program (has `fn main`).
+pub fn extract_rust_code(reply: &str) -> Option<String> {
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for line in reply.lines() {
+        let trimmed = line.trim_start();
+        if let Some((lang, body)) = open.as_mut() {
+            if trimmed.trim_end().starts_with("```") {
+                blocks.push((lang.clone(), std::mem::take(body)));
+                open = None;
+            } else {
+                body.push_str(line);
+                body.push('\n');
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '#')
+                .to_ascii_lowercase();
+            open = Some((lang, String::new()));
+        }
+    }
+    if let Some((lang, body)) = open {
+        blocks.push((lang, body));
+    }
+    let is_rust = |lang: &str| matches!(lang, "rust" | "rs");
+    if let Some((_, body)) = blocks.iter().find(|(lang, _)| is_rust(lang)) {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    blocks
+        .iter()
+        .find(|(_, body)| body.contains("fn main") && !body.trim().is_empty())
+        .map(|(_, body)| body.trim().to_string())
+}
+
+const DENY_SUBSTRINGS: &[&str] = &[
+    "std::path",
+    "std::ptr",
+    "std::arch",
+    "std::backtrace",
+    "include_str!",
+    "include_bytes!",
+    "include!",
+    "#[path",
+    "externcrate",
+    "extern\"",
+    "unsafe",
+    "asm!",
+    "global_asm!",
+];
+
+const DENY_WORDS: &[&str] = &[
+    "Command",
+    "File",
+    "OpenOptions",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "SocketAddr",
+    "DirBuilder",
+    "read_dir",
+    "read_link",
+    "remove_file",
+    "remove_dir",
+    "create_dir",
+    "create_dir_all",
+    "hard_link",
+    "canonicalize",
+    "symlink",
+    "TempDir",
+    "fs",
+    "net",
+    "process",
+    "env",
+    "ffi",
+    "os",
+    "libc",
+    "kernel32",
+    "LoadLibrary",
+    "GetProcAddress",
+    "WinExec",
+    "system",
+    "exec",
+    "spawn",
+    "fork",
+    "kill",
+];
+
+fn has_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > bytes.len() {
+        return false;
+    }
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0usize;
+    while i + n.len() <= bytes.len() {
+        if &bytes[i..i + n.len()] == n
+            && (i == 0 || !is_ident(bytes[i - 1]))
+            && (i + n.len() == bytes.len() || !is_ident(bytes[i + n.len()]))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Fail-closed static screen: reject any generated code that can reach
+/// files, network, processes, FFI, or unsafe/nightly escape hatches.
+pub fn screen_code(code: &str) -> Result<(), String> {
+    let compact: String = code.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    for pat in DENY_SUBSTRINGS {
+        if compact.contains(pat) {
+            return Err(format!("blocked pattern {pat}"));
+        }
+    }
+    for word in DENY_WORDS {
+        if has_word(code, word) {
+            return Err(format!("blocked word {word}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn normalized_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch.to_ascii_lowercase());
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn answer_matches(stdout: &str, expected: &str) -> bool {
+    let got = normalized_words(stdout);
+    let want = normalized_words(expected);
+    !want.is_empty() && got == want
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Correct { stdout: String },
+    WrongAnswer { stdout: String },
+    RuntimeError { status: String, stderr: String },
+    CompileError { stderr: String },
+    TimedOut { phase: &'static str },
+    Blocked { reason: String },
+    NoCode,
+}
+
+impl CheckOutcome {
+    pub fn compiled(&self) -> bool {
+        matches!(
+            self,
+            CheckOutcome::Correct { .. }
+                | CheckOutcome::WrongAnswer { .. }
+                | CheckOutcome::RuntimeError { .. }
+                | CheckOutcome::TimedOut { phase: "run" }
+        )
+    }
+    pub fn correct(&self) -> bool {
+        matches!(self, CheckOutcome::Correct { .. })
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            CheckOutcome::Correct { .. } => "correct",
+            CheckOutcome::WrongAnswer { .. } => "wrong_answer",
+            CheckOutcome::RuntimeError { .. } => "runtime_error",
+            CheckOutcome::CompileError { .. } => "compile_error",
+            CheckOutcome::TimedOut { phase } => {
+                if *phase == "compile" {
+                    "compile_timeout"
+                } else {
+                    "run_timeout"
+                }
+            }
+            CheckOutcome::Blocked { .. } => "blocked",
+            CheckOutcome::NoCode => "no_code",
+        }
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<TempDir, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..100 {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "tiny-model-code-eval-{}-{nanos}-{n}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(TempDir(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("cannot create temp dir {}: {e}", path.display())),
+            }
+        }
+        Err("cannot allocate a unique temp dir".into())
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn capped_read(path: &Path) -> String {
+    const CAP: u64 = 8192;
+    let mut out = Vec::new();
+    let ok = File::open(path)
+        .and_then(|f| f.take(CAP).read_to_end(&mut out))
+        .is_ok();
+    if ok {
+        String::from_utf8_lossy(&out).to_string()
+    } else {
+        String::new()
+    }
+}
+
+enum ProcResult {
+    Done {
+        success: bool,
+        status: String,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+}
+
+fn run_process(
+    cmd: &mut Command,
+    dir: &Path,
+    timeout: Duration,
+    tag: &str,
+) -> Result<ProcResult, String> {
+    let stdout_path = dir.join(format!("{tag}.stdout"));
+    let stderr_path = dir.join(format!("{tag}.stderr"));
+    let stdout = File::create(&stdout_path)
+        .map_err(|e| format!("cannot create {}: {e}", stdout_path.display()))?;
+    let stderr = File::create(&stderr_path)
+        .map_err(|e| format!("cannot create {}: {e}", stderr_path.display()))?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr));
+    let mut child = cmd.spawn().map_err(|e| format!("cannot spawn: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(ProcResult::Done {
+                    success: status.success(),
+                    status: status.to_string(),
+                    stdout: capped_read(&stdout_path),
+                    stderr: capped_read(&stderr_path),
+                });
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(ProcResult::TimedOut);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    }
+}
+
+/// Compile and run one Rust source snippet in an isolated temp dir.
+/// The snippet is screened before it reaches rustc.
+pub fn check_code(code: &str, expected: &str, run_timeout: Duration) -> CheckOutcome {
+    if let Err(reason) = screen_code(code) {
+        return CheckOutcome::Blocked { reason };
+    }
+    let tmp = match TempDir::new() {
+        Ok(t) => t,
+        Err(e) => {
+            return CheckOutcome::RuntimeError {
+                status: "temp_dir".into(),
+                stderr: e,
+            }
+        }
+    };
+    let source = tmp.path().join("main.rs");
+    if let Err(e) = std::fs::write(&source, code) {
+        return CheckOutcome::RuntimeError {
+            status: "write_source".into(),
+            stderr: format!("cannot write {}: {e}", source.display()),
+        };
+    }
+    let bin_name = if cfg!(windows) { "main.exe" } else { "main" };
+    let bin_path = tmp.path().join(bin_name);
+    let mut rustc = Command::new("rustc");
+    rustc
+        .arg("--edition")
+        .arg("2021")
+        .arg("-o")
+        .arg(bin_name)
+        .arg("main.rs")
+        .current_dir(tmp.path());
+    match run_process(&mut rustc, tmp.path(), Duration::from_secs(15), "compile") {
+        Ok(ProcResult::TimedOut) => CheckOutcome::TimedOut { phase: "compile" },
+        Ok(ProcResult::Done {
+            success: false,
+            stderr,
+            ..
+        }) => CheckOutcome::CompileError { stderr },
+        Ok(ProcResult::Done { success: true, .. }) => {
+            let mut run = Command::new(&bin_path);
+            run.current_dir(tmp.path()).env("RUST_BACKTRACE", "0");
+            match run_process(&mut run, tmp.path(), run_timeout, "run") {
+                Ok(ProcResult::TimedOut) => CheckOutcome::TimedOut { phase: "run" },
+                Ok(ProcResult::Done {
+                    success: true,
+                    stdout,
+                    ..
+                }) => {
+                    if answer_matches(&stdout, expected) {
+                        CheckOutcome::Correct { stdout }
+                    } else {
+                        CheckOutcome::WrongAnswer { stdout }
+                    }
+                }
+                Ok(ProcResult::Done {
+                    success: false,
+                    status,
+                    stderr,
+                    ..
+                }) => CheckOutcome::RuntimeError { status, stderr },
+                Err(e) => CheckOutcome::RuntimeError {
+                    status: "launch".into(),
+                    stderr: e,
+                },
+            }
+        }
+        Err(e) => CheckOutcome::CompileError { stderr: e },
+    }
+}
+
+pub fn check_reply(reply: &str, expected: &str, run_timeout: Duration) -> CheckOutcome {
+    match extract_rust_code(reply) {
+        Some(code) => check_code(&code, expected, run_timeout),
+        None => CheckOutcome::NoCode,
+    }
+}
+
+/// True when the reply repeats itself like a stuck decoder: the same
+/// 2..=4 word window appears at least three times, or a line with words
+/// appears three times. Short token repeats and brace-only lines do not
+/// count, so normal Rust code is not flagged.
+pub fn has_repetition_loop(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    for n in 2..=4 {
+        if words.len() < n * 3 {
+            continue;
+        }
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for win in words.windows(n) {
+            let key = win.join(" ");
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        if counts.values().any(|&count| count >= 3) {
+            return true;
+        }
+    }
+    let mut lines: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.chars().any(|c| c.is_ascii_alphanumeric()) {
+            let c = lines.entry(t).or_insert(0);
+            *c += 1;
+            if *c >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Counts {
+    pub prompts: usize,
+    pub compiled: usize,
+    pub correct: usize,
+    pub empty: usize,
+    pub stopped_at_cap: usize,
+    pub repetition_loops: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, other: &Counts) {
+        self.prompts += other.prompts;
+        self.compiled += other.compiled;
+        self.correct += other.correct;
+        self.empty += other.empty;
+        self.stopped_at_cap += other.stopped_at_cap;
+        self.repetition_loops += other.repetition_loops;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rust_fence_and_ignores_prose() {
+        let reply = "Here is the program.\n```rust\nfn main() { println!(\"hi\"); }\n```\nDone.";
+        let code = extract_rust_code(reply).expect("rust fence");
+        assert!(code.contains("println!"));
+        assert!(!code.contains("Here is"));
+        assert_eq!(extract_rust_code("just prose, no code"), None);
+        assert_eq!(extract_rust_code(""), None);
+    }
+
+    #[test]
+    fn compiles_and_accepts_correct_output() {
+        let code = "fn main() { println!(\"Hello, World!\"); }";
+        let outcome = check_code(code, "hello world", Duration::from_secs(2));
+        assert_eq!(outcome.label(), "correct");
+        assert!(outcome.compiled());
+        assert!(outcome.correct());
+    }
+
+    #[test]
+    fn compiles_but_wrong_answer_is_not_correct() {
+        let code = "fn main() { println!(\"{}\", 4 + 4); }";
+        let outcome = check_code(code, "15", Duration::from_secs(2));
+        assert!(outcome.compiled(), "program compiled");
+        assert!(!outcome.correct(), "wrong output must not pass");
+        match outcome {
+            CheckOutcome::WrongAnswer { stdout, .. } => assert!(stdout.contains('8')),
+            other => panic!("expected wrong answer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blocks_file_network_and_process_code_before_running() {
+        let fs = "fn main() { let _ = std::fs::read_to_string(\"x\"); }";
+        let net = "fn main() { let _ = std::net::TcpStream::connect(\"127.0.0.1:1\"); }";
+        let proc = "fn main() { let _ = std::process::Command::new(\"cmd\"); }";
+        for code in [fs, net, proc] {
+            let outcome = check_code(code, "x", Duration::from_secs(1));
+            assert!(
+                matches!(outcome, CheckOutcome::Blocked { .. }),
+                "expected blocked, got {outcome:?}"
+            );
+            assert!(!outcome.compiled());
+        }
+    }
+
+    #[test]
+    fn compile_error_is_not_compiled() {
+        let outcome = check_code("fn main() { let x = ; }", "x", Duration::from_secs(1));
+        assert!(!outcome.compiled());
+        assert_eq!(outcome.label(), "compile_error");
+    }
+
+    #[test]
+    fn run_timeout_is_enforced() {
+        let code = "fn main() { loop {} }";
+        let outcome = check_code(code, "x", Duration::from_millis(300));
+        assert!(outcome.compiled());
+        assert!(!outcome.correct());
+        assert_eq!(outcome.label(), "run_timeout");
+    }
+
+    #[test]
+    fn repetition_loop_detection() {
+        assert!(has_repetition_loop(
+            "the answer is odd the answer is odd the answer is odd"
+        ));
+        assert!(!has_repetition_loop(
+            "fn main() { println!(\"hello world\"); }"
+        ));
+        let normal = "fn main() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n    let f = 6;\n}\n";
+        assert!(!has_repetition_loop(normal));
+    }
+
+    #[test]
+    fn suite_loads_and_has_variants() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("eval_suite_v1.json");
+        let suite = load_suite(&path).expect("suite");
+        assert_eq!(suite.version, "v1");
+        assert_eq!(suite.max_tokens, 256);
+        assert!(suite.cases.len() >= 18);
+        for cat in [
+            "hello_world",
+            "sum",
+            "max",
+            "reverse",
+            "even_odd",
+            "char_count",
+        ] {
+            assert!(suite.cases.iter().any(|c| c.category == cat), "{cat}");
+        }
+        for variant in ["plain", "casing", "typo", "phrasing"] {
+            assert!(
+                suite.cases.iter().any(|c| c.variant == variant),
+                "{variant}"
+            );
+        }
+    }
+}

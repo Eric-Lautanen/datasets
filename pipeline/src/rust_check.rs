@@ -294,22 +294,28 @@ fn code_tokens(code: &str) -> Vec<String> {
     out
 }
 
+/// Returns `(has_tests, has_ffi)` in a single tokenize pass so callers
+/// checking both never lex the block twice.
+pub fn block_flags(code: &str) -> (bool, bool) {
+    let tokens = code_tokens(code);
+    let has_tests = tokens
+        .windows(4)
+        .any(|w| w[0] == "#" && w[1] == "[" && w[2] == "test" && w[3] == "]");
+    let has_ffi = tokens.iter().any(|t| t == "unsafe" || t == "extern");
+    (has_tests, has_ffi)
+}
+
 /// True when the block declares a `#[test]` unit test. Doc-comment
 /// examples and string contents are stripped first, so only real
 /// test attributes count: those are the ones the tests gate can run.
 pub fn block_has_tests(code: &str) -> bool {
-    let tokens = code_tokens(code);
-    tokens
-        .windows(4)
-        .any(|w| w[0] == "#" && w[1] == "[" && w[2] == "test" && w[3] == "]")
+    block_flags(code).0
 }
 
 /// True when the block uses `unsafe` or declares an `extern` block or
 /// function: the FFI/platform boundary the UI categories may teach.
 pub fn block_has_ffi(code: &str) -> bool {
-    code_tokens(code)
-        .iter()
-        .any(|t| t == "unsafe" || t == "extern")
+    block_flags(code).1
 }
 
 /// True when a `// SAFETY:` comment states an invariant. Required of
@@ -387,6 +393,7 @@ fn run_timed_file(
         .spawn()
         .map_err(|e| format!("{what} failed to run: {e}"))?;
     let start = std::time::Instant::now();
+    let mut poll_ms = 2u64;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -397,14 +404,21 @@ fn run_timed_file(
                     let _ = child.wait();
                     return Err(format!("{what} timed out after {timeout_secs}s"));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(std::time::Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms * 2).min(25);
             }
             Err(e) => return Err(format!("waiting on {what} failed: {e}")),
         }
     }
 }
 
-fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<(), String> {
+fn run_tool_checks(
+    src: &Path,
+    code: &str,
+    edition: &str,
+    out: &Path,
+    emit_metadata: bool,
+) -> Result<(), String> {
     let dir = src.parent().unwrap_or_else(|| Path::new("."));
     let fmt_out = dir.join("rustfmt.stdout");
     let fmt_err = dir.join("rustfmt.stderr");
@@ -428,19 +442,22 @@ fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<
     let crate_type = if has_main_fn(code) { "bin" } else { "lib" };
     let rustc_out = dir.join("rustc.stdout");
     let rustc_err = dir.join("rustc.stderr");
+    let mut rustc_cmd = hermetic(Command::new("rustc"));
+    rustc_cmd.args([
+        "--edition",
+        edition,
+        "--crate-type",
+        crate_type,
+        "-D",
+        "warnings",
+    ]);
+    // Skip codegen/linking when the caller does not run the binary, except
+    // for FFI blocks where linking validates external symbols.
+    if emit_metadata && !block_has_ffi(code) {
+        rustc_cmd.arg("--emit=metadata");
+    }
     let compiled = run_timed_file(
-        hermetic(Command::new("rustc"))
-            .args([
-                "--edition",
-                edition,
-                "--crate-type",
-                crate_type,
-                "-D",
-                "warnings",
-            ])
-            .arg(src)
-            .args(["-o"])
-            .arg(out),
+        rustc_cmd.arg(src).args(["-o"]).arg(out),
         COMPILE_TIMEOUT_SECS,
         "rustc",
         &rustc_out,
@@ -456,7 +473,13 @@ fn run_tool_checks(src: &Path, code: &str, edition: &str, out: &Path) -> Result<
     Ok(())
 }
 
-fn check_one(target: &Target, dir: &Path, idx: usize, edition: &str) -> Result<(), String> {
+fn check_one(
+    target: &Target,
+    dir: &Path,
+    idx: usize,
+    edition: &str,
+    use_run: bool,
+) -> Result<(), String> {
     let src = dir.join(format!("snippet_{idx}.rs"));
     std::fs::write(&src, &target.code)
         .map_err(|e| format!("cannot write {}: {e}", src.display()))?;
@@ -465,7 +488,7 @@ fn check_one(target: &Target, dir: &Path, idx: usize, edition: &str) -> Result<(
     } else {
         format!("snippet_{idx}.rlib")
     };
-    run_tool_checks(&src, &target.code, edition, &dir.join(out_name))
+    run_tool_checks(&src, &target.code, edition, &dir.join(out_name), !use_run)
 }
 
 pub fn tools_available() -> bool {
@@ -489,7 +512,7 @@ pub fn check_code_value(code: &str, edition: &str) -> Result<(), String> {
             } else {
                 dir.join("snippet.rlib")
             };
-            run_tool_checks(&src, code, edition, &out)
+            run_tool_checks(&src, code, edition, &out, true)
         });
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -823,7 +846,7 @@ pub fn check_paths(
         if has_tests {
             with_tests += 1;
         }
-        let result = check_one(t, &dir, i, edition)
+        let result = check_one(t, &dir, i, edition, use_run)
             .and_then(|()| match &clippy_ctx {
                 Some((cache_dir, _guard)) => clippy_check(&t.code, cache_dir),
                 None => Ok(()),

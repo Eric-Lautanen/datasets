@@ -801,14 +801,18 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         let mut attempt = 0usize;
         loop {
             attempt += 1;
+            let overlap = crate::overlap::OverlapPaths::default();
             match corpus::add_rows(
                 &o.data_dir,
                 &cats,
                 &slug,
                 rows.clone(),
                 None,
-                Some("scrape-repos"),
-                o.dry_run,
+                corpus::AddOpts {
+                    by: Some("scrape-repos"),
+                    dry_run: o.dry_run,
+                    overlap: &overlap,
+                },
             ) {
                 Ok(report) => {
                     rep.landed += report.accepted.len();

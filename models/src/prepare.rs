@@ -719,6 +719,41 @@ pub fn prepare(
     Ok(Prepared { train, held, meta })
 }
 
+/// Freeze the current component-hash heldout membership to a sorted id
+/// file. Later prepares can pass it with --held-ids so the boundary
+/// stays fixed as the corpus grows.
+pub fn freeze_held_ids(data_dirs: &[PathBuf], out: &Path) -> Result<usize, String> {
+    let rows = load_rows(data_dirs)?;
+    if rows.is_empty() {
+        return Err("no rows found in data dirs".into());
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    for r in &rows {
+        if !seen.insert(r.id.as_str()) {
+            return Err(format!("duplicate row id {}", r.id));
+        }
+    }
+    let (_, held_idx) = split_indices(&rows, None);
+    let mut ids: Vec<&str> = held_idx.iter().map(|&i| rows[i].id.as_str()).collect();
+    ids.sort();
+    let mut buf = format!(
+        "# frozen held ids: component-hash split, {} rows\n",
+        ids.len()
+    );
+    for id in &ids {
+        buf.push_str(id);
+        buf.push('\n');
+    }
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    std::fs::write(out, buf).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    Ok(ids.len())
+}
+
 pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
     let tokenizer = Tokenizer::load_text(&dir.join("tokenizer.txt"))?;
     let load_split = |name: &str| -> Result<Vec<PackedExample>, String> {

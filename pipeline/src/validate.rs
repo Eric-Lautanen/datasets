@@ -370,6 +370,66 @@ pub fn sketch(text: &str) -> String {
     out
 }
 
+/// Normalized sketch of a row's turns joined by single spaces, without
+/// allocating the intermediate joined conversation string.
+pub fn sketch_turns(turns: &[(String, String)]) -> String {
+    let cap = turns.iter().map(|(_, t)| t.len() + 1).sum::<usize>();
+    let mut out = String::with_capacity(cap);
+    let mut last_hash = false;
+    let mut last_space = true;
+    for (i, (_, t)) in turns.iter().enumerate() {
+        if i > 0 {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            last_hash = false;
+        }
+        let bytes = t.as_bytes();
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            if b < 0x80 {
+                if b.is_ascii_digit() {
+                    if !last_hash {
+                        out.push('#');
+                        last_hash = true;
+                    }
+                    last_space = false;
+                } else if matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+                    if !last_space {
+                        out.push(' ');
+                        last_space = true;
+                    }
+                    last_hash = false;
+                } else {
+                    out.push(b.to_ascii_lowercase() as char);
+                    last_hash = false;
+                    last_space = false;
+                }
+                idx += 1;
+            } else {
+                let ch = t[idx..].chars().next().expect("char boundary");
+                if ch.is_whitespace() {
+                    if !last_space {
+                        out.push(' ');
+                        last_space = true;
+                    }
+                    last_hash = false;
+                } else {
+                    out.push(ch);
+                    last_hash = false;
+                    last_space = false;
+                }
+                idx += ch.len_utf8();
+            }
+        }
+    }
+    let end = out.trim_end().len();
+    out.truncate(end);
+    out
+}
+
 /// N-word shingles of the sketch (N from categories.json rules, 3 in
 /// the current contract); short texts shingle by word.
 pub fn shingles(text: &str, size: usize) -> BTreeSet<String> {
@@ -407,10 +467,6 @@ fn normalize_word_cow(raw: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(trimmed)
     }
-}
-
-fn normalize_word(raw: &str) -> String {
-    normalize_word_cow(raw).into_owned()
 }
 
 /// Number of chars without decoding: every byte that is not a UTF-8
@@ -940,11 +996,20 @@ pub fn loose_row(v: &Value, want_category: &str) -> Result<InputRow, Vec<Issue>>
 }
 
 fn valid_id(id: &str, category: &str, id_prefix: &str) -> bool {
-    let prefix = format!("{id_prefix}_{category}_");
-    match id.strip_prefix(&prefix) {
-        Some(rest) => rest.len() == 6 && rest.chars().all(|c| c.is_ascii_digit()),
-        None => false,
-    }
+    id.strip_prefix(id_prefix)
+        .and_then(|s| s.strip_prefix('_'))
+        .and_then(|s| s.strip_prefix(category))
+        .and_then(|s| s.strip_prefix('_'))
+        .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Per-row metrics computed during `validate_row_with_metrics` so
+/// corpus-wide finders reuse them instead of re-scanning every row.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowMetrics {
+    pub assistant_words: usize,
+    pub assistant_turns: usize,
+    pub zero_overlap: bool,
 }
 
 /// The row law. Returns (errors, warnings).
@@ -954,8 +1019,21 @@ pub fn validate_row(
     cat_def: Option<&Category>,
     rules: &Rules,
 ) -> (Vec<Issue>, Vec<Issue>) {
+    let (errors, warnings, _metrics) =
+        validate_row_with_metrics(row, expected_category, cat_def, rules);
+    (errors, warnings)
+}
+
+/// The row law plus reusable metrics for corpus-wide finders.
+pub fn validate_row_with_metrics(
+    row: &Row,
+    expected_category: Option<&str>,
+    cat_def: Option<&Category>,
+    rules: &Rules,
+) -> (Vec<Issue>, Vec<Issue>, RowMetrics) {
     let mut errors: Vec<Issue> = Vec::new();
     let mut warnings: Vec<Issue> = Vec::new();
+    let mut metrics = RowMetrics::default();
     let err =
         |code: &str, detail: String, errors: &mut Vec<Issue>| errors.push(Issue::new(code, detail));
 
@@ -1312,13 +1390,17 @@ pub fn validate_row(
             Vec::new()
         };
         // Printable ASCII passes without decoding; only a newline,
-        // control byte or non-ASCII byte needs a closer look.
+        // control byte or non-ASCII byte needs a closer look. Count
+        // chars in the same pass so valid turns skip `char_count`.
         let bytes = text.as_bytes();
         let mut at = 0usize;
+        let mut turn_chars = 0usize;
+        let mut scan_broke = false;
         while at < bytes.len() {
             let b = bytes[at];
             if (0x20..0x7f).contains(&b) {
                 at += 1;
+                turn_chars += 1;
                 continue;
             }
             if b == b'\n'
@@ -1327,6 +1409,7 @@ pub fn validate_row(
                     .any(|(s, e)| (at >= *s && at < *e) || at + 1 == *s)
             {
                 at += 1;
+                turn_chars += 1;
                 continue;
             }
             if b < 0x20 {
@@ -1335,6 +1418,7 @@ pub fn validate_row(
                     format!("turn {i} has control character U+{:04X}", b),
                     &mut errors,
                 );
+                scan_broke = true;
                 break;
             }
             let ch = text[at..].chars().next().expect("char boundary");
@@ -1343,9 +1427,12 @@ pub fn validate_row(
                 format!("turn {i} has non-ASCII {ch:?} (plain ASCII only)"),
                 &mut errors,
             );
+            scan_broke = true;
             break;
         }
-        let turn_chars = char_count(text);
+        if scan_broke {
+            turn_chars = char_count(text);
+        }
         if turn_chars as i64 > rules.max_chars_per_turn {
             err(
                 "turn_too_long",
@@ -1444,6 +1531,10 @@ pub fn validate_row(
             );
         }
         if role == "assistant" {
+            if i % 2 == 1 {
+                metrics.assistant_words += words;
+                metrics.assistant_turns += 1;
+            }
             if words as i64 > rules.assistant_words_max {
                 err(
                     "reply_too_long",
@@ -1493,8 +1584,8 @@ pub fn validate_row(
         }
         if text.ends_with('.') {
             if let Some(first) = text.split_whitespace().next() {
-                let w = normalize_word(first);
-                if QUESTION_STARTERS.contains(&w.as_str()) {
+                let w = normalize_word_cow(first);
+                if QUESTION_STARTERS.contains(&w.as_ref()) {
                     warnings.push(Issue::new(
                         "question_mark",
                         format!("turn {i} reads like a question but ends with '.'"),
@@ -1520,6 +1611,7 @@ pub fn validate_row(
     // exemption, so the gates agree).
     for i in (0..row.turns.len()).step_by(2) {
         if i + 1 < row.turns.len() && exchange_echo_gap(&row.turns[i].1, &row.turns[i + 1].1) {
+            metrics.zero_overlap = true;
             warnings.push(Issue::new(
                 "zero_overlap",
                 format!(
@@ -1530,7 +1622,7 @@ pub fn validate_row(
         }
     }
 
-    (errors, warnings)
+    (errors, warnings, metrics)
 }
 
 pub fn truncate(s: &str, max: usize) -> String {

@@ -16,8 +16,8 @@ use crate::template::{
     row_all_blocks, row_block, row_shape, BatchBudget, RowShape,
 };
 use crate::validate::{
-    jaccard_similarity, loose_row, shingles, shingles_of_sketch, sketch, strict_row, truncate,
-    validate_row, InputRow, Issue, Row,
+    jaccard_similarity, loose_row, shingles_of_sketch, sketch_turns, strict_row, truncate,
+    validate_row, validate_row_with_metrics, InputRow, Issue, Row, RowMetrics,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -243,17 +243,6 @@ pub fn load_categories(dir: &Path) -> Result<Option<Categories>, String> {
     Ok(Some(cats))
 }
 
-fn conversation_text(row: &Row) -> String {
-    let mut out = String::with_capacity(row.turns.iter().map(|(_, t)| t.len() + 1).sum::<usize>());
-    for (i, (_, t)) in row.turns.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push_str(t);
-    }
-    out
-}
-
 fn fmt_issue(file: &str, line: usize, id: &str, issue: &Issue) -> String {
     format!("{file}:{line} {id} {}: {}", issue.code, issue.detail)
 }
@@ -318,92 +307,64 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
         }
     }
 
-    for (file, slug) in &plan {
-        let path = dir.join(file);
-        if slug.is_some() {
-            counts.entry(slug.clone().expect("slug")).or_insert(0);
-        }
-        if !path.is_file() {
-            if categories.is_some() {
-                errors.push(format!("{file}: missing_file (run pipeline init)"));
-            }
-            continue;
-        }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(format!("{file}: cannot read: {e}"));
-                continue;
-            }
+    let mut file_results: Vec<FileLoadResult> = Vec::with_capacity(plan.len());
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(plan.len())
+        .min(8);
+    if worker_count >= 2 && plan.len() >= 4 {
+        let chunks: Vec<&[(String, Option<String>)]> = {
+            let step = plan.len().div_ceil(worker_count);
+            plan.chunks(step).collect()
         };
-        if text.starts_with('\u{FEFF}') {
-            errors.push(format!(
-                "{file}:1 bom (file must not start with a byte-order mark)"
+        let chunk_results: Vec<Vec<FileLoadResult>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|chunk| {
+                    let cat_ref = categories.as_ref();
+                    let rules_ref = &rules;
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|(file, slug)| {
+                                load_one_file(dir, file, slug.as_deref(), cat_ref, rules_ref)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("file load worker panicked"))
+                .collect()
+        });
+        for chunk in chunk_results {
+            file_results.extend(chunk);
+        }
+    } else {
+        for (file, slug) in &plan {
+            file_results.push(load_one_file(
+                dir,
+                file,
+                slug.as_deref(),
+                categories.as_ref(),
+                &rules,
             ));
         }
-        // Hand-edit edge cases (finders, not errors): CRLF endings from
-        // Windows editors, and a missing final newline from a torn or
-        // truncated write. Both read fine today and bite later.
-        if text.contains("\r\n") {
-            warnings.push(format!(
-                "{file} crlf_line_endings: file has CRLF endings (repo standard is LF)"
-            ));
+    }
+
+    let mut metrics: Vec<RowMetrics> = Vec::new();
+    for res in file_results {
+        errors.extend(res.errors);
+        warnings.extend(res.warnings);
+        if let Some(slug) = res.slug {
+            if let Some(count) = counts.get_mut(slug.as_str()) {
+                *count += res.count;
+            }
         }
-        if !text.is_empty() && !text.ends_with('\n') {
-            warnings.push(format!(
-                "{file} missing_final_newline: file does not end with a newline"
-            ));
-        }
-        let cat_def = categories
-            .as_ref()
-            .and_then(|cats| slug.as_deref().and_then(|s| cats.find(s)));
-        let mut n_in_file = 0usize;
-        for (idx, raw_line) in text.lines().enumerate() {
-            let line_no = idx + 1;
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            if line.is_empty() {
-                errors.push(format!("{file}:{line_no} - blank_line"));
-                continue;
-            }
-            n_in_file += 1;
-            let value = match json::parse(line) {
-                Ok(v) => v,
-                Err(e) => {
-                    errors.push(format!("{file}:{line_no} - bad_json: {e}"));
-                    continue;
-                }
-            };
-            let row = match strict_row(value) {
-                Ok(r) => r,
-                Err(issues) => {
-                    for issue in &issues {
-                        errors.push(fmt_issue(file, line_no, "-", issue));
-                    }
-                    continue;
-                }
-            };
-            let (row_errors, row_warnings) = validate_row(&row, slug.as_deref(), cat_def, &rules);
-            for w in &row_warnings {
-                warnings.push(fmt_issue(file, line_no, &row.id, w));
-            }
-            let valid = row_errors.is_empty();
-            for e in &row_errors {
-                errors.push(fmt_issue(file, line_no, &row.id, e));
-            }
-            if let Some(s) = slug {
-                // The key was inserted for every planned file above.
-                if let Some(count) = counts.get_mut(s.as_str()) {
-                    *count += 1;
-                }
-            }
-            rows.push(CorpusRow {
-                row,
-                file: file.clone(),
-                line: line_no,
-                valid,
-            });
-        }
-        let _ = n_in_file;
+        rows.extend(res.rows);
+        metrics.extend(res.metrics);
     }
 
     // Code-field execution checks (rust domain): pass rows must be
@@ -452,6 +413,7 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
 
     let (dedup_rows, dedup_index) = corpus_checks(
         &rows,
+        &metrics,
         &rules,
         categories.as_ref(),
         collect_dedup,
@@ -467,6 +429,108 @@ fn load_corpus_inner(dir: &Path, collect_dedup: bool) -> Result<LoadResult, Stri
         dedup_rows,
         dedup_index,
     })
+}
+
+struct FileLoadResult {
+    slug: Option<String>,
+    count: usize,
+    rows: Vec<CorpusRow>,
+    metrics: Vec<RowMetrics>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn load_one_file(
+    dir: &Path,
+    file: &str,
+    slug: Option<&str>,
+    categories: Option<&Categories>,
+    rules: &Rules,
+) -> FileLoadResult {
+    let mut res = FileLoadResult {
+        slug: slug.map(ToString::to_string),
+        count: 0,
+        rows: Vec::new(),
+        metrics: Vec::new(),
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let path = dir.join(file);
+    if !path.is_file() {
+        if categories.is_some() {
+            res.errors
+                .push(format!("{file}: missing_file (run pipeline init)"));
+        }
+        return res;
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            res.errors.push(format!("{file}: cannot read: {e}"));
+            return res;
+        }
+    };
+    if text.starts_with('\u{FEFF}') {
+        res.errors.push(format!(
+            "{file}:1 bom (file must not start with a byte-order mark)"
+        ));
+    }
+    // Hand-edit edge cases (finders, not errors): CRLF endings from
+    // Windows editors, and a missing final newline from a torn or
+    // truncated write. Both read fine today and bite later.
+    if text.contains("\r\n") {
+        res.warnings.push(format!(
+            "{file} crlf_line_endings: file has CRLF endings (repo standard is LF)"
+        ));
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        res.warnings.push(format!(
+            "{file} missing_final_newline: file does not end with a newline"
+        ));
+    }
+    let cat_def = categories.and_then(|cats| slug.and_then(|s| cats.find(s)));
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            res.errors.push(format!("{file}:{line_no} - blank_line"));
+            continue;
+        }
+        let value = match json::parse(line) {
+            Ok(v) => v,
+            Err(e) => {
+                res.errors.push(format!("{file}:{line_no} - bad_json: {e}"));
+                continue;
+            }
+        };
+        let row = match strict_row(value) {
+            Ok(r) => r,
+            Err(issues) => {
+                for issue in &issues {
+                    res.errors.push(fmt_issue(file, line_no, "-", issue));
+                }
+                continue;
+            }
+        };
+        let (row_errors, row_warnings, row_metrics) =
+            validate_row_with_metrics(&row, slug, cat_def, rules);
+        for w in &row_warnings {
+            res.warnings.push(fmt_issue(file, line_no, &row.id, w));
+        }
+        let valid = row_errors.is_empty();
+        for e in &row_errors {
+            res.errors.push(fmt_issue(file, line_no, &row.id, e));
+        }
+        res.count += 1;
+        res.rows.push(CorpusRow {
+            row,
+            file: file.to_string(),
+            line: line_no,
+            valid,
+        });
+        res.metrics.push(row_metrics);
+    }
+    res
 }
 
 /// Near-duplicate pairs over shingle sets, via a prefix-filtered inverted
@@ -609,13 +673,15 @@ fn near_dup_finish(
             continue;
         }
         let mut tokens = row.clone();
-        tokens.sort_by(|a, b| {
-            index.df[*a as usize]
-                .cmp(&index.df[*b as usize])
-                .then_with(|| a.cmp(b))
-        });
         let keep = len - (threshold * len as f64).floor() as usize;
-        tokens.truncate(keep);
+        if keep < len {
+            tokens.select_nth_unstable_by(keep, |a, b| {
+                index.df[*a as usize]
+                    .cmp(&index.df[*b as usize])
+                    .then_with(|| a.cmp(b))
+            });
+            tokens.truncate(keep);
+        }
         prefixes.push(tokens);
     }
     // Dense posting lists by shingle id (a sparsely filled hash map
@@ -726,25 +792,57 @@ fn prefix_partners(
 /// ones the near-duplicate law already built, moved rather than cloned.
 fn corpus_checks(
     rows: &[CorpusRow],
+    metrics: &[RowMetrics],
     rules: &Rules,
     categories: Option<&Categories>,
     collect_dedup: bool,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> (Option<Vec<DedupRow>>, Option<ShingleIndex>) {
-    let valid: Vec<&CorpusRow> = rows.iter().filter(|r| r.valid).collect();
+    enum Seen<T> {
+        One(T),
+        Many(Vec<T>),
+    }
 
-    // Duplicate ids.
-    let mut by_id: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut valid: Vec<&CorpusRow> = Vec::with_capacity(rows.len());
+    let mut valid_metrics: Vec<RowMetrics> = Vec::with_capacity(rows.len());
+    for (r, m) in rows.iter().zip(metrics) {
+        if r.valid {
+            valid.push(r);
+            valid_metrics.push(*m);
+        }
+    }
+
+    // Duplicate ids. Most ids are unique, so hold borrowed (file, line)
+    // until a second row shares the id.
+    let mut by_id: FastMap<&str, Seen<(&str, usize)>> =
+        FastMap::with_capacity_and_hasher(valid.len(), FastBuild);
     for r in &valid {
-        by_id
-            .entry(r.row.id.as_str())
-            .or_default()
-            .push(format!("{}:{}", r.file, r.line));
+        let loc = (r.file.as_str(), r.line);
+        match by_id.entry(r.row.id.as_str()) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(Seen::One(loc));
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
+                Seen::One(first) => {
+                    let first = *first;
+                    *o.get_mut() = Seen::Many(vec![first, loc]);
+                }
+                Seen::Many(locs) => locs.push(loc),
+            },
+        }
     }
     let mut dup_ids: Vec<(&str, Vec<String>)> = by_id
         .into_iter()
-        .filter(|(_, locs)| locs.len() > 1)
+        .filter_map(|(id, seen)| match seen {
+            Seen::One(_) => None,
+            Seen::Many(locs) => Some((
+                id,
+                locs.into_iter()
+                    .map(|(f, l)| format!("{f}:{l}"))
+                    .collect::<Vec<_>>(),
+            )),
+        })
         .collect();
     dup_ids.sort();
     for (id, locs) in dup_ids {
@@ -758,17 +856,14 @@ fn corpus_checks(
     // detection, the near-dup scan and the append door's dedup data.
     let mut sketches: Vec<String> = Vec::with_capacity(valid.len());
     for r in &valid {
-        sketches.push(sketch(&conversation_text(&r.row)));
+        sketches.push(sketch_turns(&r.row.turns));
     }
 
     // Exact duplicate conversations (normalized sketch). Most sketches
     // are unique, so the map holds one borrowed id until a second row
     // shares the sketch; no id or list is cloned for unique rows.
-    enum Seen<'a> {
-        One(&'a str),
-        Many(Vec<&'a str>),
-    }
-    let mut by_sketch: HashMap<&str, Seen<'_>> = HashMap::new();
+    let mut by_sketch: FastMap<&str, Seen<&str>> =
+        FastMap::with_capacity_and_hasher(valid.len(), FastBuild);
     for (r, sk) in valid.iter().zip(&sketches) {
         let id = r.row.id.as_str();
         match by_sketch.entry(sk.as_str()) {
@@ -843,23 +938,37 @@ fn corpus_checks(
         None
     };
 
-    // Repeated assistant replies (templating finder).
-    let mut reply_counts: HashMap<String, Vec<String>> = HashMap::new();
+    // Repeated assistant replies (templating finder). Borrowed keys
+    // and ids avoid cloning every unique reply in the corpus.
+    let mut reply_counts: FastMap<&str, Seen<&str>> =
+        FastMap::with_capacity_and_hasher(valid.len(), FastBuild);
     for r in &valid {
+        let id = r.row.id.as_str();
         for (role, text) in &r.row.turns {
             if role == "assistant" {
-                reply_counts
-                    .entry(text.clone())
-                    .or_default()
-                    .push(r.row.id.clone());
+                match reply_counts.entry(text.as_str()) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(Seen::One(id));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
+                        Seen::One(first) => {
+                            let first = *first;
+                            *o.get_mut() = Seen::Many(vec![first, id]);
+                        }
+                        Seen::Many(ids) => ids.push(id),
+                    },
+                }
             }
         }
     }
-    let mut repeats: Vec<(String, Vec<String>)> = reply_counts
+    let mut repeats: Vec<(&str, Vec<&str>)> = reply_counts
         .into_iter()
-        .filter(|(_, ids)| ids.len() > 1)
+        .filter_map(|(text, seen)| match seen {
+            Seen::One(_) => None,
+            Seen::Many(ids) => Some((text, ids)),
+        })
         .collect();
-    repeats.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    repeats.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
     for (text, ids) in repeats.iter().take(20) {
         warnings.push(format!(
             "repeated_reply: x{} {:?} (first in {})",
@@ -870,9 +979,12 @@ fn corpus_checks(
     }
 
     // Per-category finders.
-    let mut by_cat: BTreeMap<&str, Vec<&CorpusRow>> = BTreeMap::new();
-    for r in &valid {
-        by_cat.entry(r.row.category.as_str()).or_default().push(r);
+    let mut by_cat: BTreeMap<&str, Vec<(&CorpusRow, RowMetrics)>> = BTreeMap::new();
+    for (r, &m) in valid.iter().zip(&valid_metrics) {
+        by_cat
+            .entry(r.row.category.as_str())
+            .or_default()
+            .push((r, m));
     }
     for (slug, group) in &by_cat {
         if (group.len() as i64) < rules.min_rows_for_frame_check {
@@ -883,7 +995,7 @@ fn corpus_checks(
         // already exists costs no allocation.
         let mut openers: HashMap<String, usize> = HashMap::new();
         let mut key = String::new();
-        for r in group {
+        for (r, _) in group {
             if let Some((_, first)) = r.row.turns.first() {
                 key.clear();
                 for (i, w) in first.split_whitespace().take(2).enumerate() {
@@ -917,23 +1029,15 @@ fn corpus_checks(
                 ));
             }
         }
-        // Mean assistant words outside the band.
+        // Mean assistant words outside the band, and zero-overlap rate,
+        // reused from `validate_row_with_metrics` (no second prose/echo pass).
         let mut total = 0usize;
         let mut n_turns = 0usize;
         let mut zero = 0usize;
-        for r in group {
-            let mut row_zero = false;
-            for i in (0..r.row.turns.len()).step_by(2) {
-                if i + 1 < r.row.turns.len() {
-                    total += crate::validate::word_count_prose(&r.row.turns[i + 1].1);
-                    n_turns += 1;
-                    if crate::validate::exchange_echo_gap(&r.row.turns[i].1, &r.row.turns[i + 1].1)
-                    {
-                        row_zero = true;
-                    }
-                }
-            }
-            if row_zero {
+        for (_, m) in group {
+            total += m.assistant_words;
+            n_turns += m.assistant_turns;
+            if m.zero_overlap {
                 zero += 1;
             }
         }
@@ -956,12 +1060,20 @@ fn corpus_checks(
         }
         // Difficulty mix (validator centre 3 easy / 3 medium / 2 hard; the
         // rust lane asks new rows for 2/3/3 or harder, inside the window).
-        let mut diff_counts: HashMap<&str, usize> = HashMap::new();
-        for r in group {
-            *diff_counts.entry(r.row.difficulty.as_str()).or_insert(0) += 1;
+        let mut diff_counts = [0usize; 3];
+        for (r, _) in group {
+            match r.row.difficulty.as_str() {
+                "easy" => diff_counts[0] += 1,
+                "medium" => diff_counts[1] += 1,
+                "hard" => diff_counts[2] += 1,
+                _ => {}
+            }
         }
-        for (label, want) in [("easy", 0.375), ("medium", 0.375), ("hard", 0.25)] {
-            let share = *diff_counts.get(label).unwrap_or(&0) as f64 / group.len() as f64;
+        for (idx, (label, want)) in [("easy", 0.375), ("medium", 0.375), ("hard", 0.25)]
+            .into_iter()
+            .enumerate()
+        {
+            let share = diff_counts[idx] as f64 / group.len() as f64;
             if (share - want).abs() > 0.25 {
                 warnings.push(format!(
                     "{slug} difficulty_mix: {label} is {:.0}% (target {:.0}%, tolerance 25 pts)",
@@ -974,7 +1086,7 @@ fn corpus_checks(
         if let Some(def) = categories.and_then(|cats| cats.find(slug)) {
             if group.len() >= 2 * def.intents.len().max(5) {
                 let mut intent_counts: HashMap<&str, usize> = HashMap::new();
-                for r in group {
+                for (r, _) in group {
                     *intent_counts.entry(r.row.intent.as_str()).or_insert(0) += 1;
                 }
                 let even = 1.0 / def.intents.len() as f64;
@@ -1241,6 +1353,12 @@ pub struct AddReport {
     pub dry_run: bool,
 }
 
+pub struct AddOpts<'a> {
+    pub by: Option<&'a str>,
+    pub dry_run: bool,
+    pub overlap: &'a crate::overlap::OverlapPaths,
+}
+
 fn max_id_seq(rows: &[CorpusRow], slug: &str, id_prefix: &str) -> i64 {
     let prefix = format!("{id_prefix}_{slug}_");
     rows.iter()
@@ -1300,9 +1418,10 @@ pub fn add_rows(
     slug: &str,
     inputs: Vec<InputRow>,
     row_numbers: Option<&[usize]>,
-    by: Option<&str>,
-    dry_run: bool,
+    opts: AddOpts<'_>,
 ) -> Result<AddReport, String> {
+    let by = opts.by;
+    let dry_run = opts.dry_run;
     let cat_def = cats
         .find(slug)
         .ok_or_else(|| format!("unknown category {slug:?}"))?;
@@ -1329,6 +1448,8 @@ pub fn add_rows(
         ));
     }
     let rules = &cats.rules;
+    let overlap_refs = crate::overlap::load_refs(&loaded.rows, opts.overlap)
+        .map_err(|e| format!("refusing to add: overlap gate unavailable: {e}"))?;
 
     // Target cap: a category stops accepting rows at target_rows. The
     // seeders were filling categories that were already 3x-4x over
@@ -1495,6 +1616,18 @@ pub fn add_rows(
             ));
             continue;
         }
+        if let Some(hit) = overlap_refs.check_turns(&candidate.turns) {
+            let how = if hit.exact {
+                "exact".to_string()
+            } else {
+                format!("similarity {:.2}", hit.similarity)
+            };
+            skipped.push(format!(
+                "row {n}: overlap_{} of {} ({how})",
+                hit.kind, hit.source
+            ));
+            continue;
+        }
         // FFI/unsafe law for new rows: only the categories named in
         // rules may cross the platform boundary, and only with a
         // SAFETY comment and tests. Landed rows keep their old law;
@@ -1561,9 +1694,8 @@ pub fn add_rows(
                 continue;
             }
         }
-        let cand_text = conversation_text(&candidate);
-        let cand_sketch = sketch(&cand_text);
-        let cand_set = shingles(&cand_text, rules.shingle_size);
+        let cand_sketch = sketch_turns(&candidate.turns);
+        let cand_set = shingles_of_sketch(&cand_sketch, rules.shingle_size);
         if rules.dedup_at_append {
             if let Some(other_id) = sketch_map
                 .get(cand_sketch.as_str())

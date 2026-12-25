@@ -405,6 +405,13 @@ pub fn row_shape(turns: &[(String, String)], code: Option<&str>, long_words: usi
         .unwrap_or("");
     let prose_words = reply_words(last_assistant);
     let blocks = row_all_blocks(turns, code);
+    let mut has_tests = false;
+    let mut has_ffi = false;
+    for b in &blocks {
+        let (t, f) = crate::rust_check::block_flags(b);
+        has_tests |= t;
+        has_ffi |= f;
+    }
     RowShape {
         sentences: sentence_count(last_assistant),
         so: has_so_connective(last_assistant),
@@ -412,8 +419,8 @@ pub fn row_shape(turns: &[(String, String)], code: Option<&str>, long_words: usi
         fragment_user: is_user_fragment(first_user),
         main_only: row_block(turns, code).is_some_and(block_is_main_only),
         long: prose_words >= long_words,
-        has_tests: blocks.iter().any(|b| crate::rust_check::block_has_tests(b)),
-        has_ffi: blocks.iter().any(|b| crate::rust_check::block_has_ffi(b)),
+        has_tests,
+        has_ffi,
     }
 }
 
@@ -457,9 +464,8 @@ impl BatchBudget {
         self.n
     }
 
-    /// Admit a row under the quota, or name the feature that is spent.
-    /// Nothing is consumed when the row is refused.
-    pub fn admit(&mut self, shape: &RowShape) -> Result<(), &'static str> {
+    /// Check whether a row fits under the quota without consuming any budget.
+    pub fn can_admit(&self, shape: &RowShape) -> Result<(), &'static str> {
         if shape.fragment_user && self.fragment_left == 0 {
             return Err("user_turn_fragment");
         }
@@ -477,6 +483,13 @@ impl BatchBudget {
                 return Err("main_only_block");
             }
         }
+        Ok(())
+    }
+
+    /// Admit a row under the quota, or name the feature that is spent.
+    /// Nothing is consumed when the row is refused.
+    pub fn admit(&mut self, shape: &RowShape) -> Result<(), &'static str> {
+        self.can_admit(shape)?;
         if shape.fragment_user {
             self.fragment_left -= 1;
         }

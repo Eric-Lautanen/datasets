@@ -6,6 +6,7 @@
 //!   model eval    --ckpt runs/v1/model_best.bin --data runs/v1
 //!   model info    --ckpt runs/v1/model_best.bin
 
+mod code_eval;
 mod json;
 mod model;
 mod prepare;
@@ -14,7 +15,7 @@ mod vocab;
 
 use model::{penalizable, Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -52,6 +53,9 @@ tiny-model (std-only gated DeltaNet)
 usage:
   model prepare --data DIR[,DIR] --out DIR [--vocab N|auto] [--epochs N]
                 [--thinking-target] [--held-ids FILE | --freeze-held]
+  model freeze-held --data DIR[,DIR] --out FILE
+  model code-eval --suite FILE (--ckpt FILE | --ckpt-dir DIR) [--out FILE]
+                  [--detail FILE]
   model train --data DIR --out PREFIX [--epochs N] [--d N] [--layers N]
               [--lr F] [--bsz N] [--seed N] [--workers N]
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
@@ -188,6 +192,38 @@ fn cmd_prepare(cli: &Cli) -> i32 {
     }
 }
 
+fn cmd_freeze_held(cli: &Cli) -> i32 {
+    let data_s = match cli.req("data") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let out = match cli.req("out") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dirs: Vec<PathBuf> = data_s
+        .split(',')
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    match prepare::freeze_held_ids(&dirs, Path::new(&out)) {
+        Ok(n) => {
+            println!("frozen_held_rows={n} out={out}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 fn target_count(mask: &[u32]) -> usize {
     mask.iter().skip(1).filter(|m| **m == 1).count()
 }
@@ -232,7 +268,7 @@ fn heldout_losses(
         }
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or((0.0, 0, 0.0, 0)))
+            .map(|h| h.join().expect("heldout worker panicked"))
             .collect()
     });
     let mut ex_sum = 0.0f32;
@@ -1283,6 +1319,185 @@ fn cmd_probe(cli: &Cli) -> i32 {
     0
 }
 
+fn collect_checkpoints(cli: &Cli) -> Result<Vec<(String, PathBuf)>, String> {
+    if let Some(ckpt) = cli.get("ckpt") {
+        return Ok(vec![(ckpt.replace('\\', "/"), PathBuf::from(ckpt))]);
+    }
+    let dir = cli
+        .get("ckpt-dir")
+        .ok_or_else(|| "code-eval needs --ckpt FILE or --ckpt-dir DIR".to_string())?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read checkpoint dir {dir}: {e}"))?
+    {
+        let entry = entry.map_err(|e| format!("read dir {dir}: {e}"))?;
+        let cand = entry.path().join("model_best.bin");
+        if cand.is_file() {
+            paths.push(cand);
+        }
+    }
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!("no */model_best.bin checkpoints under {dir}"));
+    }
+    Ok(paths
+        .into_iter()
+        .map(|p| (p.display().to_string().replace('\\', "/"), p))
+        .collect())
+}
+
+struct EvalRows {
+    table: Vec<String>,
+    detail: Vec<String>,
+}
+
+fn eval_one_checkpoint(
+    checkpoint: &str,
+    path: &Path,
+    suite: &code_eval::Suite,
+) -> Result<EvalRows, String> {
+    let (cfg, params, tok) = Params::load(path)?;
+    let opts = GenOpts {
+        max_tokens: suite.max_tokens,
+        temp: 0.0,
+        top_k: 0,
+        rep_penalty: 1.0,
+        raw: false,
+        think: false,
+        think_tokens: 0,
+    };
+    let mut by_cat: BTreeMap<String, code_eval::Counts> = BTreeMap::new();
+    let mut total = code_eval::Counts::default();
+    let mut detail = Vec::with_capacity(suite.cases.len());
+    for (i, case) in suite.cases.iter().enumerate() {
+        let mut rng = Rng::new(i as u64);
+        let (_, answer, stats) = run_generation(&params, &cfg, &tok, &case.prompt, &opts, &mut rng);
+        let stopped_at_cap = !stats.ended_eos && stats.answer_tokens >= suite.max_tokens;
+        let empty = answer.trim().is_empty();
+        let repetition_loops = code_eval::has_repetition_loop(&answer);
+        let outcome =
+            code_eval::check_reply(&answer, &case.expected, std::time::Duration::from_secs(2));
+        let counts = code_eval::Counts {
+            prompts: 1,
+            compiled: usize::from(outcome.compiled()),
+            correct: usize::from(outcome.correct()),
+            empty: usize::from(empty),
+            stopped_at_cap: usize::from(stopped_at_cap),
+            repetition_loops: usize::from(repetition_loops),
+        };
+        total.add(&counts);
+        by_cat
+            .entry(case.category.clone())
+            .or_default()
+            .add(&counts);
+        detail.push(format!(
+            "{}\t{checkpoint}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            suite.version,
+            case.id,
+            case.category,
+            case.variant,
+            outcome.label(),
+            stats.answer_tokens,
+            stats.ended_eos,
+            stopped_at_cap,
+            empty,
+            repetition_loops
+        ));
+    }
+    let mut table = Vec::new();
+    let mut push_row = |category: &str, c: &code_eval::Counts| {
+        table.push(format!(
+            "{}\t{checkpoint}\ttrue\t{}\t{category}\t{}\t{}\t{}\t{}\t{}\t{}",
+            suite.version,
+            suite.max_tokens,
+            c.prompts,
+            c.compiled,
+            c.correct,
+            c.empty,
+            c.stopped_at_cap,
+            c.repetition_loops
+        ));
+    };
+    push_row("all", &total);
+    for (cat, counts) in &by_cat {
+        push_row(cat, counts);
+    }
+    Ok(EvalRows { table, detail })
+}
+
+fn cmd_code_eval(cli: &Cli) -> i32 {
+    let suite_path = match cli.req("suite") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let suite = match code_eval::load_suite(Path::new(&suite_path)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let checkpoints = match collect_checkpoints(cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let scan_mode = cli.get("ckpt-dir").is_some();
+    let header = "suite_version\tcheckpoint\tgreedy\ttoken_cap\tcategory\tprompts\tcompiled\tcorrect\tempty\tstopped_at_cap\trepetition_loops";
+    let mut table = vec![header.to_string()];
+    let mut detail = vec![
+        "suite_version\tcheckpoint\tcase_id\tcategory\tvariant\toutcome\ttokens\tended_eos\tstopped_at_cap\tempty\trepetition_loop".to_string(),
+    ];
+    let mut loaded = 0usize;
+    for (label, path) in &checkpoints {
+        match eval_one_checkpoint(label, path, &suite) {
+            Ok(rows) => {
+                loaded += 1;
+                table.extend(rows.table);
+                detail.extend(rows.detail);
+                eprintln!("evaluated {label}");
+            }
+            Err(e) if scan_mode => {
+                eprintln!("skipping incompatible {label}: {e}");
+            }
+            Err(e) => {
+                eprintln!("cannot evaluate {label}: {e}");
+                return 1;
+            }
+        }
+    }
+    if loaded == 0 {
+        eprintln!("no compatible checkpoints evaluated");
+        return 1;
+    }
+    let text = format!("{}\n", table.join("\n"));
+    if let Some(out) = cli.get("out") {
+        if let Err(e) = std::fs::write(out, &text) {
+            eprintln!("cannot write {out}: {e}");
+            return 1;
+        }
+        println!(
+            "wrote {out}: {loaded} checkpoint(s), suite {} ({})",
+            suite.version,
+            suite.cases.len()
+        );
+    } else {
+        print!("{text}");
+    }
+    if let Some(path) = cli.get("detail") {
+        if let Err(e) = std::fs::write(path, format!("{}\n", detail.join("\n"))) {
+            eprintln!("cannot write {path}: {e}");
+            return 1;
+        }
+    }
+    0
+}
+
 fn cmd_eval(cli: &Cli) -> i32 {
     let ckpt = match cli.req("ckpt") {
         Ok(s) => s,
@@ -1446,6 +1661,8 @@ fn main() {
     };
     let code = match args[0].as_str() {
         "prepare" => cmd_prepare(&cli),
+        "freeze-held" => cmd_freeze_held(&cli),
+        "code-eval" => cmd_code_eval(&cli),
         "train" => cmd_train(&cli),
         "gen" => cmd_gen(&cli),
         "probe" => cmd_probe(&cli),

@@ -25,7 +25,28 @@ cargo run --release --manifest-path models/Cargo.toml -- eval \
   --ckpt models/runs/v1/model_best.bin --data models/runs/v1
 cargo run --release --manifest-path models/Cargo.toml -- info \
   --ckpt models/runs/v1/model_best.bin
+
+# freeze the current heldout ids, then run the frozen code suite
+cargo run --release --manifest-path models/Cargo.toml -- freeze-held \
+  --data data/english,data/rust --out models/frozen_held_ids_v1.txt
+cargo run --release --manifest-path models/Cargo.toml -- code-eval \
+  --suite models/eval_suite_v1.json --ckpt-dir models/runs \
+  --out models/eval_baseline_v1.tsv
 ```
+
+The frozen code suite (`models/eval_suite_v1.json`, version `v1`) has 24
+short prompts across hello world, sum, max, reverse, even/odd and char
+count, with plain, casing, typo and phrasing variants. `code-eval` uses
+greedy decoding at the suite's fixed 256-token cap, extracts each reply's
+Rust fence, screens it (no files, network, processes, FFI or unsafe),
+compiles it with `rustc`, and runs it with a timeout in a fresh temporary
+directory before checking stdout against the expected answer. It reports
+per category: prompts, compiled, correct, empty, stopped at cap, and
+repetition loops. `suite_version` and `checkpoint` are in every table row.
+The frozen suite and held ids are never used for training or checkpoint
+selection; `pipeline overlap` gate rejects new rows that duplicate or
+nearly duplicate them. A worker panic in `heldout_losses` is now a hard
+error instead of silently zeroing a chunk.
 
 House gate before any change to `src/`:
 

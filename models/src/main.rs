@@ -12,7 +12,7 @@ mod prepare;
 mod tokenizer;
 mod vocab;
 
-use model::{Adam, Config, GenState, Params, Rng};
+use model::{penalizable, Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
 use std::collections::HashMap;
 use std::io::Write;
@@ -911,93 +911,6 @@ struct GenOpts {
     raw: bool,
     think: bool,
     think_tokens: usize,
-}
-
-/// Repetition penalty applies to content tokens only: penalizing
-/// spaces, punctuation, and function words ("the", "a") fights the
-/// grammar itself and wrecks greedy output (generation review).
-fn penalizable(tok: &tokenizer::Tokenizer, id: u32) -> bool {
-    let Some(text) = tok.vocab.get(id as usize) else {
-        return false;
-    };
-    let core = text.trim();
-    if core.is_empty() || !core.chars().any(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    // Keep English function words and Rust keywords/common prelude
-    // names unpenalized: repeating `let`, `mut`, `fn`, `self`, `Ok`,
-    // `Err`, `Some`, `None`, `std` is required syntax in code.
-    !matches!(
-        core.to_ascii_lowercase().as_str(),
-        "the"
-            | "a"
-            | "an"
-            | "is"
-            | "are"
-            | "of"
-            | "to"
-            | "and"
-            | "in"
-            | "it"
-            | "so"
-            | "with"
-            | "for"
-            | "on"
-            | "that"
-            | "this"
-            | "as"
-            | "by"
-            | "or"
-            | "if"
-            | "not"
-            | "be"
-            | "at"
-            | "from"
-            | "let"
-            | "mut"
-            | "fn"
-            | "pub"
-            | "use"
-            | "mod"
-            | "const"
-            | "static"
-            | "struct"
-            | "enum"
-            | "impl"
-            | "trait"
-            | "type"
-            | "where"
-            | "while"
-            | "loop"
-            | "else"
-            | "match"
-            | "return"
-            | "break"
-            | "continue"
-            | "self"
-            | "super"
-            | "crate"
-            | "ref"
-            | "move"
-            | "unsafe"
-            | "extern"
-            | "async"
-            | "await"
-            | "dyn"
-            | "true"
-            | "false"
-            | "std"
-            | "core"
-            | "alloc"
-            | "ok"
-            | "err"
-            | "some"
-            | "none"
-            | "string"
-            | "vec"
-            | "option"
-            | "result"
-    )
 }
 
 fn sample_token(

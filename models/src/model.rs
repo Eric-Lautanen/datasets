@@ -616,11 +616,11 @@ impl TrainState {
 
 // ---------------------------------------------------------------- math helpers
 
-/// Exact parameter count for a shape (mirrors `Params::count`).
-pub fn param_count_for(vocab: usize, d: usize, layers: usize) -> usize {
+/// Exact parameter count for a shape including an optional n-gram table (mirrors `Params::count`).
+pub fn param_count_with_ngram(vocab: usize, d: usize, layers: usize, ngram_rows: usize) -> usize {
     let ffn = d * 4;
     let per_layer = 4 * d * d + 2 * d + 2 + d + d * ffn + ffn * d + d;
-    vocab * d + layers * per_layer + d
+    vocab * d + ngram_rows * d + layers * per_layer + d
 }
 
 /// Dynamic shape sizing (DBllm `shape_for_corpus` pattern): pick
@@ -635,14 +635,26 @@ pub fn param_count_for(vocab: usize, d: usize, layers: usize) -> usize {
 pub fn dynamic_shape(
     vocab: usize,
     train_tokens: usize,
+    epochs_requested: usize,
+    fix_d: Option<usize>,
+    fix_layers: Option<usize>,
+) -> (usize, usize, usize) {
+    dynamic_shape_with_ngram(vocab, train_tokens, epochs_requested, fix_d, fix_layers, 0)
+}
+
+/// Same as `dynamic_shape`, accounting for an optional `ngram_rows * d` table.
+pub fn dynamic_shape_with_ngram(
+    vocab: usize,
+    train_tokens: usize,
     _epochs_requested: usize,
     fix_d: Option<usize>,
     fix_layers: Option<usize>,
+    ngram_rows: usize,
 ) -> (usize, usize, usize) {
     let target = (train_tokens / 20).max(4096);
     let ds: Vec<usize> = match fix_d {
         Some(f) => vec![f],
-        None => vec![16, 24, 32, 48, 64, 96, 128, 192, 256],
+        None => vec![16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 384, 512],
     };
     // Depth floor 3 for free search: v6's L1 pick (pure param-count
     // closeness) collapsed conditioning - depth earns its params.
@@ -653,7 +665,11 @@ pub fn dynamic_shape(
     let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for &d in &ds {
         for &layers in &ls {
-            candidates.push((d, layers, param_count_for(vocab, d, layers)));
+            candidates.push((
+                d,
+                layers,
+                param_count_with_ngram(vocab, d, layers, ngram_rows),
+            ));
         }
     }
     let window = target / 10;
@@ -2353,8 +2369,8 @@ mod tests {
         // Fixed dimension is honoured even off-grid.
         let (d, _l, _p) = dynamic_shape(1024, 50_000, 16, Some(40), None);
         assert_eq!(d, 40);
-        assert_eq!(param_count_for(13, 8, 2), {
-            // param_count_for assumes the train-time ffn = 4*d shape.
+        assert_eq!(param_count_with_ngram(13, 8, 2, 0), {
+            // param_count_with_ngram assumes the train-time ffn = 4*d shape.
             let cfg = Config {
                 vocab: 13,
                 d: 8,
@@ -2375,6 +2391,30 @@ mod tests {
         // d128 L4, so depth wins the tie-break.
         let (d, layers, _) = dynamic_shape(2048, 20_340_840, 16, None, None);
         assert_eq!((d, layers), (96, 8));
+    }
+
+    #[test]
+    fn dynamic_shape_scales_past_256_and_counts_ngram() {
+        let (d, layers, p) = dynamic_shape(16_384, 600_000_000, 16, None, None);
+        assert!(d > 256, "expected width past 256, got d={d} L={layers}");
+        let emb_share = (16_384 * d) as f32 / p as f32;
+        assert!(
+            emb_share <= 0.25,
+            "top ladder vocab must fit under 25% embedding cap: {emb_share:.3}"
+        );
+        assert_eq!(param_count_with_ngram(13, 8, 2, 64), {
+            let cfg = Config {
+                vocab: 13,
+                d: 8,
+                layers: 2,
+                ffn: 32,
+                loops: 1,
+                conv_k: 0,
+                ngram_rows: 64,
+            };
+            let mut rng = Rng::new(1);
+            Params::init(&cfg, &mut rng).count()
+        });
     }
 
     #[test]

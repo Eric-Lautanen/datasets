@@ -17,10 +17,10 @@ validation loss.
 ## Status
 
 <!-- status:start -->
-- Corpus: English 123,640 rows (93.7% of 132,000) and Rust 67,176 (35.5% of 189,000), 190,816 total; `validate` reports 0 errors in both lanes.
-- Previous, v21 (complete): vocab 3072, d64 L12, 789,592 params. `heldout_tok` 1.2129, `heldout_macro` 1.8022; domain en 2.3135 / rs 0.8510. The 256-token probe ended EOS on 11 of 12 prompts but is still not coherent.
-- Current, v22 (complete): 48 of 48 epochs, d96 L8, 1,084,528 params, vocab 2048, 153,604 train / 11,484 heldout rows, 23,349,798 train tokens. Best `heldout_tok` 1.0876, `heldout_macro` 1.5776 (epoch 47, `model_best.bin`); final epoch 48 `heldout_tok` 1.0881, `heldout_macro` 1.5782, train loss 0.9974. Full heldout breakdown of `model_best.bin`: en 2.0181 (n=7400) / rs 0.7794 (n=4084); worst categories are small-n English ones (`tool_results_and_errors` 3.0029 n=8, `tool_calling` 2.9497 n=9, `agent_coordination` 2.5382 n=11).
-- Probe (`model_best.bin`, `--tokens 256`): still not coherent. 0 of 12 empty; 11 of 12 end on EOS; #7 (u32 overflow) runs away printing zeros to the 256-token cap. The hash-map (#4) and borrow (#3) replies are sensible, #6 and #10 emit Rust fences, but #10 does not compile and #5, #9, #11, #12 are vague or wrong. Loss alone is not the verdict.
+- Corpus: English 124,306 rows (92.1% of 135,000) and Rust 69,797 (35.3% of 198,000), 194,103 total.
+- Previous, v22 (complete): vocab 2048, d96 L8, 1,084,528 params. `heldout_tok` 1.0876, `heldout_macro` 1.5776; domain en 2.0181 / rs 0.7794. The 256-token probe ended EOS on 11 of 12 prompts and was still not coherent.
+- Current, v23 (in progress, epoch 30 of 48): d96 L10, 1,404,788 params, vocab 3072, 175,932 train / 13,192 heldout rows, 27,972,378 train tokens. Best `model_best.bin` at epoch 29: `heldout_tok` 1.2715, `heldout_macro` 1.8273; epoch 30 `heldout_tok` 1.2668, `heldout_macro` 1.8276, train loss 1.2075. Breakdown of `model_best.bin`: en 2.3230 (n=8558) / rs 0.9118 (n=4634); worst categories are English (`scope_negotiation` 2.8653 n=47, `tool_results_and_errors` 2.8568 n=31, `conversation_repair` 2.8095 n=46).
+- Probe (`model_best.bin`, `--tokens 256`): still not coherent. 0 of 12 empty; 12 of 12 end on EOS (no runaway loops). 5 of 12 emit Rust fences (#6, #7, #8, #10, #12), though #6 misses the concept, #8 mismatches prose and code, and #7, #10, #12 do not compile. #4 gives the right hash-map idiom; the rest are vague or wrong. Loss alone is not the verdict.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

@@ -25,6 +25,15 @@ validation loss.
 
 This block is replaced after every training run, not appended; see `agents.md`.
 
+## Built with
+
+- **AI tooling**: Everything in this repo — engine code, model code, and dataset work — is being built using **free-tier AI**.
+- **Training hardware**:
+  - **CPU**: AMD Ryzen 7 8840HS (8 cores / 16 threads, 3.30 GHz)
+  - **RAM**: 16 GB (15.3 GB usable)
+  - **GPU**: Integrated AMD Radeon 780M (0.5 GB dedicated VRAM — training runs on CPU)
+  - **OS**: Windows 11 Home (64-bit)
+
 ## Layout
 
 - `pipeline/` — validation and curation engine (the only door rows enter through)

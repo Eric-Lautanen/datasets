@@ -87,7 +87,7 @@ packing, tokenizers, tensor shapes, compute and shader kernels,
 training loops, checkpoints, inference and evaluation. That is the
 domain this repo's std-only `models/` crate actually implements, and
 the old 100-category set had no category for any of it. Rust now has
-155 categories and 189,000 target rows, with the corpus expected to
+155 categories, with the corpus expected to
 reach hundreds of thousands of rows before the model works.
 
 The swap-and-fold logic still holds inside a group: a row never earns
@@ -99,8 +99,8 @@ validate --english data/rust` after the additions: 155 categories,
 
 ## Addendum (2026-12-26): std Rust & English gap pass
 
-Added 3 English categories (132 → 135, 135,000 target rows) and 9 Rust
-categories (155 → 164, 198,000 target rows) to close remaining daily
+Added 3 English categories (132 → 135) and 9 Rust
+categories (155 → 164) to close remaining daily
 coding-guru gaps without duplicating existing homes:
 
 - **English (`data/english/`)**:

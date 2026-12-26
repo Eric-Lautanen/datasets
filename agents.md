@@ -237,7 +237,7 @@ door enforces.
 
 Update the numbers as the corpus grows; the shape of the rule is what we
 keep. Last measured 2026-12-22 at about 168k rows (english 108,000,
-rust 60,000), with 155 Rust categories against 189,000 target rows.
+rust 60,000), with 155 Rust categories.
 The corpus keeps growing until the model works, so expect hundreds of
 thousands of Rust rows before it is complete; the earlier 2026-12-19
 line was about 154k rows.

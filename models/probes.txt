@@ -10,6 +10,10 @@
 # history still lines up. 13-20 cover shapes the original set never
 # tested: file output, error policy, off-by-one, a Display impl, stdin,
 # a suite-only failure, a design tradeoff, and the std-only constraint.
+# 21-32 cover the categories added after v23 (data modeling, performance
+# reasoning, reading specs, arenas, AsRef/Borrow/Deref, endian encoding,
+# cross-platform std, HTTP/text protocols, idiomatic refactoring, IO
+# traits/cursors, allocations, and Pin/Unpin).
 #
 # Read the report by these, in order: empty replies, then non-words, then
 # whether the reply uses the user's own nouns. Loss is not on this list.
@@ -34,3 +38,15 @@ how do I read one line from stdin and print it back?
 the test passes alone but fails in the suite.
 is it worth splitting this into a module yet?
 what does std-only mean for what I can use?
+how should I model a task that is either pending, running, or failed with a message?
+my lookup loop feels slow on ten thousand items. what should I measure before optimizing?
+this spec says a field is optional and defaults to zero. how do I confirm what to do when it is missing?
+how do I store a graph in a vec using indices instead of references?
+when should a function take AsRef<str> instead of &str or String?
+how do I encode a u32 as big-endian bytes and read it back?
+how do I join file paths safely across windows and linux in std rust?
+how do I parse the request line and headers of a simple http request from a string?
+how can I rewrite a nested match on option and result so it is easier to read?
+how do I test a function that takes Read and Write using a Cursor in memory?
+how do I avoid allocating a new string on every iteration of a loop?
+why do some futures or self-referential structs need Pin?

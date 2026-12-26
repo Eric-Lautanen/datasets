@@ -1,0 +1,32 @@
+resume from /content/out/model_state.pt: epoch 2 step 5498 d 96 layers 10 best_held 2.3274
+train: vocab 3072 d 96 layers 10 params 1404788 train_rows 175932 held_rows 13192 epochs 48 workers 0 loops 1 conv_k 0 ngram_rows 0
+epoch 3 train_loss 1.6088 heldout_macro 2.1483 heldout_tok 1.5708 lr 0.002992
+epoch 4 train_loss 1.5137 heldout_macro 2.1078 heldout_tok 1.5436 lr 0.002978
+epoch 5 train_loss 1.4646 heldout_macro 2.0320 heldout_tok 1.4555 lr 0.002957
+epoch 6 train_loss 1.4286 heldout_macro 2.0062 heldout_tok 1.4470 lr 0.002930
+epoch 7 train_loss 1.4026 heldout_macro 1.9858 heldout_tok 1.4293 lr 0.002896
+epoch 8 train_loss 1.3835 heldout_macro 1.9748 heldout_tok 1.4068 lr 0.002856
+epoch 9 train_loss 1.3656 heldout_macro 1.9665 heldout_tok 1.4009 lr 0.002810
+epoch 10 train_loss 1.3520 heldout_macro 1.9548 heldout_tok 1.3882 lr 0.002757
+epoch 11 train_loss 1.3418 heldout_macro 1.9311 heldout_tok 1.3698 lr 0.002699
+epoch 12 train_loss 1.3340 heldout_macro 1.9106 heldout_tok 1.3467 lr 0.002636
+epoch 13 train_loss 1.3222 heldout_macro 1.9341 heldout_tok 1.3967 lr 0.002567
+epoch 14 train_loss 1.3138 heldout_macro 1.8994 heldout_tok 1.3357 lr 0.002494
+epoch 15 train_loss 1.3069 heldout_macro 1.8939 heldout_tok 1.3295 lr 0.002416
+epoch 16 train_loss 1.2993 heldout_macro 1.9030 heldout_tok 1.3431 lr 0.002333
+epoch 17 train_loss 1.2925 heldout_macro 1.8969 heldout_tok 1.3401 lr 0.002247
+epoch 18 train_loss 1.2864 heldout_macro 1.8806 heldout_tok 1.3281 lr 0.002158
+epoch 19 train_loss 1.2783 heldout_macro 1.8692 heldout_tok 1.3144 lr 0.002065
+epoch 20 train_loss 1.2714 heldout_macro 1.8725 heldout_tok 1.3245 lr 0.001971
+epoch 21 train_loss 1.2656 heldout_macro 1.8666 heldout_tok 1.3133 lr 0.001873
+epoch 22 train_loss 1.2587 heldout_macro 1.8604 heldout_tok 1.3016 lr 0.001775
+epoch 23 train_loss 1.2524 heldout_macro 1.8690 heldout_tok 1.3130 lr 0.001674
+resume from models/runs/v23/model_state.bin: epoch 23 step 63227 d 96 layers 10 best_held 1.8604
+train: vocab 3072 d 96 layers 10 params 1404788 train_rows 175932 held_rows 13192 epochs 48 workers 14 loops 1 conv_k 0 ngram_rows 0
+epoch 24 train_loss 1.2460 heldout_macro 1.8524 heldout_tok 1.2996 lr 0.001574
+epoch 25 train_loss 1.2394 heldout_macro 1.8472 heldout_tok 1.2906 lr 0.001472
+epoch 26 train_loss 1.2332 heldout_macro 1.8533 heldout_tok 1.3046 lr 0.001371
+epoch 27 train_loss 1.2267 heldout_macro 1.8475 heldout_tok 1.3012 lr 0.001271
+epoch 28 train_loss 1.2203 heldout_macro 1.8317 heldout_tok 1.2777 lr 0.001171
+epoch 29 train_loss 1.2136 heldout_macro 1.8273 heldout_tok 1.2715 lr 0.001073
+epoch 30 train_loss 1.2075 heldout_macro 1.8276 heldout_tok 1.2668 lr 0.000977

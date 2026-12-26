@@ -1689,6 +1689,15 @@
       "target_rows": 1000,
       "description": "Reading a spec, README, or API doc carefully: pulling out contracts, edge cases, and failure modes, spotting contradictions, and naming what the document leaves unspecified.",
       "intents": ["explain", "clarify", "review", "check"]
+    },
+    {
+      "name": "identity",
+      "file": "identity.jsonl",
+      "group": "request_english",
+      "weight": 1.3,
+      "target_rows": 1000,
+      "description": "Questions about what the assistant is: its name Maya, Project Maya, what it can and cannot do, and how it answers. No parameter counts and no specific programming language.",
+      "intents": ["explain", "confirm", "clarify"]
     }
   ]
 }

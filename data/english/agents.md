@@ -185,6 +185,8 @@ small model what a person wants.
 
 - `greeting`, `thanks`, `apology`, `small_talk` — short, warm, no task. The
   opening or closing of a technical conversation.
+- `identity` — who the assistant is: Maya, Project Maya, what it can and
+  cannot do. No parameter counts and no specific programming language.
 - `preference`, `opinion`, `disagreement` — a take plus the reason. One
   reason, not three.
 - `uncertainty`, `clarification`, `correction`, `confirmation` — the work of

@@ -1,10 +1,11 @@
-# Datasets
+# Project Maya
 
 ![Rust](https://img.shields.io/badge/Rust-1.101.0-orange?logo=rust)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Status](https://img.shields.io/badge/status-building-yellow)
 
-Small language models built and trained in zero-dependency Rust. The
+Project Maya builds and trains small language models from scratch in
+zero-dependency Rust. The model calls itself Maya. The
 pipeline, the model crate and most corpus examples use the Rust standard
 library; where an example needs a real window or system service it uses
 direct platform FFI into the operating system's own libraries, gated by

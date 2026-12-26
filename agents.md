@@ -1,4 +1,4 @@
-# Datasets — project charter
+# Project Maya — project charter
 
 Read this file first. Then read the lane file for the work in front of
 you: `data/english/agents.md` for English rows, `data/rust/agents.md` for Rust
@@ -8,8 +8,10 @@ project level.
 
 ## What this project is
 
-A dataset-preparation pipeline in **Rust with zero crate dependencies**, plus
-the small language models trained on its output, also from scratch. No Python,
+The project and the model it trains are called **Project Maya**; the model
+calls itself Maya. It is a dataset-preparation pipeline in **Rust with zero
+crate dependencies**, plus the small language models trained on its output,
+also from scratch. No Python,
 no crates, no external tooling in the loop (rustfmt/rustc/clippy are invoked
 as tools, never linked). The pipeline and model crates use the standard
 library only; corpus examples go beyond std where the work demands it, with

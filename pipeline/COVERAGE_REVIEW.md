@@ -96,3 +96,27 @@ What changed is the horizon: growth is by new groups and higher
 targets, not by refilling old files past their target. `pipeline
 validate --english data/rust` after the additions: 155 categories,
 0 errors.
+
+## Addendum (2026-12-26): std Rust & English gap pass
+
+Added 3 English categories (132 → 135, 135,000 target rows) and 9 Rust
+categories (155 → 164, 198,000 target rows) to close remaining daily
+coding-guru gaps without duplicating existing homes:
+
+- **English (`data/english/`)**:
+  - `data_modeling` (`data_systems`, 1000): domain state, flat vs nested, invalid states unrepresentable.
+  - `performance_reasoning` (`reasoning`, 1000): measuring before optimizing, latency vs throughput, bottleneck triage.
+  - `reading_specs_and_docs` (`reasoning`, 1000): contracts, edge cases, contradictions, missing specs.
+- **Rust (`data/rust/`)**:
+  - `asref_borrow_deref` (`core_language`, 1000): flexible borrowed APIs (`AsRef`, `AsMut`, `Borrow`, `ToOwned`, `Deref`).
+  - `pin_and_unpin` (`core_language`, 1000): `Pin`/`Unpin` semantics and safe projection.
+  - `io_traits_and_cursors` (`std_library`, 1000): generic streaming I/O (`Read`, `Write`, `Seek`, `BufRead`, `Cursor`, `io::copy`).
+  - `binary_and_endian_encoding` (`std_library`, 1000): endian byte conversions, framing, hex/base64 by hand.
+  - `arena_and_index_graphs` (`data_structures`, 1000): `Vec` arenas and typed indices instead of `Rc<RefCell<_>>`.
+  - `http_and_text_protocols` (`concurrency_systems`, 1000): HTTP/1.1 and line protocols over `TcpStream`.
+  - `cross_platform_std` (`testing_toolchain`, 1000): `cfg`/`cfg!`, `OsStr`/`OsString`, path separators, line endings.
+  - `performance_and_allocations` (`testing_toolchain`, 1000): avoiding clones, buffer reuse, capacity, `black_box`.
+  - `idiomatic_refactoring` (`programs_patterns`, 1000): rewriting working std Rust to be clearer and more idiomatic.
+
+Empty `.jsonl` files were created for each new category and validated
+with `pipeline validate` on both lanes.

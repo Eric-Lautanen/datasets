@@ -43,9 +43,9 @@ not the goal.
 
 ## Goals
 
-- **Validation loss under 1.0** on heldout data, as the headline number.
+- **Validation loss under 0.5** on heldout data, as the headline number.
   The operator's best prior result on this recipe (DBllm synth runs) is
-  0.17; treat sub-1.0 as the bar and 0.17-class as proof it is reachable
+  0.17; treat sub-0.5 as the bar and 0.17-class as proof it is reachable
   with enough clean data. Loss alone is never the verdict: generation
   probes must show coherent, input-dependent replies.
 - Smallest credible parameter count for that loss (Chinchilla-style
@@ -64,7 +64,7 @@ not the goal.
   vocab size, tokenizer atoms, and model shape also move loss. A
   cross-run delta is protocol-level unless held ids, vocab, and shape
   are identical. The DBllm 0.17 prior is a different recipe and
-  tokenizer: directional proof that sub-1.0 is reachable, not a target
+  tokenizer: directional proof that sub-0.5 is reachable, not a target
   to subtract from our numbers.
 - **Report the breakdown every run:** `eval --breakdown` per lane and
   the top worst categories, and say which domain carries the loss.

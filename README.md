@@ -11,7 +11,7 @@ direct platform FFI into the operating system's own libraries, gated by
 cfg, SAFETY comments, tests and clippy. No crates, no `[dependencies]`,
 no Python. An English base corpus and a Rust corpus (std first, plus the
 UI, concept and LLM-systems categories), deduped at append time and
-validated through one door, training a coding-guru model toward sub-1.0
+validated through one door, training a coding-guru model toward sub-0.5
 validation loss.
 
 ## Status

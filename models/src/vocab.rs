@@ -202,6 +202,28 @@ mod tests {
     }
 
     #[test]
+    fn top_ladder_rung_fits_embedding_cap_on_large_corpus() {
+        let mut freq: Vec<(String, usize)> = Vec::new();
+        let mut total = 0usize;
+        for i in 1..=20_000usize {
+            let count = 60_000_000usize / i;
+            let atom = format!("word{i}");
+            total += atom.chars().count() * count;
+            freq.push((atom, count));
+        }
+        let atoms = AtomCounts { freq, total };
+        let top = LADDER[LADDER.len() - 1];
+        let tokens = tokens_for(&atoms, top);
+        let (d, _, params) = model::dynamic_shape(top, tokens, 48, None, None);
+        let share = (top * d) as f32 / params.max(1) as f32;
+        assert!(
+            share <= EMB_SHARE_CAP,
+            "vocab {top} at d{d} takes {:.1}% of {params} params",
+            100.0 * share
+        );
+    }
+
+    #[test]
     fn tokens_fall_and_are_monotone() {
         let atoms = heaps_atoms(400_000);
         let mut prev = usize::MAX;

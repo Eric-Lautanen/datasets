@@ -697,11 +697,16 @@ fn cmd_train(cli: &Cli) -> i32 {
                     (cfg, params)
                 }
                 None => {
-                    let (d, layers, dyn_params) =
-                        model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
+                    let (d, layers, dyn_params) = model::dynamic_shape_with_ngram(
+                        tok.len(),
+                        train_tokens,
+                        epochs,
+                        fix_d,
+                        fix_layers,
+                        ngram_rows,
+                    );
                     log.line(&format!(
-                        "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
-                        epochs.clamp(4, 64),
+                        "dynamic shape: train_tokens={train_tokens} epochs={epochs} target_params={} ngram_rows={ngram_rows} chosen d={d} layers={layers} params={dyn_params}",
                         (train_tokens / 20).max(4096)
                     ));
                     let cfg = Config {

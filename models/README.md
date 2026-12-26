@@ -82,6 +82,23 @@ average after every layer. Checkpoints use TMDL3 (one extra word for the
 conv width); older TMDL1/TMDL2 checkpoints still load with conv off. `--conv-k`
 cannot be combined with `--loops > 1`.
 
+### Resuming a run
+
+`--state-file FILE` writes the full trainer state (`TRST1` binary: weights,
+Adam moments and step counter, RNG position, step/epoch/schedule position,
+best heldout) after every epoch, atomically. `--resume FILE` loads that state
+and continues on the same schedule: the run log is appended, the epoch loop
+starts at the saved next epoch, and the restored optimizer, RNG and LR
+schedule make a stop-and-resume run match an uninterrupted one (same worker
+count) byte for byte on the final and best checkpoints. `--stop-epoch N`
+stops cleanly after epoch N with the state saved, so a resume can be tested
+on a short run. `--resume` cannot be combined with `--init`. On resume the
+state file is the authority for the protocol: shape, vocabulary, batching,
+epochs, step budget, schedule and seed come from the state, an explicit flag
+that disagrees with it refuses to start, and a state with no epochs or steps
+left also refuses instead of exiting after training nothing. The state load
+rejects a corrupt schedule and any non-finite parameter or optimizer float.
+
 `--ngram-rows N` (default 0 = off; 192 is the B7 arm) adds a hashed bigram
 lookup table to the input embedding, indexed by FNV-1a over the previous two
 token ids. Gradients scatter back into the table only, so the recurrent

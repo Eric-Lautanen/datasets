@@ -53,6 +53,16 @@ impl Rng {
             xs.swap(i, j);
         }
     }
+    /// Snapshot the generator so a resumed run continues the same
+    /// shuffle stream.
+    pub fn state(&self) -> (u64, Option<f32>) {
+        (self.state, self.spare)
+    }
+    /// Restore a snapshot taken with `state`.
+    pub fn set_state(&mut self, state: u64, spare: Option<f32>) {
+        self.state = state;
+        self.spare = spare;
+    }
 }
 
 // ---------------------------------------------------------------- config/params
@@ -204,28 +214,7 @@ impl Params {
             buf.extend_from_slice(&(t.len() as u32).to_le_bytes());
             buf.extend_from_slice(t.as_bytes());
         }
-        let push = |v: &[f32], buf: &mut Vec<u8>| {
-            for x in v {
-                buf.extend_from_slice(&x.to_le_bytes());
-            }
-        };
-        push(&self.emb, &mut buf);
-        push(&self.ngram, &mut buf);
-        for l in &self.layers {
-            push(&l.wq, &mut buf);
-            push(&l.wk, &mut buf);
-            push(&l.wv, &mut buf);
-            push(&l.wo, &mut buf);
-            push(&l.wb, &mut buf);
-            push(&l.wa, &mut buf);
-            buf.extend_from_slice(&l.bb.to_le_bytes());
-            buf.extend_from_slice(&l.ba.to_le_bytes());
-            push(&l.n1, &mut buf);
-            push(&l.w1, &mut buf);
-            push(&l.w2, &mut buf);
-            push(&l.n2, &mut buf);
-        }
-        push(&self.final_norm, &mut buf);
+        self.write_f32s(&mut buf);
         // Atomic save: write a sibling temp file, then rename over
         // the destination, so a crash mid-write can never corrupt a
         // previously good checkpoint.
@@ -313,30 +302,125 @@ impl Params {
                 vocab.len()
             ));
         }
-        let read_f32s = |pos: &mut usize, n: usize| -> Result<Vec<f32>, String> {
-            let b = take(pos, n * 4)?;
+        let params = Params::read_f32s(&cfg, &data, &mut pos)?;
+        if pos != data.len() {
+            return Err("checkpoint has trailing bytes".into());
+        }
+        let tok = Tokenizer::from_vocab(vocab);
+        if tok.is_empty() {
+            return Err("checkpoint tokenizer is empty".into());
+        }
+        Ok((cfg, params, tok))
+    }
+}
+
+/// Append one float slice as little-endian f32.
+fn push_f32s(v: &[f32], buf: &mut Vec<u8>) {
+    for x in v {
+        buf.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+fn state_take<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
+    let end = pos.checked_add(n).ok_or("state overflow")?;
+    let s = data
+        .get(*pos..end)
+        .ok_or_else(|| "state truncated".to_string())?;
+    *pos = end;
+    Ok(s)
+}
+
+fn state_u32(data: &[u8], pos: &mut usize) -> Result<u32, String> {
+    let b = state_take(data, pos, 4)?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn state_u64(data: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let b = state_take(data, pos, 8)?;
+    Ok(u64::from_le_bytes([
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ]))
+}
+
+fn state_f32(data: &[u8], pos: &mut usize) -> Result<f32, String> {
+    let b = state_take(data, pos, 4)?;
+    Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// True when every parameter float is finite (load rejects NaN/inf).
+fn params_finite(p: &Params) -> bool {
+    let ok = |s: &[f32]| s.iter().all(|x| x.is_finite());
+    ok(&p.emb)
+        && ok(&p.ngram)
+        && ok(&p.final_norm)
+        && p.layers.iter().all(|l| {
+            ok(&l.wq)
+                && ok(&l.wk)
+                && ok(&l.wv)
+                && ok(&l.wo)
+                && ok(&l.wb)
+                && ok(&l.wa)
+                && l.bb.is_finite()
+                && l.ba.is_finite()
+                && ok(&l.n1)
+                && ok(&l.w1)
+                && ok(&l.w2)
+                && ok(&l.n2)
+        })
+}
+
+impl Params {
+    /// Append every parameter as little-endian f32 in the fixed order
+    /// used by the resume state file: emb, ngram, then each layer's
+    /// tensors in declaration order, then final_norm.
+    pub fn write_f32s(&self, buf: &mut Vec<u8>) {
+        push_f32s(&self.emb, buf);
+        push_f32s(&self.ngram, buf);
+        for l in &self.layers {
+            push_f32s(&l.wq, buf);
+            push_f32s(&l.wk, buf);
+            push_f32s(&l.wv, buf);
+            push_f32s(&l.wo, buf);
+            push_f32s(&l.wb, buf);
+            push_f32s(&l.wa, buf);
+            buf.extend_from_slice(&l.bb.to_le_bytes());
+            buf.extend_from_slice(&l.ba.to_le_bytes());
+            push_f32s(&l.n1, buf);
+            push_f32s(&l.w1, buf);
+            push_f32s(&l.w2, buf);
+            push_f32s(&l.n2, buf);
+        }
+        push_f32s(&self.final_norm, buf);
+    }
+
+    /// Read one parameter set written by `write_f32s`, advancing `pos`.
+    pub fn read_f32s(cfg: &Config, data: &[u8], pos: &mut usize) -> Result<Params, String> {
+        let read = |pos: &mut usize, n: usize| -> Result<Vec<f32>, String> {
+            let bytes = n.checked_mul(4).ok_or("state overflow")?;
+            let b = state_take(data, pos, bytes)?;
             let mut v = Vec::with_capacity(n);
-            for chunk in b.chunks(4) {
-                v.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            for c in b.as_chunks::<4>().0 {
+                v.push(f32::from_le_bytes(*c));
             }
             Ok(v)
         };
-        let emb = read_f32s(&mut pos, cfg.vocab * cfg.d)?;
-        let ngram = read_f32s(&mut pos, cfg.ngram_rows * cfg.d)?;
-        let mut layers = Vec::new();
+        let d = cfg.d;
+        let emb = read(pos, cfg.vocab * d)?;
+        let ngram = read(pos, cfg.ngram_rows * d)?;
+        let mut layers = Vec::with_capacity(cfg.layers);
         for _ in 0..cfg.layers {
-            let wq = read_f32s(&mut pos, cfg.d * cfg.d)?;
-            let wk = read_f32s(&mut pos, cfg.d * cfg.d)?;
-            let wv = read_f32s(&mut pos, cfg.d * cfg.d)?;
-            let wo = read_f32s(&mut pos, cfg.d * cfg.d)?;
-            let wb = read_f32s(&mut pos, cfg.d)?;
-            let wa = read_f32s(&mut pos, cfg.d)?;
-            let bb = f32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap());
-            let ba = f32::from_le_bytes(take(&mut pos, 4)?.try_into().unwrap());
-            let n1 = read_f32s(&mut pos, cfg.d)?;
-            let w1 = read_f32s(&mut pos, cfg.d * cfg.ffn)?;
-            let w2 = read_f32s(&mut pos, cfg.ffn * cfg.d)?;
-            let n2 = read_f32s(&mut pos, cfg.d)?;
+            let wq = read(pos, d * d)?;
+            let wk = read(pos, d * d)?;
+            let wv = read(pos, d * d)?;
+            let wo = read(pos, d * d)?;
+            let wb = read(pos, d)?;
+            let wa = read(pos, d)?;
+            let bb = state_f32(data, pos)?;
+            let ba = state_f32(data, pos)?;
+            let n1 = read(pos, d)?;
+            let w1 = read(pos, d * cfg.ffn)?;
+            let w2 = read(pos, cfg.ffn * d)?;
+            let n2 = read(pos, d)?;
             layers.push(LayerParams {
                 wq,
                 wk,
@@ -352,24 +436,181 @@ impl Params {
                 n2,
             });
         }
-        let final_norm = read_f32s(&mut pos, cfg.d)?;
+        let final_norm = read(pos, d)?;
+        Ok(Params {
+            emb,
+            ngram,
+            layers,
+            final_norm,
+        })
+    }
+}
+
+/// Complete trainer state saved after each epoch, so a run can stop
+/// and resume later on the same schedule: weights, Adam moments and
+/// step counter, RNG position, schedule position and best heldout.
+/// File layout (little-endian): magic "TRST1\0", 7 u32 config words
+/// (vocab, d, layers, ffn, loops, conv_k, ngram_rows), 9 u64 meta words
+/// (adam_t, step_no, next_epoch, total_steps, warmup, seed, bsz,
+/// epochs, max_steps), f32 lr_peak, f32 best_held, u64 rng state, u8
+/// spare-present flag, f32 spare, then the f32 parameter, Adam m and
+/// Adam v arrays in `Params::write_f32s` order.
+pub struct TrainState {
+    pub cfg: Config,
+    pub params: Params,
+    pub adam: Adam,
+    pub rng: Rng,
+    pub step_no: usize,
+    pub next_epoch: usize,
+    pub total_steps: usize,
+    pub warmup: usize,
+    pub best_held: f32,
+    pub lr_peak: f32,
+    pub seed: u64,
+    pub bsz: usize,
+    pub epochs: usize,
+    pub max_steps: usize,
+}
+
+impl TrainState {
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let cfg = &self.cfg;
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"TRST1\0");
+        for v in [
+            cfg.vocab,
+            cfg.d,
+            cfg.layers,
+            cfg.ffn,
+            cfg.loops,
+            cfg.conv_k,
+            cfg.ngram_rows,
+        ] {
+            buf.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        buf.extend_from_slice(&(self.adam.t as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.step_no as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.next_epoch as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.total_steps as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.warmup as u64).to_le_bytes());
+        buf.extend_from_slice(&self.seed.to_le_bytes());
+        buf.extend_from_slice(&(self.bsz as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.epochs as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.max_steps as u64).to_le_bytes());
+        buf.extend_from_slice(&self.lr_peak.to_le_bytes());
+        buf.extend_from_slice(&self.best_held.to_le_bytes());
+        let (rng_state, rng_spare) = self.rng.state();
+        buf.extend_from_slice(&rng_state.to_le_bytes());
+        buf.push(u8::from(rng_spare.is_some()));
+        buf.extend_from_slice(&rng_spare.unwrap_or(0.0).to_le_bytes());
+        self.params.write_f32s(&mut buf);
+        self.adam.m.write_f32s(&mut buf);
+        self.adam.v.write_f32s(&mut buf);
+        // Atomic save: write a sibling temp file, then rename over the
+        // destination, so a crash mid-write cannot corrupt a good state.
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &buf).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path)
+            .map_err(|e| format!("cannot rename {} to {}: {e}", tmp.display(), path.display()))
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<TrainState, String> {
+        let data =
+            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let mut pos = 0usize;
+        if state_take(&data, &mut pos, 6)? != b"TRST1\0" {
+            return Err("state bad magic".into());
+        }
+        let mut words = [0usize; 7];
+        for w in words.iter_mut() {
+            *w = state_u32(&data, &mut pos)? as usize;
+        }
+        let cfg = Config {
+            vocab: words[0],
+            d: words[1],
+            layers: words[2],
+            ffn: words[3],
+            loops: words[4],
+            conv_k: words[5],
+            ngram_rows: words[6],
+        };
+        if cfg.vocab == 0
+            || cfg.vocab > 1_000_000
+            || cfg.d == 0
+            || cfg.d > 4096
+            || cfg.layers == 0
+            || cfg.layers > 64
+            || cfg.ffn == 0
+            || cfg.ffn > 16384
+            || cfg.loops == 0
+            || cfg.loops > 8
+            || cfg.conv_k > 8
+            || cfg.ngram_rows > 4096
+        {
+            return Err("state config is implausible".into());
+        }
+        let mut meta = [0u64; 9];
+        for m in meta.iter_mut() {
+            *m = state_u64(&data, &mut pos)?;
+        }
+        let lr_peak = state_f32(&data, &mut pos)?;
+        let best_held = state_f32(&data, &mut pos)?;
+        let rng_state = state_u64(&data, &mut pos)?;
+        let spare_flag = state_take(&data, &mut pos, 1)?[0];
+        let spare_val = state_f32(&data, &mut pos)?;
+        if spare_flag > 1 {
+            return Err("state rng spare flag is invalid".into());
+        }
+        let rng_spare = if spare_flag == 1 {
+            Some(spare_val)
+        } else {
+            None
+        };
+        if meta[7] == 0
+            || meta[6] == 0
+            || meta[2] > meta[7]
+            || meta[1] > meta[3]
+            || meta[4] > meta[3]
+        {
+            return Err(format!(
+                "state schedule is out of range: step {} of {}, next_epoch {} of {}, warmup {}, bsz {}",
+                meta[1], meta[3], meta[2], meta[7], meta[4], meta[6]
+            ));
+        }
+        if !lr_peak.is_finite() || lr_peak <= 0.0 || best_held.is_nan() {
+            return Err("state lr_peak or best_held is not a valid number".into());
+        }
+        let params = Params::read_f32s(&cfg, &data, &mut pos)?;
+        let m = Params::read_f32s(&cfg, &data, &mut pos)?;
+        let v = Params::read_f32s(&cfg, &data, &mut pos)?;
         if pos != data.len() {
-            return Err("checkpoint has trailing bytes".into());
+            return Err("state has trailing bytes".into());
         }
-        let tok = Tokenizer::from_vocab(vocab);
-        if tok.is_empty() {
-            return Err("checkpoint tokenizer is empty".into());
+        if !params_finite(&params) || !params_finite(&m) || !params_finite(&v) {
+            return Err("state has a non-finite parameter or optimizer value".into());
         }
-        Ok((
+        let mut rng = Rng::new(0);
+        rng.set_state(rng_state, rng_spare);
+        Ok(TrainState {
             cfg,
-            Params {
-                emb,
-                ngram,
-                layers,
-                final_norm,
+            params,
+            adam: Adam {
+                m,
+                v,
+                t: meta[0] as usize,
             },
-            tok,
-        ))
+            rng,
+            step_no: meta[1] as usize,
+            next_epoch: meta[2] as usize,
+            total_steps: meta[3] as usize,
+            warmup: meta[4] as usize,
+            seed: meta[5],
+            bsz: meta[6] as usize,
+            epochs: meta[7] as usize,
+            max_steps: meta[8] as usize,
+            best_held,
+            lr_peak,
+        })
     }
 }
 
@@ -2335,6 +2576,85 @@ mod tests {
         let before = params.ngram.clone();
         adam.step(&mut params, &grads, 0.01, 0.0);
         assert_ne!(before, params.ngram, "Adam did not update ngram");
+    }
+
+    #[test]
+    fn train_state_roundtrip() {
+        let mut cfg = tiny_cfg();
+        cfg.ngram_rows = 8;
+        let mut rng = Rng::new(41);
+        let mut params = Params::init(&cfg, &mut rng);
+        let grads = zero_grads(&cfg);
+        let mut adam = Adam::new(&cfg);
+        adam.step(&mut params, &grads, 0.01, 0.01);
+        let (st, spare) = rng.state();
+        let state = super::TrainState {
+            cfg,
+            params: params.clone(),
+            adam,
+            rng: rng.clone(),
+            step_no: 17,
+            next_epoch: 3,
+            total_steps: 99,
+            warmup: 4,
+            best_held: 1.5,
+            lr_peak: 0.003,
+            seed: 7,
+            bsz: 8,
+            epochs: 6,
+            max_steps: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("tiny-model-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("state.bin");
+        state.save(&path).expect("save state");
+        let got = super::TrainState::load(&path).expect("load state");
+        assert_eq!(got.cfg.vocab, cfg.vocab);
+        assert_eq!(got.cfg.d, cfg.d);
+        assert_eq!(got.cfg.ngram_rows, cfg.ngram_rows);
+        assert_eq!(got.step_no, 17);
+        assert_eq!(got.next_epoch, 3);
+        assert_eq!(got.total_steps, 99);
+        assert_eq!(got.warmup, 4);
+        assert_eq!(got.best_held, 1.5);
+        assert_eq!(got.lr_peak, 0.003);
+        assert_eq!(got.seed, 7);
+        assert_eq!(got.bsz, 8);
+        assert_eq!(got.epochs, 6);
+        assert_eq!(got.adam.t, state.adam.t);
+        assert_eq!(got.rng.state(), (st, spare));
+        assert_eq!(got.params.emb, params.emb);
+        assert_eq!(got.params.ngram, params.ngram);
+        assert_eq!(got.params.layers[1].w2, params.layers[1].w2);
+        assert_eq!(got.params.layers[1].bb, params.layers[1].bb);
+        assert_eq!(got.params.final_norm, params.final_norm);
+        assert_eq!(got.adam.m.emb, state.adam.m.emb);
+        assert_eq!(got.adam.m.layers[0].ba, state.adam.m.layers[0].ba);
+        assert_eq!(got.adam.v.layers[0].wq, state.adam.v.layers[0].wq);
+        // A corrupt file must fail cleanly, not load a partial state.
+        std::fs::write(&path, b"TRST1\0short").expect("write bad state");
+        assert!(super::TrainState::load(&path).is_err());
+        std::fs::write(&path, b"NOPE!!").expect("write bad magic");
+        assert!(super::TrainState::load(&path).is_err());
+        // Out-of-range schedule, NaN best_held and NaN parameter floats
+        // are refused instead of loading a corrupt state.
+        state.save(&path).expect("save state again");
+        let good = std::fs::read(&path).expect("read state");
+        assert_eq!(&good[..6], b"TRST1\0");
+        let bad = dir.join("bad.bin");
+        let mut b = good.clone();
+        b[50..58].copy_from_slice(&99u64.to_le_bytes());
+        std::fs::write(&bad, &b).expect("write bad next_epoch");
+        assert!(super::TrainState::load(&bad).is_err());
+        let mut b = good.clone();
+        b[110..114].copy_from_slice(&f32::NAN.to_le_bytes());
+        std::fs::write(&bad, &b).expect("write nan best_held");
+        assert!(super::TrainState::load(&bad).is_err());
+        let mut b = good.clone();
+        b[127..131].copy_from_slice(&f32::NAN.to_le_bytes());
+        std::fs::write(&bad, &b).expect("write nan param");
+        assert!(super::TrainState::load(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const BOS_ID_FOR_TEST: u32 = 1;

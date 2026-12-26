@@ -27,8 +27,16 @@ struct RunLog {
 }
 
 impl RunLog {
-    fn open(path: &Path) -> RunLog {
-        match std::fs::File::create(path) {
+    /// Open the run log; `append` keeps earlier epochs when a run resumes.
+    fn open(path: &Path, append: bool) -> RunLog {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true);
+        if append {
+            opts.append(true);
+        } else {
+            opts.truncate(true);
+        }
+        match opts.open(path) {
             Ok(f) => RunLog { file: Some(f) },
             Err(e) => {
                 eprintln!("cannot write run log {}: {e}", path.display());
@@ -60,6 +68,7 @@ usage:
               [--lr F] [--bsz N] [--seed N] [--workers N]
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
               [--ngram-rows N] [--init CKPT] [--best-held F] [--log FILE]
+              [--resume STATE] [--state-file FILE] [--stop-epoch N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -357,6 +366,51 @@ fn emit_held_points(
     }
 }
 
+/// On `--resume` the state file is the authority for the protocol. An
+/// explicit flag that disagrees with the saved state is an error, so a
+/// resume cannot silently re-frame batching, epochs, schedule or shape.
+fn check_resume_flags(cli: &Cli, st: &model::TrainState) -> Result<(), String> {
+    let checks: [(&str, usize); 8] = [
+        ("bsz", st.bsz),
+        ("epochs", st.epochs),
+        ("max-steps", st.max_steps),
+        ("d", st.cfg.d),
+        ("layers", st.cfg.layers),
+        ("loops", st.cfg.loops),
+        ("conv-k", st.cfg.conv_k),
+        ("ngram-rows", st.cfg.ngram_rows),
+    ];
+    for (key, saved) in checks {
+        if cli.get(key).is_some() {
+            let given: usize = cli.num(key, saved)?;
+            if given != saved {
+                return Err(format!(
+                    "--{key} {given} disagrees with the resume state ({saved}); the state file is the authority"
+                ));
+            }
+        }
+    }
+    if cli.get("lr").is_some() {
+        let given: f32 = cli.num("lr", st.lr_peak)?;
+        if given != st.lr_peak {
+            return Err(format!(
+                "--lr {given} disagrees with the resume state ({}); the state file is the authority",
+                st.lr_peak
+            ));
+        }
+    }
+    if cli.get("seed").is_some() {
+        let given: u64 = cli.num("seed", st.seed)?;
+        if given != st.seed {
+            return Err(format!(
+                "--seed {given} disagrees with the resume state ({}); the state file is the authority",
+                st.seed
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn cmd_train(cli: &Cli) -> i32 {
     let data_s = match cli.req("data") {
         Ok(s) => s,
@@ -385,15 +439,15 @@ fn cmd_train(cli: &Cli) -> i32 {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(format!("{}.log", out_prefix.display())),
     };
-    let mut log = RunLog::open(&log_path);
-    let epochs: usize = match cli.num("epochs", 16) {
+    let mut log = RunLog::open(&log_path, cli.get("resume").is_some());
+    let mut epochs: usize = match cli.num("epochs", 16) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
-    let bsz: usize = match cli.num("bsz", 8) {
+    let mut bsz: usize = match cli.num("bsz", 8) {
         Ok(v) => v.max(1),
         Err(e) => {
             eprintln!("{e}");
@@ -441,13 +495,21 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         },
     };
-    let max_steps: usize = match cli.num("max-steps", 0usize) {
+    let mut max_steps: usize = match cli.num("max-steps", 0usize) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
+    let stop_epoch: usize = match cli.num("stop-epoch", 0usize) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let state_file: Option<PathBuf> = cli.get("state-file").map(PathBuf::from);
 
     let (tok, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
@@ -526,54 +588,164 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     };
     let init_ckpt: Option<String> = cli.get("init").map(|s| s.to_string());
-    let (cfg, params) = match &init_ckpt {
-        Some(path) => {
-            let (cfg, params, init_tok) = match Params::load(Path::new(path)) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("cannot load --init {path}: {e}");
-                    return 1;
+    let resume_path: Option<String> = cli.get("resume").map(|s| s.to_string());
+    if resume_path.is_some() && init_ckpt.is_some() {
+        eprintln!("--resume and --init cannot be combined");
+        return 2;
+    }
+    let resume = match &resume_path {
+        Some(path) => match model::TrainState::load(Path::new(path)) {
+            Ok(st) => {
+                if st.cfg.vocab != tok.len() {
+                    eprintln!(
+                        "--resume vocabulary {} does not match packed vocabulary {}",
+                        st.cfg.vocab,
+                        tok.len()
+                    );
+                    return 2;
                 }
-            };
-            if init_tok.len() != tok.len() {
-                eprintln!(
-                    "--init vocabulary {} does not match packed vocabulary {}",
-                    init_tok.len(),
-                    tok.len()
-                );
-                return 2;
+                if let Err(e) = check_resume_flags(cli, &st) {
+                    eprintln!("{e}");
+                    return 2;
+                }
+                if st.next_epoch >= st.epochs || st.step_no >= st.total_steps {
+                    eprintln!(
+                        "--resume state has nothing left to train: epoch {} of {}, step {} of {}",
+                        st.next_epoch, st.epochs, st.step_no, st.total_steps
+                    );
+                    return 2;
+                }
+                log.line(&format!(
+                    "resume from {path}: epoch {} step {} d {} layers {} best_held {:.4}",
+                    st.next_epoch, st.step_no, st.cfg.d, st.cfg.layers, st.best_held
+                ));
+                Some(st)
             }
-            log.line(&format!(
-                "init from {path}: d {} layers {} params {}",
-                cfg.d,
-                cfg.layers,
-                params.count()
-            ));
+            Err(e) => {
+                eprintln!("cannot load --resume {path}: {e}");
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let mut rng;
+    let mut adam;
+    let mut step_no;
+    let mut best_held;
+    let total_steps;
+    let warmup;
+    let lr_peak_run;
+    let state_seed;
+    let start_epoch;
+    let (cfg, params) = match resume {
+        Some(st) => {
+            let model::TrainState {
+                cfg,
+                params,
+                adam: st_adam,
+                rng: st_rng,
+                step_no: st_step,
+                next_epoch,
+                total_steps: st_total,
+                warmup: st_warmup,
+                best_held: st_best,
+                lr_peak: st_lr,
+                seed: st_seed,
+                bsz: st_bsz,
+                epochs: st_epochs,
+                max_steps: st_max_steps,
+                ..
+            } = st;
+            rng = st_rng;
+            adam = st_adam;
+            step_no = st_step;
+            best_held = st_best;
+            total_steps = st_total;
+            warmup = st_warmup;
+            lr_peak_run = st_lr;
+            state_seed = st_seed;
+            start_epoch = next_epoch;
+            bsz = st_bsz;
+            epochs = st_epochs;
+            max_steps = st_max_steps;
             (cfg, params)
         }
         None => {
-            let (d, layers, dyn_params) =
-                model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
-            log.line(&format!(
-                "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
-                epochs.clamp(4, 64),
-                (train_tokens / 20).max(4096)
-            ));
-            let cfg = Config {
-                vocab: tok.len(),
-                d,
-                layers,
-                ffn: d * 4,
-                loops,
-                conv_k,
-                ngram_rows,
+            let (cfg, params) = match &init_ckpt {
+                Some(path) => {
+                    let (cfg, params, init_tok) = match Params::load(Path::new(path)) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("cannot load --init {path}: {e}");
+                            return 1;
+                        }
+                    };
+                    if init_tok.len() != tok.len() {
+                        eprintln!(
+                            "--init vocabulary {} does not match packed vocabulary {}",
+                            init_tok.len(),
+                            tok.len()
+                        );
+                        return 2;
+                    }
+                    log.line(&format!(
+                        "init from {path}: d {} layers {} params {}",
+                        cfg.d,
+                        cfg.layers,
+                        params.count()
+                    ));
+                    (cfg, params)
+                }
+                None => {
+                    let (d, layers, dyn_params) =
+                        model::dynamic_shape(tok.len(), train_tokens, epochs, fix_d, fix_layers);
+                    log.line(&format!(
+                        "dynamic shape: train_tokens={train_tokens} epochs={} target_params={} chosen d={d} layers={layers} params={dyn_params}",
+                        epochs.clamp(4, 64),
+                        (train_tokens / 20).max(4096)
+                    ));
+                    let cfg = Config {
+                        vocab: tok.len(),
+                        d,
+                        layers,
+                        ffn: d * 4,
+                        loops,
+                        conv_k,
+                        ngram_rows,
+                    };
+                    let mut init_rng = Rng::new(seed);
+                    let params = Params::init(&cfg, &mut init_rng);
+                    (cfg, params)
+                }
             };
-            let mut rng = Rng::new(seed);
-            let params = Params::init(&cfg, &mut rng);
+            let mut ts = (train.len().div_ceil(bsz).max(1) * epochs).max(1);
+            if max_steps > 0 {
+                ts = ts.min(max_steps);
+            }
+            let wu = if init_ckpt.is_some() {
+                1
+            } else {
+                (ts / 33).max(1)
+            };
+            let bs: f32 = match cli.num("best-held", f32::INFINITY) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            rng = Rng::new(seed);
+            adam = Adam::new(&cfg);
+            step_no = 0;
+            best_held = bs;
+            total_steps = ts;
+            warmup = wu;
+            lr_peak_run = lr_peak;
+            state_seed = seed;
+            start_epoch = 0;
             (cfg, params)
         }
     };
-    let mut rng = Rng::new(seed);
     let train = std::sync::Arc::new(train);
     let mut params = std::sync::Arc::new(params);
     log.line(&format!(
@@ -586,11 +758,10 @@ fn cmd_train(cli: &Cli) -> i32 {
         held.len(),
         epochs,
         workers,
-        loops,
-        conv_k,
-        ngram_rows
+        cfg.loops,
+        cfg.conv_k,
+        cfg.ngram_rows
     ));
-    let mut adam = Adam::new(&cfg);
     // Persistent worker pool: threads are spawned once per run, and each
     // keeps its own reusable gradient buffer plus its thread-local
     // scratch/cache pools. This replaces spawning and joining OS threads
@@ -668,32 +839,13 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     }
     let mut batch_grads = model::zero_grads(&cfg);
-    let steps_per_epoch = train.len().div_ceil(bsz).max(1);
-    let mut total_steps = (steps_per_epoch * epochs).max(1);
-    if max_steps > 0 {
-        total_steps = total_steps.min(max_steps);
-    }
-    let warmup = if init_ckpt.is_some() {
-        1
-    } else {
-        (total_steps / 33).max(1)
-    };
-    let best_start: f32 = match cli.num("best-held", f32::INFINITY) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let mut step_no = 0usize;
-    let mut best_held = best_start;
-    let mut last_lr = lr_peak;
+    let mut last_lr = lr_peak_run;
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
     let mut probe_wall = 0.0f64;
     let run_start = Instant::now();
 
-    for epoch in 0..epochs {
+    for epoch in start_epoch..epochs {
         if step_no >= total_steps {
             break;
         }
@@ -828,10 +980,10 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
             step_no += 1;
             let lr = if step_no <= warmup {
-                lr_peak * step_no as f32 / warmup as f32
+                lr_peak_run * step_no as f32 / warmup as f32
             } else {
                 let prog = (step_no - warmup) as f32 / (total_steps - warmup).max(1) as f32;
-                lr_peak * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
+                lr_peak_run * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
             };
             last_lr = lr;
             let params_mut = match std::sync::Arc::get_mut(&mut params) {
@@ -887,6 +1039,36 @@ fn cmd_train(cli: &Cli) -> i32 {
                 eprintln!("save best failed: {e}");
                 return 1;
             }
+        }
+        if let Some(p) = &state_file {
+            let st = model::TrainState {
+                cfg,
+                params: (*params).clone(),
+                adam: Adam {
+                    m: adam.m.clone(),
+                    v: adam.v.clone(),
+                    t: adam.t,
+                },
+                rng: rng.clone(),
+                step_no,
+                next_epoch: epoch + 1,
+                total_steps,
+                warmup,
+                best_held,
+                lr_peak: lr_peak_run,
+                seed: state_seed,
+                bsz,
+                epochs,
+                max_steps,
+            };
+            if let Err(e) = st.save(p) {
+                eprintln!("save state failed: {e}");
+                return 1;
+            }
+        }
+        if stop_epoch > 0 && epoch + 1 >= stop_epoch {
+            log.line(&format!("stopped after epoch {} (state saved)", epoch + 1));
+            break;
         }
     }
     for w in pool.drain(..) {
@@ -1697,7 +1879,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tiny-model-log-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("run.log");
-        let mut log = RunLog::open(&path);
+        let mut log = RunLog::open(&path, false);
         log.line("epoch 1 train_loss 0.5000");
         log.line("run_stats wall_s 1.000");
         let text = std::fs::read_to_string(&path).expect("read log");

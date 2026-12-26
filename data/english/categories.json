@@ -1662,6 +1662,33 @@
       "target_rows": 1000,
       "description": "Working with files on disk: create, delete, move, copy, rename, link, inspect, find, archive, and recover from a mistaken delete, across macOS, Linux and Windows paths.",
       "intents": ["explain", "how_to", "debug", "plan"]
+    },
+    {
+      "name": "data_modeling",
+      "file": "data_modeling.jsonl",
+      "group": "data_systems",
+      "weight": 1.0,
+      "target_rows": 1000,
+      "description": "Representing domain state clearly: flat versus nested records, IDs versus embedded copies, making invalid states unrepresentable, schema evolution, and keeping source-of-truth data in one place.",
+      "intents": ["explain", "compare", "recommend", "review"]
+    },
+    {
+      "name": "performance_reasoning",
+      "file": "performance_reasoning.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 1000,
+      "description": "Reasoning about slow software: measuring before optimizing, latency versus throughput, memory versus CPU tradeoffs, locating the bottleneck, and picking the cheapest fix first.",
+      "intents": ["explain", "debug", "compare", "recommend"]
+    },
+    {
+      "name": "reading_specs_and_docs",
+      "file": "reading_specs_and_docs.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 1000,
+      "description": "Reading a spec, README, or API doc carefully: pulling out contracts, edge cases, and failure modes, spotting contradictions, and naming what the document leaves unspecified.",
+      "intents": ["explain", "clarify", "review", "check"]
     }
   ]
 }

@@ -1,0 +1,112 @@
+# probe models/runs/v23/model_best.bin tokens=256 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+assistant: hello, today is the strength, and I will go there.
+tokens: 21 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+assistant: good, the local copy is gone. did you check the row count?
+tokens: 15 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+assistant: a borrow is a reference to a value you pass it on, so the caller can change it without a copy.
+tokens: 23 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+assistant: `map.entry(word).or_insert(0) += 1` counts words, so the map holds only the word count.
+tokens: 29 specials: 0 ended_eos: true
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+assistant: the compiler declares the variable twice, so the first assignment is a second name, and the compiler invalidates it.
+tokens: 41 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+assistant: shadowing the variable keeps the value and the name, so the print shows the new one.
+```rust
+fn main() {
+    let n = 4;
+    let label = format!("{n}");
+    println!("{label}");
+}
+```
+tokens: 77 specials: 0 ended_eos: true
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+assistant: checked_add returns None when the u8 is None, so the print shows Some(4).
+```rust
+fn main() {
+    let a: u32 = 0b1111_1111_1111_1111_1111_1111_1111_1111_111 * 2;
+    let b: Option<u8> = None;
+    println!("{:?}", a.checked_mul(3));
+}
+```
+tokens: 124 specials: 0 ended_eos: true
+
+## 8
+prompt: what does mut mean in rust?
+assistant: the mut marks the value in the print, so the print shows the number seven.
+```rust
+fn main() {
+    let mut n = 0;
+    n += 1;
+    println!("{n}");
+}
+```
+tokens: 61 specials: 0 ended_eos: true
+
+## 9
+prompt: my program exits with no message. what do I check first?
+assistant: check the error message first, then read the error path and the file it produces.
+tokens: 25 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+assistant: Count the counts and collect the results into one `Result`, so the first reports the second count and the comparable count.
+```rust
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    let (_sx, rx) = mpsc::channel();
+    let (left, right) = tx.clone();
+    let (left, right) = tx.clone();
+    let (left, right) = left.spawn(move || {
+         tx.send(right).unwrap();
+    }
+    drop(right);
+    let mut total = 0;
+    for _ in 0..2 {
+        total += *right;
+    }
+    println!("{total}");
+}
+```
+tokens: 236 specials: 0 ended_eos: true
+
+## 11
+prompt: what is a closure in rust?
+assistant: a closure is a function that captures a value by value, so the caller can call it by reference.
+tokens: 21 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+assistant: parse the text, then parse the number, so the bad word prints as a number.
+```rust
+fn main() {
+    let ok = true;
+    let ok = ok == 0;
+    let ok = ok == ok;
+    println!("{ok}");
+}
+```
+tokens: 76 specials: 0 ended_eos: true
+
+empty: 0/12 prompts answered with silence

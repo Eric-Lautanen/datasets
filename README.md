@@ -20,10 +20,10 @@ same English base.
 ## Status
 
 <!-- status:start -->
-- Corpus: English 125,324 rows (63.6% of total) and Rust 71,701 rows (36.4% of total), 197,025 total.
-- Previous, v22 (complete): vocab 2048, d96 L8, 1,084,528 params. `heldout_tok` 1.0876, `heldout_macro` 1.5776; domain en 2.0181 / rs 0.7794. The 256-token probe ended EOS on 11 of 12 prompts and was still not coherent.
-- Current, v23 (in progress, epoch 30 of 48): d96 L10, 1,404,788 params, vocab 3072, 175,932 train / 13,192 heldout rows, 27,972,378 train tokens. Best `model_best.bin` at epoch 29: `heldout_tok` 1.2715, `heldout_macro` 1.8273; epoch 30 `heldout_tok` 1.2668, `heldout_macro` 1.8276, train loss 1.2075. Breakdown of `model_best.bin`: en 2.3230 (n=8558) / rs 0.9118 (n=4634); worst categories are English (`scope_negotiation` 2.8653 n=47, `tool_results_and_errors` 2.8568 n=31, `conversation_repair` 2.8095 n=46).
-- Probe (`model_best.bin`, `--tokens 256`): still not coherent. 0 of 12 empty; 12 of 12 end on EOS (no runaway loops). 5 of 12 emit Rust fences (#6, #7, #8, #10, #12), though #6 misses the concept, #8 mismatches prose and code, and #7, #10, #12 do not compile. #4 gives the right hash-map idiom; the rest are vague or wrong. Loss alone is not the verdict.
+- Corpus: English 125,404 rows (63.6% of total) and Rust 71,773 rows (36.4% of total), 197,177 total.
+- Previous, v22 (complete): vocab 2048, d96 L8, 1,084,528 params. `heldout_tok` 1.0876, `heldout_macro` 1.5776; domain en 2.0181 / rs 0.7794. The 256-token probe ended EOS on 11 of 12 prompts and was still not coherent. Its heldout set differs from v23, so loss is not comparable across the two.
+- Current, v23 (complete, 48 epochs): d96 L10, 1,404,788 params, vocab 3072, 175,932 train / 13,192 heldout rows, 27,972,378 train tokens. Epochs 1-23 came from the PyTorch state, 23-48 ran in Rust at bsz 64 and 14 workers. Best `model_best.bin` at epoch 39: `heldout_tok` 1.2431, `heldout_macro` 1.8129; final epoch 48 `heldout_tok` 1.2443, `heldout_macro` 1.8278, train loss 1.1283. Breakdown of `model_best.bin`: en 2.3168 (n=8558) / rs 0.8822 (n=4634); worst categories are English (`scope_negotiation` 2.8588 n=47, `tool_results_and_errors` 2.8453 n=31, `conversation_repair` 2.8166 n=46).
+- Probe (`model_best.bin`, `--tokens 256`, same 12 prompts as v22): still not coherent, better than v22 on chat and structure. 0 of 12 empty; 12 of 12 end on EOS (v22 had 1 runaway loop). 5 of 12 emit Rust fences (v22: 2 of 12); by reading, 3 of the 5 compile (#6, #8, #12) but only #8 shows the asked feature (`mut`), with clumsy prose. #4 regressed: v22 gave the right `entry` idiom, v23 gives a wrong `HashMap::get` call. Loss alone is not the verdict.
 <!-- status:end -->
 
 This block is replaced after every training run, not appended; see `agents.md`.

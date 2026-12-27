@@ -18,7 +18,6 @@ mod freshness;
 mod json;
 mod overlap;
 mod rust_check;
-mod scrape;
 mod scratch;
 mod template;
 mod validate;
@@ -43,8 +42,6 @@ usage:
   pipeline check-voice [--english DIR]
   pipeline check-template [--english DIR] [--top N]
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
-  pipeline scrape-repos [--english DIR] [--repos-root DIR] [--repo NAME]
-                        [--max-lines N] [--no-sync] [--dry-run]
   pipeline clean-scratch [--dry-run]
   pipeline gate
 
@@ -56,7 +53,6 @@ struct Cli {
     english: PathBuf,
     strict: bool,
     dry_run: bool,
-    no_sync: bool,
     clippy: bool,
     run: bool,
     run_timeout: u64,
@@ -71,7 +67,6 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         english: PathBuf::from("data/english"),
         strict: false,
         dry_run: false,
-        no_sync: false,
         clippy: false,
         run: false,
         run_timeout: 10,
@@ -85,12 +80,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         match a.as_str() {
             "--strict" => cli.strict = true,
             "--dry-run" => cli.dry_run = true,
-            "--no-sync" => cli.no_sync = true,
             "--clippy" => cli.clippy = true,
             "--run" => cli.run = true,
             "--english" | "--category" | "--rows" | "--file" | "--by" | "--top" | "--n"
-            | "--edition" | "--run-timeout" | "--repos-root" | "--repo" | "--max-lines"
-            | "--generated-dir" | "--out" | "--ngram" | "--detail" | "--breakdown"
+            | "--edition" | "--run-timeout" | "--out" | "--ngram" | "--detail" | "--breakdown"
             | "--held-ids" | "--suite" | "--data" => {
                 let v = args
                     .get(i + 1)
@@ -801,72 +794,6 @@ fn cmd_add(cli: &Cli) -> i32 {
     code
 }
 
-fn cmd_scrape_repos(cli: &Cli) -> i32 {
-    let repos_root = cli
-        .flags
-        .get("repos-root")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("tmp/repos"));
-    let max_lines: usize = match cli.flags.get("max-lines") {
-        None => 80,
-        Some(s) => match s.parse() {
-            Ok(v) => v,
-            Err(_) => {
-                eprintln!("--max-lines {s:?} is not a number");
-                return 2;
-            }
-        },
-    };
-    let opts = scrape::Opts {
-        repos_root,
-        generated_dir: cli
-            .flags
-            .get("generated-dir")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("data/rust/repos")),
-        data_dir: cli.english.clone(),
-        sync: !cli.no_sync,
-        dry_run: cli.dry_run,
-        clippy: cli.clippy,
-        max_lines,
-        only_repo: cli.flags.get("repo").cloned(),
-    };
-    match scrape::run(&opts) {
-        Ok(rep) => {
-            for line in &rep.lines {
-                println!("{line}");
-            }
-            for g in rep.gated_out.iter().take(20) {
-                println!("GATED-OUT {g}");
-            }
-            if rep.gated_out.len() > 20 {
-                println!("... and {} more gated out", rep.gated_out.len() - 20);
-            }
-            for s in &rep.skip_reasons {
-                println!("SKIPPED {s}");
-            }
-            println!(
-                "scrape-repos: scanned {} .rs file(s), selected {}, gated out {}, landed {}, skipped {}, failed {}",
-                rep.scanned,
-                rep.selected,
-                rep.gated_out.len(),
-                rep.landed,
-                rep.skipped,
-                rep.failures
-            );
-            if rep.failures > 0 {
-                1
-            } else {
-                0
-            }
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
-}
-
 fn auto_clean_scratch(root: &Path) {
     match scratch::sweep_scratch(root, false) {
         Ok(sweep) => {
@@ -1064,7 +991,6 @@ fn run() -> i32 {
         "check-voice" => cmd_voice(&cli),
         "check-template" => cmd_template(&cli),
         "vocab" => cmd_vocab(&cli),
-        "scrape-repos" => cmd_scrape_repos(&cli),
         "clean-scratch" => cmd_clean_scratch(&cli),
         "gate" => cmd_gate(),
         other => {

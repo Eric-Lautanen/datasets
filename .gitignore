@@ -2,7 +2,6 @@ target/
 **/.pipeline.lock
 tmp/
 .freebuff/
-tmp/repos/
 reports/
 .workbuddy-ai/
 /*.exe

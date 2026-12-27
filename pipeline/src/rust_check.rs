@@ -641,18 +641,6 @@ impl CodeGate {
     }
 }
 
-/// Full gate for one snippet: fmt + rustc (check_code_value) plus
-/// clippy when requested. Used by scrape-repos so repo rows meet
-/// the same clippy bar as hand rows before they land.
-pub fn check_code_full(code: &str, edition: &str, use_clippy: bool) -> Result<(), String> {
-    check_code_value(code, edition)?;
-    if use_clippy {
-        let (cache_dir, _guard) = clippy_cache(edition)?;
-        clippy_check(code, &cache_dir)?;
-    }
-    Ok(())
-}
-
 struct ClippyGuard {
     file: std::fs::File,
 }

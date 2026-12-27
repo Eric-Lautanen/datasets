@@ -27,7 +27,6 @@ pub const SLOP: &[&str] = &[
     "realm-",
     "embark-",
     "elevate-",
-    "harness-",
     "foster-",
     "meticulous-",
     "plethora-",
@@ -403,6 +402,10 @@ mod tests {
         assert!(slop_hits("she delves into the logs").contains(&"delv-"));
         assert!(slop_hits("leveraging the cache helps").contains(&"leverag-"));
         assert!(slop_hits("he unlocks the mutex").contains(&"unlock-"));
+        // "harness" is domain vocabulary here (test harness, MCP harness),
+        // not marketing slop, so it is not in the list.
+        assert!(slop_hits("the test harness runs the suite").is_empty());
+        assert!(slop_hits("route log output to the harness log").is_empty());
         // "elevate-" must not hit the lift noun "elevator".
         assert!(slop_hits("the elevator arrived").is_empty());
         assert!(slop_hits("elevated prices hurt sales").contains(&"elevate-"));

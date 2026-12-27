@@ -1069,5 +1069,12 @@ fn cmd_vocab(cli: &Cli) -> i32 {
 }
 
 fn main() {
-    std::process::exit(run());
+    let code = run();
+    // std::process::exit skips destructors and Rust's runtime flush, so
+    // flush the streams here; a `print!` without a newline would otherwise
+    // lose its tail when the process exits.
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    std::process::exit(code);
 }

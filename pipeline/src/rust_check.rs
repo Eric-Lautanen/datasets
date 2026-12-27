@@ -366,6 +366,15 @@ fn kill_tree(pid: u32) {
     }
 }
 
+/// Stop a child on the timeout path: kill its whole process tree first
+/// (a timeout is the only way out when a tool hangs), then reap it so no
+/// zombie or orphan process is left behind.
+fn stop_child(child: &mut std::process::Child) {
+    kill_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Run a compile tool with stdout/stderr redirected to files (so a
 /// chatty tool cannot deadlock on a full pipe while we poll), then
 /// return its exit status. Kills the child past the timeout: a
@@ -399,15 +408,16 @@ fn run_timed_file(
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 if start.elapsed().as_secs() >= timeout_secs.max(1) {
-                    kill_tree(child.id());
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_child(&mut child);
                     return Err(format!("{what} timed out after {timeout_secs}s"));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(poll_ms));
                 poll_ms = (poll_ms * 2).min(25);
             }
-            Err(e) => return Err(format!("waiting on {what} failed: {e}")),
+            Err(e) => {
+                stop_child(&mut child);
+                return Err(format!("waiting on {what} failed: {e}"));
+            }
         }
     }
 }
@@ -766,10 +776,19 @@ fn clippy_check(code: &str, cache_dir: &Path) -> Result<(), String> {
 /// judges behavior (terminates, exits 0), not printed text.
 fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
     use std::time::{Duration, Instant};
-    let mut child = hermetic(Command::new(exe))
-        .current_dir(exe.parent().unwrap_or_else(|| Path::new(".")))
+    let mut cmd = hermetic(Command::new(exe));
+    cmd.current_dir(exe.parent().unwrap_or_else(|| Path::new(".")))
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // A snippet that spawns a child process must not outlive its run
+    // cap: spawn as a group leader on unix so kill_tree reaches the
+    // whole group, and taskkill /T on windows reaches the tree.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("run failed to start {}: {e}", exe.display()))?;
     let start = Instant::now();
@@ -784,13 +803,15 @@ fn run_timed(exe: &Path, timeout_secs: u64) -> Result<(), String> {
             }
             Ok(None) => {
                 if start.elapsed() >= Duration::from_secs(timeout_secs.max(1)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_child(&mut child);
                     return Err(format!("snippet timed out after {timeout_secs}s"));
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("waiting on snippet failed: {e}")),
+            Err(e) => {
+                stop_child(&mut child);
+                return Err(format!("waiting on snippet failed: {e}"));
+            }
         }
     }
 }

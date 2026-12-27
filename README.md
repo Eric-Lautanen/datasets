@@ -10,10 +10,12 @@ pipeline, the model crate and most corpus examples use the Rust standard
 library; where an example needs a real window or system service it uses
 direct platform FFI into the operating system's own libraries, gated by
 cfg, SAFETY comments, tests and clippy. No crates, no `[dependencies]`,
-no Python. An English base corpus and a Rust corpus (std first, plus the
-UI, concept and LLM-systems categories), deduped at append time and
-validated through one door, training a coding-guru model toward sub-0.5
-validation loss.
+no Python. An English, language-agnostic programming base corpus and a Rust corpus
+(std first, plus the UI, concept and LLM-systems categories) are deduped
+at append time and validated through one door, training a coding-guru
+model toward sub-0.5 validation loss. Currently this builds toward Rust,
+with future versions adding other programming languages on top of the
+same English base.
 
 ## Status
 
@@ -38,7 +40,7 @@ This block is replaced after every training run, not appended; see `agents.md`.
 ## Layout
 
 - `pipeline/` — validation and curation engine (the only door rows enter through)
-- `data/english/` - English categories of plain-English programming requests
+- `data/english/` - language-agnostic English categories of plain-English programming requests
 - `data/rust/` - Rust categories (std plus gated platform FFI), every snippet compiled clean
 - `models/` — tokenizer, gated-DeltaNet trainer, checkpoints, probe bench
 

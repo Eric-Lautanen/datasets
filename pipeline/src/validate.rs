@@ -270,6 +270,25 @@ pub fn word_count_prose(text: &str) -> usize {
     prose_lines(text).map(word_count).sum()
 }
 
+/// True when a prose line has a spaced dash outside inline code.
+fn has_spaced_dash_prose(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut in_code = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if !in_code && i + 2 < bytes.len() && &bytes[i..i + 3] == b" - " {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub fn has_rust_fence(text: &str) -> bool {
     text.contains("```rust") || text.contains("```rs")
 }
@@ -1505,12 +1524,13 @@ pub fn validate_row_with_metrics(
         }
         // Word bands cover prose only; fenced code is not prose. One
         // pass over the prose lines gives both the word count and the
-        // spaced-dash finder, with no joined copy of the prose.
+        // spaced-dash finder, with no joined copy of the prose. Inline
+        // code is code too, so `a - b` between backticks never trips it.
         let mut words = 0usize;
         let mut spaced_dash = false;
         for line in prose_lines(text) {
             words += line.split_whitespace().count();
-            if !spaced_dash && line.contains(" - ") {
+            if !spaced_dash && has_spaced_dash_prose(line) {
                 spaced_dash = true;
             }
         }
@@ -1582,7 +1602,11 @@ pub fn validate_row_with_metrics(
                 format!("turn {i} uses a spaced dash; use a comma or a full stop"),
             ));
         }
-        if text.ends_with('.') {
+        // A turn that already carries a question mark somewhere is not
+        // a missed-mark question: "What counts as old first? That decides
+        // the filter." starts with a question word and ends with a full
+        // stop, and is plain prose. Flag only a turn with no '?' at all.
+        if text.ends_with('.') && !text.contains('?') {
             if let Some(first) = text.split_whitespace().next() {
                 let w = normalize_word_cow(first);
                 if QUESTION_STARTERS.contains(&w.as_ref()) {
@@ -1891,6 +1915,31 @@ mod tests {
         r.turns[1].1 = "the byte before the end is easy to reach.\n```rust\nfn main() {\n    let bytes = vec![1, 2, 3];\n    println!(\"{}\", bytes[bytes.len() - 1]);\n}\n```".into();
         let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
         assert!(!w.iter().any(|i| i.code == "spaced_dash"), "{w:?}");
+    }
+
+    #[test]
+    fn spaced_dash_ignores_inline_code() {
+        let mut r = good_row();
+        r.turns[1].1 =
+            "the range is `end - start` in the loop; that is plain prose before `x - y`.".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(!w.iter().any(|i| i.code == "spaced_dash"), "{w:?}");
+        let mut d = good_row();
+        d.turns[1].1 = "the build failed - again, try again.".into();
+        let (_e, w) = validate_row(&d, Some("greeting"), None, &Rules::default());
+        assert!(w.iter().any(|i| i.code == "spaced_dash"), "{w:?}");
+    }
+
+    #[test]
+    fn question_mark_skips_turns_with_a_question() {
+        let mut r = good_row();
+        r.turns[0].1 = "what counts as old, days or size.".into();
+        let (_e, w) = validate_row(&r, Some("greeting"), None, &Rules::default());
+        assert!(w.iter().any(|i| i.code == "question_mark"), "{w:?}");
+        let mut q = good_row();
+        q.turns[0].1 = "what counts as old first? That decides the filter.".into();
+        let (_e, w) = validate_row(&q, Some("greeting"), None, &Rules::default());
+        assert!(!w.iter().any(|i| i.code == "question_mark"), "{w:?}");
     }
 
     #[test]

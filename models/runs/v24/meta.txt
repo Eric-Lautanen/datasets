@@ -1,0 +1,10 @@
+vocab=3072
+vocab_auto=true
+vocab_plan=auto: vocab 3072 (text-only tokens 31563502, predicted d96 L12 1626744 params, embedding 18.1%, exposure floor 10 occurrences, atom ceiling 22193, stopped above 3072: embedding would take 26% of 1503092 params at d96)
+vocab_epochs=48
+train_rows=183284
+held_rows=13777
+train_tokens=32199178
+held_tokens=2426501
+thinking_as_target=false
+held_source=component-hash

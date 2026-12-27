@@ -408,6 +408,38 @@ fn check_resume_flags(cli: &Cli, st: &model::TrainState) -> Result<(), String> {
             ));
         }
     }
+    if cli.get("best-held").is_some() {
+        let given: f32 = cli.num("best-held", st.best_held)?;
+        if given != st.best_held {
+            return Err(format!(
+                "--best-held {given} disagrees with the resume state ({}); the state file is the authority",
+                st.best_held
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `--init` loads the shape from the checkpoint. A shape flag that
+/// disagrees with it must refuse instead of being ignored.
+fn check_init_flags(cli: &Cli, cfg: &Config) -> Result<(), String> {
+    let checks: [(&str, usize); 5] = [
+        ("d", cfg.d),
+        ("layers", cfg.layers),
+        ("loops", cfg.loops),
+        ("conv-k", cfg.conv_k),
+        ("ngram-rows", cfg.ngram_rows),
+    ];
+    for (key, saved) in checks {
+        if cli.get(key).is_some() {
+            let given: usize = cli.num(key, saved)?;
+            if given != saved {
+                return Err(format!(
+                    "--{key} {given} disagrees with the --init checkpoint ({saved}); the checkpoint sets the shape"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -518,6 +550,11 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 1;
         }
     };
+    // Epoch count the vocabulary plan assumed (prepare --epochs); the
+    // exposure floor of `vocab auto` depends on it.
+    let planned_epochs: Option<usize> = prepare::read_meta(Path::new(&data_s))
+        .ok()
+        .and_then(|m| m.get("vocab_epochs").and_then(|v| v.parse().ok()));
     if train.is_empty() {
         eprintln!("no train examples in {data_s}");
         return 1;
@@ -688,6 +725,10 @@ fn cmd_train(cli: &Cli) -> i32 {
                         );
                         return 2;
                     }
+                    if let Err(e) = check_init_flags(cli, &cfg) {
+                        eprintln!("{e}");
+                        return 2;
+                    }
                     log.line(&format!(
                         "init from {path}: d {} layers {} params {}",
                         cfg.d,
@@ -705,10 +746,15 @@ fn cmd_train(cli: &Cli) -> i32 {
                         fix_layers,
                         ngram_rows,
                     );
+                    let target = (train_tokens / 20).max(4096);
                     log.line(&format!(
-                        "dynamic shape: train_tokens={train_tokens} epochs={epochs} target_params={} ngram_rows={ngram_rows} chosen d={d} layers={layers} params={dyn_params}",
-                        (train_tokens / 20).max(4096)
+                        "dynamic shape: train_tokens={train_tokens} epochs={epochs} target_params={target} ngram_rows={ngram_rows} chosen d={d} layers={layers} params={dyn_params}"
                     ));
+                    if fix_d.is_none() && fix_layers.is_none() && dyn_params * 10 < target * 9 {
+                        log.line(&format!(
+                            "warning: target {target} params is beyond the shape grid (closest d{d} L{layers} {dyn_params} params); raise the grid in model::dynamic_shape_with_ngram"
+                        ));
+                    }
                     let cfg = Config {
                         vocab: tok.len(),
                         d,
@@ -753,6 +799,13 @@ fn cmd_train(cli: &Cli) -> i32 {
     };
     let train = std::sync::Arc::new(train);
     let mut params = std::sync::Arc::new(params);
+    if let Some(plan_epochs) = planned_epochs {
+        if plan_epochs != epochs {
+            log.line(&format!(
+                "warning: vocab was planned for {plan_epochs} epochs (prepare --epochs) but this run trains {epochs} epochs; the vocab exposure floor assumed {plan_epochs}"
+            ));
+        }
+    }
     log.line(&format!(
         "train: vocab {} d {} layers {} params {} train_rows {} held_rows {} epochs {} workers {} loops {} conv_k {} ngram_rows {}",
         cfg.vocab,
@@ -1865,7 +1918,77 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_fracs, RunLog};
+    use super::{check_init_flags, check_resume_flags, parse_args, parse_fracs, Cli, RunLog};
+    use crate::model::{Adam, Config, Params, Rng, TrainState};
+
+    fn cli_of(args: &[&str]) -> Cli {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        match parse_args(&owned) {
+            Ok(c) => c,
+            Err(e) => panic!("bad test args: {e}"),
+        }
+    }
+
+    #[test]
+    fn init_flags_refuse_shape_mismatch() {
+        let cfg = Config {
+            vocab: 64,
+            d: 96,
+            layers: 10,
+            ffn: 384,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        let ok = cli_of(&["--init", "x.bin", "--d", "96", "--layers", "10"]);
+        assert!(check_init_flags(&ok, &cfg).is_ok());
+        let err = match check_init_flags(&cli_of(&["--init", "x.bin", "--d", "128"]), &cfg) {
+            Ok(()) => panic!("mismatch must refuse"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("--d 128 disagrees with the --init checkpoint (96)"),
+            "{err}"
+        );
+        assert!(
+            check_init_flags(&cli_of(&["--init", "x.bin", "--ngram-rows", "192"]), &cfg).is_err()
+        );
+    }
+
+    #[test]
+    fn resume_refuses_disagreeing_best_held() {
+        let cfg = Config {
+            vocab: 8,
+            d: 8,
+            layers: 1,
+            ffn: 32,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        let st = TrainState {
+            params: Params::zeros(&cfg),
+            adam: Adam::new(&cfg),
+            rng: Rng::new(1),
+            cfg,
+            step_no: 5,
+            next_epoch: 1,
+            total_steps: 20,
+            warmup: 1,
+            best_held: 1.8604,
+            lr_peak: 0.003,
+            seed: 1,
+            bsz: 8,
+            epochs: 3,
+            max_steps: 0,
+        };
+        assert!(check_resume_flags(&cli_of(&["--resume", "s.bin", "--bsz", "8"]), &st).is_ok());
+        assert!(
+            check_resume_flags(&cli_of(&["--resume", "s.bin", "--best-held", "1.5"]), &st).is_err()
+        );
+        let same = cli_of(&["--resume", "s.bin", "--best-held", "1.8604"]);
+        assert!(check_resume_flags(&same, &st).is_ok());
+    }
 
     #[test]
     fn parse_fracs_sorts_and_keeps_valid_values() {

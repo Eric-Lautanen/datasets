@@ -650,6 +650,7 @@ pub fn prepare(
         ("vocab".into(), tokenizer.len().to_string()),
         ("vocab_auto".into(), vocab_auto.to_string()),
         ("vocab_plan".into(), vocab_plan),
+        ("vocab_epochs".into(), epochs.to_string()),
         ("train_rows".into(), train.len().to_string()),
         ("held_rows".into(), held.len().to_string()),
         ("train_tokens".into(), train_tokens.to_string()),
@@ -804,6 +805,20 @@ pub fn load_packed(dir: &Path) -> Result<PackedData, String> {
         }
     }
     Ok((tokenizer, train, held))
+}
+
+/// Read `meta.txt` from a packed dir as key=value pairs.
+pub fn read_meta(dir: &Path) -> Result<HashMap<String, String>, String> {
+    let path = dir.join("meta.txt");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            map.insert(k.to_string(), v.to_string());
+        }
+    }
+    Ok(map)
 }
 
 #[cfg(test)]

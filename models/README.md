@@ -98,6 +98,12 @@ epochs, step budget, schedule and seed come from the state, an explicit flag
 that disagrees with it refuses to start, and a state with no epochs or steps
 left also refuses instead of exiting after training nothing. The state load
 rejects a corrupt schedule and any non-finite parameter or optimizer float.
+`--best-held` on resume must match the state. `--init` loads the shape
+from the checkpoint and refuses a `--d`, `--layers`, `--loops`, `--conv-k`
+or `--ngram-rows` flag that disagrees with it. A fresh run logs a warning
+when `train --epochs` differs from the `prepare --epochs` that chose the
+vocab (the exposure floor assumes it), and when the dynamic shape target
+is beyond the shape grid (`model::dynamic_shape_with_ngram`).
 
 `--ngram-rows N` (default 0 = off; 192 is the B7 arm) adds a hashed bigram
 lookup table to the input embedding, indexed by FNV-1a over the previous two
@@ -152,7 +158,9 @@ with the table disabled.
   11.64M tokens at 1024 versus 10.41M at 2048, 10.7% shorter
   sequences. Above 2048 the embedding reaches 40% of the budget, so
   the gate stops there. `prepare --epochs N` (default 48) feeds the
-  exposure floor; the plan prints as `vocab_plan=` in the meta.
+  exposure floor; the plan prints as `vocab_plan=` in the meta, and the
+  assumed count is stored as `vocab_epochs=` so `train` can warn on a
+  mismatch.
 - Split: content components (shared conversation fingerprint or shared
   assistant sketch, digits normalized). A component is heldout iff
   FNV-1a of its smallest fingerprint lands in the bottom 7% — a pure

@@ -332,5 +332,8 @@ drops the line.
 ## Status
 
 Current corpus and training numbers live in the `README.md` status
-block, updated by string replace after every training run. This file is
-the charter and the law; it is not a ledger.
+block, updated by string replace after every training run. The lane
+drift-watch blocks in `data/english/agents.md` and `data/rust/agents.md`
+must also be updated after every training run, together with the README
+status block, so they do not go stale. This file is the charter and the
+law; it is not a ledger.

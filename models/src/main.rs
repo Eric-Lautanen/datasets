@@ -1049,6 +1049,7 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
         if state_exists {
             cmd.arg("--resume").arg(&state_path);
         }
+        cmd.env("MAYA_SUPERVISOR_LOCK", &lock_path);
         supervise_note(
             &note_path,
             &format!(
@@ -2079,6 +2080,10 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         workers,
     };
     let mut pending_mid = mid_epoch;
+    let supervisor_lock: Option<PathBuf> = std::env::var_os("MAYA_SUPERVISOR_LOCK")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
+    let mut last_supervisor_check = Instant::now();
     let mut last_state_save = Instant::now();
     let mut last_heartbeat = Instant::now();
     let mut run_seq_tokens = 0usize;
@@ -2275,9 +2280,19 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 adam.step(params_mut, grads, lr, 0.01);
             }
             steps_since_state += 1;
+            let supervisor_gone = match &supervisor_lock {
+                Some(path) if last_supervisor_check.elapsed().as_secs_f64() >= 1.0 => {
+                    last_supervisor_check = Instant::now();
+                    !lock_is_held(path)
+                }
+                _ => false,
+            };
             let due_steps = state_every > 0 && steps_since_state >= state_every;
             let due_time = state_sec > 0.0 && last_state_save.elapsed().as_secs_f64() >= state_sec;
-            if fracs.is_empty() && step_no < total_steps && (due_steps || due_time) {
+            if fracs.is_empty()
+                && step_no < total_steps
+                && (supervisor_gone || due_steps || due_time)
+            {
                 let prog = EpochProgress {
                     step_no,
                     next_epoch: epoch,
@@ -2305,6 +2320,14 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     st.epoch_step_idx,
                     std::process::id()
                 ));
+            }
+            if supervisor_gone {
+                log.line(&format!(
+                    "[{}] supervisor lock is free; trainer exiting for watcher relaunch (pid {})",
+                    unix_ms(),
+                    std::process::id()
+                ));
+                return 1;
             }
             if last_heartbeat.elapsed().as_secs_f64() >= 60.0 {
                 log.line(&format!(

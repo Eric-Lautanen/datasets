@@ -149,8 +149,13 @@ seconds records both PIDs, supervisor uptime and the age of the last state
 save. If only the child dies, the supervisor logs the exit code and
 restarts it; if the supervisor itself is killed, the last heartbeat bounds
 the disappearance time to one heartbeat interval (30 seconds), and the
-next `supervisor start` line shows the new launch context. Panics in either
-process append a `PANIC` line to their log. A run killed with the whole
+next `supervisor start` line shows the new launch context. A trainer
+launched by the supervisor checks `<out>.supervise.lock` about once per
+second; when the lock disappears it saves the current mid-epoch state
+(when `--held-fracs` is not in use), logs that the supervisor lock is free,
+and exits 1 so the watcher can relaunch the supervisor from that saved
+state without a trainer-lock conflict. Panics in either process append a
+`PANIC` line to their log. A run killed with the whole
 process tree (for example when its launching terminal or job object closes)
 cannot log its own death; the heartbeat stop time bounds it. To keep a run
 alive across a reboot or terminal close, register the supervisor as a logon

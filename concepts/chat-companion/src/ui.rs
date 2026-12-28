@@ -1,8 +1,12 @@
 use crate::avatar;
-use crate::brain::{self, Generator, Model, ModelEntry, StopReason};
+use crate::brain::{self, Model, ModelEntry, StopReason};
 use crate::draw::{self, Canvas, Region};
 use crate::harness;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread;
 
 pub use crate::avatar::Emotion;
 
@@ -244,10 +248,11 @@ pub struct AppState {
     pub tools_open: bool,
     pub picker_scroll: usize,
     pub scroll: usize,
-    pub model: Option<Model>,
+    pub model: Option<Arc<Model>>,
     pub avatar_cache: avatar::Cache,
     chrome: RefCell<Option<Canvas>>,
-    generator: Option<Generator>,
+    stream: Option<Receiver<brain::StreamEvent>>,
+    stream_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl AppState {
@@ -272,7 +277,8 @@ impl AppState {
             model: None,
             avatar_cache: avatar::Cache::default(),
             chrome: RefCell::new(None),
-            generator: None,
+            stream: None,
+            stream_cancel: None,
         };
         state.load_selected();
         state
@@ -293,7 +299,7 @@ impl AppState {
         match Model::load(&entry.path) {
             Ok(model) => {
                 self.model_status = ModelStatus::Loaded(format!("Loaded {}", entry.label));
-                self.model = Some(model);
+                self.model = Some(Arc::new(model));
             }
             Err(error) => {
                 self.model = None;
@@ -340,12 +346,38 @@ impl AppState {
         });
         self.input.clear();
         self.scroll = 0;
+        self.cancel_stream();
         self.base_emotion = Emotion::from_text(&text);
         self.emotion = Emotion::Thinking;
         self.speaking = false;
         self.talk_ticks = 0;
-        if let Some(model) = &self.model {
-            self.generator = Some(model.start(&harness::prompt(&text), brain::MAX_TOKENS));
+        if let Some(model) = self.model.clone() {
+            let (sender, receiver) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let prompt = harness::prompt(&text);
+            self.stream = Some(receiver);
+            self.stream_cancel = Some(cancel);
+            thread::spawn(move || {
+                let Some(mut generator) =
+                    model.start_cancellable(&prompt, brain::MAX_TOKENS, &worker_cancel)
+                else {
+                    return;
+                };
+                loop {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (piece, stopped) = generator.advance(1);
+                    if !piece.is_empty() && sender.send(brain::StreamEvent::Token(piece)).is_err() {
+                        return;
+                    }
+                    if let Some(reason) = stopped {
+                        let _ = sender.send(brain::StreamEvent::Done(reason));
+                        return;
+                    }
+                }
+            });
         } else {
             let answer = brain::fallback();
             self.messages.push(Message {
@@ -359,6 +391,64 @@ impl AppState {
         }
     }
 
+    fn cancel_stream(&mut self) {
+        if let Some(cancel) = self.stream_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.stream = None;
+    }
+
+    fn push_bot_piece(&mut self, piece: &str) {
+        let into_bot = self
+            .messages
+            .last()
+            .map(|message| message.who == Who::Bot)
+            .unwrap_or(false);
+        if into_bot {
+            if let Some(last) = self.messages.last_mut() {
+                last.text.push_str(piece);
+            }
+        } else {
+            self.messages.push(Message {
+                who: Who::Bot,
+                text: piece.to_string(),
+                stop: None,
+            });
+        }
+    }
+
+    fn finish_reply(&mut self, reason: StopReason) {
+        self.stream = None;
+        self.stream_cancel = None;
+        self.speaking = true;
+        self.talk_ticks = 50;
+        let bot_at_end = self
+            .messages
+            .last()
+            .map(|message| message.who == Who::Bot)
+            .unwrap_or(false);
+        if bot_at_end {
+            if let Some(last) = self.messages.last_mut() {
+                last.stop = Some(reason);
+            }
+        } else {
+            self.messages.push(Message {
+                who: Who::Bot,
+                text: String::new(),
+                stop: Some(reason),
+            });
+        }
+        let detected = self
+            .messages
+            .last()
+            .map(|message| Emotion::from_text(&message.text))
+            .unwrap_or(Emotion::Neutral);
+        if detected != Emotion::Neutral {
+            self.base_emotion = detected;
+        }
+        self.emotion = self.base_emotion;
+    }
+
     pub fn reset_chrome(&mut self) {
         *self.chrome.borrow_mut() = None;
     }
@@ -366,7 +456,7 @@ impl AppState {
     pub fn clear(&mut self) {
         self.messages.clear();
         self.input.clear();
-        self.generator = None;
+        self.cancel_stream();
         self.scroll = 0;
         self.speaking = false;
         self.talk_ticks = 0;
@@ -383,39 +473,37 @@ impl AppState {
             .map(|message| message.text.len())
             .unwrap_or(0);
         self.tick = self.tick.wrapping_add(1);
-        if let Some(generator) = self.generator.as_mut() {
-            // A few tokens per tick keep the mouth animation live while
-            // the answer streams into the bubble.
-            let (piece, stopped) = generator.advance(3);
-            if !piece.is_empty() {
-                let streaming_into_bot = self
-                    .messages
-                    .last()
-                    .map(|message| message.who == Who::Bot)
-                    .unwrap_or(false);
-                if streaming_into_bot {
-                    if let Some(last) = self.messages.last_mut() {
-                        last.text.push_str(&piece);
+        if self.stream.is_some() {
+            let mut events = Vec::new();
+            let mut disconnected = false;
+            if let Some(receiver) = &self.stream {
+                loop {
+                    match receiver.try_recv() {
+                        Ok(event) => events.push(event),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
                     }
-                } else {
-                    self.messages.push(Message {
-                        who: Who::Bot,
-                        text: piece,
-                        stop: None,
-                    });
                 }
             }
-            if let Some(reason) = stopped {
-                self.generator = None;
-                self.speaking = true;
-                self.talk_ticks = 50;
-                if let Some(last) = self.messages.last_mut() {
-                    last.stop = Some(reason);
-                    let detected = Emotion::from_text(&last.text);
-                    if detected != Emotion::Neutral {
-                        self.base_emotion = detected;
+            let mut done = None;
+            for event in events {
+                match event {
+                    brain::StreamEvent::Token(piece) => {
+                        if !piece.is_empty() {
+                            self.push_bot_piece(&piece);
+                        }
                     }
+                    brain::StreamEvent::Done(reason) => done = Some(reason),
                 }
+            }
+            if let Some(reason) = done {
+                self.finish_reply(reason);
+            } else if disconnected {
+                self.stream = None;
+                self.stream_cancel = None;
                 self.emotion = self.base_emotion;
             }
         } else if self.talk_ticks > 0 {
@@ -439,7 +527,7 @@ impl AppState {
     }
 
     pub fn is_thinking(&self) -> bool {
-        self.generator.is_some()
+        self.stream.is_some()
     }
 }
 
@@ -1633,6 +1721,60 @@ mod tests {
         state.toggle_tools();
         assert!(state.tools_open);
         assert!(!state.picker_open);
+    }
+
+    #[test]
+    fn tick_streams_pieces_and_finishes_on_done() {
+        let mut state = AppState::new();
+        state.model = None;
+        state.messages.push(Message {
+            who: Who::User,
+            text: "hi".to_string(),
+            stop: None,
+        });
+        let (sender, receiver) = mpsc::channel();
+        state.stream = Some(receiver);
+        state.stream_cancel = Some(Arc::new(AtomicBool::new(false)));
+        state.emotion = Emotion::Thinking;
+        assert!(state.is_thinking());
+        sender
+            .send(brain::StreamEvent::Token("hel".to_string()))
+            .unwrap();
+        sender
+            .send(brain::StreamEvent::Token("lo".to_string()))
+            .unwrap();
+        assert!(state.tick());
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[1].who, Who::Bot);
+        assert_eq!(state.messages[1].text, "hello");
+        assert_eq!(state.messages[1].stop, None);
+        sender
+            .send(brain::StreamEvent::Done(StopReason::Eos))
+            .unwrap();
+        assert!(state.tick());
+        assert_eq!(state.messages[1].stop, Some(StopReason::Eos));
+        assert!(!state.is_thinking());
+        assert!(state.speaking);
+    }
+
+    #[test]
+    fn clear_cancels_the_active_stream() {
+        let mut state = AppState::new();
+        state.model = None;
+        state.input = "hi".to_string();
+        state.send();
+        state.messages.push(Message {
+            who: Who::User,
+            text: "again".to_string(),
+            stop: None,
+        });
+        let (_sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.stream = Some(receiver);
+        state.stream_cancel = Some(Arc::clone(&cancel));
+        state.clear();
+        assert!(!state.is_thinking());
+        assert!(cancel.load(Ordering::Relaxed));
     }
 
     #[test]

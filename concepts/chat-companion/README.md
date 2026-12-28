@@ -45,7 +45,10 @@ short conv and the n-gram table.
 Replies use chat format (`[bos] prompt [sep] answer`), greedy decoding with
 the trainer's repetition penalty (1.15), and a 256-token cap. Each bot bubble
 shows why it stopped: `stopped: EOS` or `stopped: cap 256`. `--ask` prints the
-same reason after the reply.
+same reason after the reply. Prompt prefill and token generation run on a
+worker thread and stream back to the UI, so the window stays responsive while
+the long harness prompt is processed; Clear or a new send cancels the active
+reply.
 
 If no checkpoint loads, the header shows the load error and a reply says
 "No model is loaded."

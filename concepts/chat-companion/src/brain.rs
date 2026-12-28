@@ -2,6 +2,7 @@ use chat_companion::model::{self, Config, GenState, Params};
 use chat_companion::tokenizer::{self, Tokenizer};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TOKENS: usize = 256;
 
@@ -18,6 +19,12 @@ impl StopReason {
             StopReason::Cap => "stopped: cap 256",
         }
     }
+}
+
+#[derive(Debug)]
+pub enum StreamEvent {
+    Token(String),
+    Done(StopReason),
 }
 
 #[derive(Clone)]
@@ -39,15 +46,34 @@ impl Model {
     }
 
     pub fn start(&self, prompt: &str, max_tokens: usize) -> Generator {
+        self.start_cancellable(prompt, max_tokens, &AtomicBool::new(false))
+            .expect("prompt is not cancelled")
+    }
+
+    pub fn start_cancellable(
+        &self,
+        prompt: &str,
+        max_tokens: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Generator> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut state = GenState::new(&self.cfg);
         // Training packs each row as [bos] prompt [sep] answer, so the
         // prompt crosses that same boundary before the first sampled token.
         model::step_token(&self.params, &self.cfg, tokenizer::BOS_ID, &mut state);
         for id in self.tok.encode(prompt) {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             model::step_token(&self.params, &self.cfg, id, &mut state);
         }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let logits = model::step_token(&self.params, &self.cfg, tokenizer::SEP_ID, &mut state);
-        Generator {
+        Some(Generator {
             cfg: self.cfg,
             params: self.params.clone(),
             tok: self.tok.clone(),
@@ -56,7 +82,7 @@ impl Model {
             generated: Vec::new(),
             max_tokens,
             stop: None,
-        }
+        })
     }
 }
 
@@ -252,6 +278,29 @@ mod tests {
         let mut generator = model.start(prompt, max_tokens);
         let (out, _) = generator.advance(max_tokens);
         out
+    }
+
+    #[test]
+    fn cancelled_start_returns_none() {
+        let mut cfg = Config {
+            vocab: 128,
+            d: 8,
+            layers: 2,
+            ffn: 16,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        let tok =
+            Tokenizer::build_from_counts(&tokenizer::atom_counts(&["hello world"]), cfg.vocab);
+        cfg.vocab = tok.len();
+        let model = Model {
+            cfg,
+            params: Params::zeros(&cfg),
+            tok,
+        };
+        let cancel = AtomicBool::new(true);
+        assert!(model.start_cancellable("hello", 16, &cancel).is_none());
     }
 
     #[test]

@@ -52,7 +52,11 @@ cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_ex
   allowed, at most `rules.max_system_chars`). The packer prefixes it with
   the fixed `SYSTEM: ` marker and masks the marker, prompt and following
   separator as context, like the user turns. It is not part of the
-  near-duplicate sketch or heldout component key.
+  near-duplicate sketch or heldout component key. When
+  `rules.system_allowed_categories` is non-empty, `system` is accepted only
+  in those categories; the English lane uses this to keep system prompt
+  rows in the `system_prompts` group, and the Rust lane leaves `system` out
+  of `row_schema` entirely.
 - `category` is the file slug; `id` is `en_<category>_NNNNNN`; `intent`
   must be listed for that category in `categories.json` (this is what
   makes a category tweakable in one place); `difficulty` is exactly

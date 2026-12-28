@@ -1151,8 +1151,10 @@ pub fn validate_row_with_metrics(
     }
 
     // Optional system field: shared context before the turns. Rejected
-    // unless categories.json row_schema enables it. The packer adds the
-    // fixed SYSTEM: marker and masks the whole system prompt (context).
+    // unless categories.json row_schema enables it, and limited to the
+    // declared system prompt categories when a list is configured. The
+    // packer adds the fixed SYSTEM: marker and masks the whole system
+    // prompt (context).
     if let Some(s) = &row.system {
         if !rules.system_enabled {
             err(
@@ -1161,6 +1163,21 @@ pub fn validate_row_with_metrics(
                 &mut errors,
             );
         } else {
+            if !rules.system_allowed_categories.is_empty()
+                && !rules
+                    .system_allowed_categories
+                    .iter()
+                    .any(|category| category == &row.category)
+            {
+                err(
+                    "system_wrong_category",
+                    format!(
+                        "system key belongs in a system prompt category, not {:?}",
+                        row.category
+                    ),
+                    &mut errors,
+                );
+            }
             if s.trim().is_empty() || s != s.trim() {
                 err(
                     "bad_system",
@@ -1214,6 +1231,20 @@ pub fn validate_row_with_metrics(
                 }
             }
         }
+    }
+
+    if rules.system_enabled
+        && row.system.is_none()
+        && rules
+            .system_allowed_categories
+            .iter()
+            .any(|category| category == &row.category)
+    {
+        err(
+            "system_required",
+            format!("category {:?} requires a system prompt", row.category),
+            &mut errors,
+        );
     }
 
     // Optional thinking field: short plain decision line before the
@@ -1916,6 +1947,25 @@ mod tests {
         r.system = Some("this is too long".into());
         let (e6, _w6) = validate_row(&r, Some("greeting"), Some(&cat_def()), &short);
         assert!(e6.iter().any(|i| i.code == "system_too_long"), "{e6:?}");
+        let allowed = Rules {
+            system_enabled: true,
+            system_allowed_categories: vec!["system_prompt_tools".into()],
+            ..Rules::default()
+        };
+        let mut r2 = good_row();
+        r2.system = Some("Be brief.".into());
+        let (e7, _w7) = validate_row(&r2, Some("greeting"), Some(&cat_def()), &allowed);
+        assert!(
+            e7.iter().any(|i| i.code == "system_wrong_category"),
+            "{e7:?}"
+        );
+        r2.category = "system_prompt_tools".into();
+        r2.id = "en_system_prompt_tools_000001".into();
+        let (e8, _w8) = validate_row(&r2, None, None, &allowed);
+        assert!(e8.is_empty(), "{e8:?}");
+        r2.system = None;
+        let (e9, _w9) = validate_row(&r2, None, None, &allowed);
+        assert!(e9.iter().any(|i| i.code == "system_required"), "{e9:?}");
     }
 
     #[test]

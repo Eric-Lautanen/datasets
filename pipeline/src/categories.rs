@@ -37,6 +37,7 @@ pub struct Rules {
     pub min_rows_for_frame_check: i64,
     pub ban_is_frame_default: bool,
     pub system_enabled: bool,
+    pub system_allowed_categories: Vec<String>,
     pub max_system_chars: i64,
     pub thinking_enabled: bool,
     pub thinking_max_words: i64,
@@ -82,6 +83,7 @@ impl Default for Rules {
             min_rows_for_frame_check: 10,
             ban_is_frame_default: false,
             system_enabled: false,
+            system_allowed_categories: Vec::new(),
             max_system_chars: 4000,
             thinking_enabled: false,
             thinking_max_words: 30,
@@ -331,6 +333,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 "batch_max_main_only_share",
                 "ffi_allowed_categories",
                 "ffi_requires_tests",
+                "system_allowed_categories",
                 "min_rows_for_frame_check",
                 "ban_is_frame_default",
                 "max_system_chars",
@@ -570,6 +573,28 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                     _ => err(
                         &mut errors,
                         "rules: code_forbidden_crates must be tokens".into(),
+                    ),
+                }
+            }
+        }
+        // Categories allowed to carry a system prompt. An empty list
+        // leaves the field usable in every category that enables it.
+        if let Some(names) = root
+            .get("rules")
+            .and_then(|r| r.get("system_allowed_categories"))
+            .and_then(Value::as_arr)
+        {
+            for v in names {
+                match v.as_str() {
+                    Some(s)
+                        if is_token(s)
+                            && !rules.system_allowed_categories.iter().any(|c| c == s) =>
+                    {
+                        rules.system_allowed_categories.push(s.to_string())
+                    }
+                    _ => err(
+                        &mut errors,
+                        "rules: system_allowed_categories must be unique tokens".into(),
                     ),
                 }
             }
@@ -859,6 +884,14 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             );
         }
     }
+    for name in &rules.system_allowed_categories {
+        if !categories.iter().any(|c| &c.name == name) {
+            err(
+                &mut errors,
+                format!("rules: system_allowed_categories names unknown category {name:?}"),
+            );
+        }
+    }
 
     if errors.is_empty() {
         Ok(Categories { rules, categories })
@@ -908,7 +941,8 @@ mod tests {
               "rules": {
                 "batch_min_test_share": 0.2,
                 "ffi_requires_tests": true,
-                "ffi_allowed_categories": ["unsafe_foundation", "ui_widget_tree"]
+                "ffi_allowed_categories": ["unsafe_foundation", "ui_widget_tree"],
+                "system_allowed_categories": ["ui_widget_tree"]
               },
               "groups": [{"name": "g1", "weight": 1.0, "description": "d"}],
               "categories": [
@@ -927,6 +961,7 @@ mod tests {
             cats.rules.ffi_allowed_categories,
             vec!["unsafe_foundation", "ui_widget_tree"]
         );
+        assert_eq!(cats.rules.system_allowed_categories, vec!["ui_widget_tree"]);
     }
 
     #[test]
@@ -946,6 +981,26 @@ mod tests {
         assert!(
             errs.iter()
                 .any(|e| e.contains("ffi_allowed_categories names unknown category")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_system_category() {
+        let mut v = fixture();
+        if let Value::Obj(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut() {
+                if k == "rules" {
+                    *val =
+                        crate::json::parse(r#"{"system_allowed_categories": ["not_a_category"]}"#)
+                            .expect("rules parse");
+                }
+            }
+        }
+        let errs = parse(&v).expect_err("must reject");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("system_allowed_categories names unknown category")),
             "{errs:?}"
         );
     }

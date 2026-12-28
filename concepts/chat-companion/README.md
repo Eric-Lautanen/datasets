@@ -14,7 +14,10 @@ the five tool definitions in `src/harness.rs` (`list_files`, `read_file`,
 `search`, `write_file`, `run_command`) with their descriptions and input
 schemas, marks read tools as approved and write tools as needing explicit
 confirmation, and shows the system prompt. The tools are definitions for
-testing only; the app does not execute them yet. Each send uses the trained
+testing only; the app does not execute them yet. A System checkbox next to
+Tools controls whether each send includes the system prompt and tool
+definitions; uncheck it to send only the transcript turns. `--ask` always
+includes the system prompt. Each send uses the trained
 packing format: `[bos] SYSTEM: <system prompt and tools> [sep] <user> [sep]
 <assistant> [sep] ... <user> [sep]` and then generates the reply. The system
 prompt is the first segment; every earlier transcript turn follows as plain
@@ -35,6 +38,7 @@ cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --mood=happy
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --picker
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --tools
+cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --no-system
 cargo run --release --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --bench
 ```
 

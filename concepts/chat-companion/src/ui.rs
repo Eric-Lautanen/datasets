@@ -64,6 +64,7 @@ pub enum Hit {
     Send,
     Clear,
     Tools,
+    System,
     Picker,
     PickerItem(usize),
     PickerUp,
@@ -94,6 +95,7 @@ struct Layout {
     send: Rect,
     clear: Rect,
     tools: Rect,
+    system: Rect,
     picker: Rect,
     right: Rect,
 }
@@ -144,6 +146,12 @@ fn layout(width: i32, height: i32) -> Layout {
         w: 84,
         h: 32,
     };
+    let system = Rect {
+        x: tools.x - 8 - 118,
+        y: tools.y,
+        w: 118,
+        h: tools.h,
+    };
     let input_h = 48;
     let input_y = chat.y + chat.h - 16 - input_h;
     let send_w = 104;
@@ -174,6 +182,7 @@ fn layout(width: i32, height: i32) -> Layout {
         send,
         clear,
         tools,
+        system,
         picker,
         right,
     }
@@ -249,6 +258,7 @@ pub struct AppState {
     model_status: ModelStatus,
     pub picker_open: bool,
     pub tools_open: bool,
+    pub system_prompt: bool,
     pub picker_scroll: usize,
     pub scroll: usize,
     pub model: Option<Arc<Model>>,
@@ -275,6 +285,7 @@ impl AppState {
             model_status: ModelStatus::Missing,
             picker_open: false,
             tools_open: false,
+            system_prompt: true,
             picker_scroll: 0,
             scroll: 0,
             model: None,
@@ -326,6 +337,10 @@ impl AppState {
         }
     }
 
+    pub fn toggle_system(&mut self) {
+        self.system_prompt = !self.system_prompt;
+    }
+
     pub fn move_picker(&mut self, delta: isize) {
         let max = self.models.len().saturating_sub(1) as isize;
         self.picker_scroll = (self.picker_scroll as isize + delta).clamp(0, max) as usize;
@@ -359,7 +374,7 @@ impl AppState {
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = Arc::clone(&cancel);
-            let segments = transcript_segments(&self.messages);
+            let segments = transcript_segments(&self.messages, self.system_prompt);
             self.stream = Some(receiver);
             self.stream_cancel = Some(cancel);
             thread::spawn(move || {
@@ -579,7 +594,7 @@ impl AppState {
     }
 }
 
-fn transcript_segments(messages: &[Message]) -> Vec<String> {
+fn transcript_segments(messages: &[Message], include_system: bool) -> Vec<String> {
     let turns: Vec<harness::Turn> = messages
         .iter()
         .filter(|message| !(message.who == Who::Bot && message.text.is_empty()))
@@ -587,7 +602,7 @@ fn transcript_segments(messages: &[Message]) -> Vec<String> {
             text: message.text.as_str(),
         })
         .collect();
-    harness::chat_segments(&turns)
+    harness::chat_segments_with_system(&turns, include_system)
 }
 
 pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hit {
@@ -624,6 +639,9 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
     }
     if l.tools.contains(x, y) {
         return Hit::Tools;
+    }
+    if l.system.contains(x, y) {
+        return Hit::System;
     }
     if l.picker.contains(x, y) {
         return Hit::Picker;
@@ -1030,7 +1048,7 @@ fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
     // Model status sits between the selector and the Tools button.
     let status = state.model_status.text();
     let sx = l.picker.x + l.picker.w + 14;
-    let room = l.tools.x - 12 - sx;
+    let room = l.system.x - 12 - sx;
     if room > 48 {
         canvas.rounded(sx, mid - 3, 6, 6, 3, state.model_status.tone());
         canvas.fit_text(
@@ -1082,6 +1100,63 @@ fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         l.tools,
         2,
         if tools_active {
+            ACCENT_BLUE
+        } else {
+            draw::MUTED
+        },
+    );
+    let system_hover = state.hover == Hit::System;
+    let system_active = system_hover || state.system_prompt;
+    let system_fill = if state.system_prompt {
+        with_alpha(ACCENT_BLUE, 42)
+    } else if system_hover {
+        draw::rgba(255, 255, 255, 14)
+    } else {
+        draw::rgba(255, 255, 255, 10)
+    };
+    let system_border = if system_active {
+        with_alpha(ACCENT_BLUE, 150)
+    } else {
+        draw::rgba(255, 255, 255, 18)
+    };
+    framed(canvas, l.system, 10, system_border, system_fill);
+    let box_side = 16;
+    let bx = l.system.x + 10;
+    let by = l.system.y + (l.system.h - box_side) / 2;
+    canvas.rounded(
+        bx,
+        by,
+        box_side,
+        box_side,
+        4,
+        if state.system_prompt {
+            ACCENT_BLUE
+        } else {
+            with_alpha(draw::MUTED, 120)
+        },
+    );
+    canvas.rounded(
+        bx + 1,
+        by + 1,
+        box_side - 2,
+        box_side - 2,
+        3,
+        if state.system_prompt {
+            ACCENT_BLUE
+        } else {
+            FIELD
+        },
+    );
+    if state.system_prompt {
+        canvas.line(bx + 4, by + 8, bx + 7, by + 11, 2, draw::BG_TOP);
+        canvas.line(bx + 7, by + 11, bx + 12, by + 5, 2, draw::BG_TOP);
+    }
+    canvas.text(
+        "System",
+        bx + box_side + 8,
+        text_center_y(l.system, 2),
+        2,
+        if system_active {
             ACCENT_BLUE
         } else {
             draw::MUTED
@@ -1775,6 +1850,30 @@ mod tests {
             hit_test(&state, l.picker.x + 10, l.picker.y + 10, width, height),
             Hit::Picker
         );
+        assert_eq!(
+            hit_test(&state, l.system.x + 10, l.system.y + 10, width, height),
+            Hit::System
+        );
+    }
+
+    #[test]
+    fn system_checkbox_toggles_and_renders_both_states() {
+        let mut state = state();
+        let l = layout(WINDOW_WIDTH as i32, WINDOW_HEIGHT as i32);
+        let width = WINDOW_WIDTH as i32;
+        let height = WINDOW_HEIGHT as i32;
+        assert!(state.system_prompt);
+        assert_eq!(
+            hit_test(&state, l.system.x + 10, l.system.y + 10, width, height),
+            Hit::System
+        );
+        state.toggle_system();
+        assert!(!state.system_prompt);
+        let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
+        render(&mut canvas, &state);
+        assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
+        state.toggle_system();
+        assert!(state.system_prompt);
     }
 
     #[test]
@@ -1936,7 +2035,7 @@ mod tests {
                 stop: None,
             },
         ];
-        let segments = transcript_segments(&messages);
+        let segments = transcript_segments(&messages, true);
         assert_eq!(segments.len(), 4);
         assert!(segments[0].starts_with(harness::SYSTEM_MARKER));
         assert_eq!(&segments[1..], &["hi", "hello", "next"]);
@@ -1946,6 +2045,9 @@ mod tests {
             .sum();
         assert_eq!(marker_count, 1);
         assert!(!segments.iter().any(|text| text.contains("private thought")));
+        let without_system = transcript_segments(&messages, false);
+        assert_eq!(without_system, ["hi", "hello", "next"]);
+        assert!(!without_system.iter().any(|text| text.contains("TOOLS (")));
     }
 
     #[test]

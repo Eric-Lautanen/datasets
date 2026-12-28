@@ -36,6 +36,7 @@ fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
         Hit::TitleClose => return Some(TitleAction::Close),
         Hit::Input | Hit::Transcript | Hit::None => {}
         Hit::Tools => state.toggle_tools(),
+        Hit::System => state.toggle_system(),
         Hit::Send => state.send(),
         Hit::Clear => state.clear(),
         Hit::Picker => state.toggle_picker(),
@@ -148,6 +149,10 @@ fn demo(args: &[String]) {
         if argument == "--tools" {
             state.tools_open = true;
             suffix.push_str("-tools");
+        }
+        if argument == "--no-system" {
+            state.system_prompt = false;
+            suffix.push_str("-nosys");
         }
     }
     let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
@@ -298,6 +303,7 @@ fn main() {
         println!("--mood=happy      preview an emotion with --demo");
         println!("--picker          preview the model selector with --demo");
         println!("--tools           preview the tools panel with --demo");
+        println!("--no-system       preview the system prompt checkbox off with --demo");
         println!("--ask TEXT        generate one reply from the selected model and exit");
         println!("--bench           time 120 rendered frames (--cold disables caches)");
         println!("--list-models     list checkpoints found in models/runs");
@@ -380,6 +386,16 @@ mod tests {
         assert!(state.tools_open);
         apply_click(&mut state, Hit::Transcript);
         assert!(!state.tools_open);
+    }
+
+    #[test]
+    fn system_click_toggles_the_system_prompt() {
+        let mut state = AppState::new();
+        assert!(state.system_prompt);
+        assert_eq!(apply_click(&mut state, Hit::System), None);
+        assert!(!state.system_prompt);
+        apply_click(&mut state, Hit::System);
+        assert!(state.system_prompt);
     }
 
     #[test]

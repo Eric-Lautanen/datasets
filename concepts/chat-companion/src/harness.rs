@@ -67,9 +67,17 @@ pub struct Turn<'a> {
 /// turn as plain text. The model inserts [sep] between segments and before
 /// the answer, exactly as training packing does for a row with `system`.
 pub fn chat_segments(turns: &[Turn]) -> Vec<String> {
-    let mut out = Vec::with_capacity(turns.len() + 1);
-    let system = system_prompt();
-    out.push(format!("{SYSTEM_MARKER}{}", system.trim_end()));
+    chat_segments_with_system(turns, true)
+}
+
+/// Same as chat_segments, but the caller can leave out the system segment.
+pub fn chat_segments_with_system(turns: &[Turn], include_system: bool) -> Vec<String> {
+    let extra = usize::from(include_system);
+    let mut out = Vec::with_capacity(turns.len() + extra);
+    if include_system {
+        let system = system_prompt();
+        out.push(format!("{SYSTEM_MARKER}{}", system.trim_end()));
+    }
     for turn in turns {
         out.push(turn.text.trim_end_matches('\n').to_string());
     }
@@ -112,6 +120,16 @@ mod tests {
             .map(|s| s.matches(SYSTEM_MARKER).count())
             .sum();
         assert_eq!(marker_count, 1);
+    }
+
+    #[test]
+    fn chat_segments_can_leave_out_the_system_prompt() {
+        let turns = [Turn { text: "hi" }, Turn { text: "hello" }];
+        let segments = chat_segments_with_system(&turns, false);
+        assert_eq!(segments, ["hi", "hello"]);
+        assert!(!segments
+            .iter()
+            .any(|text| text.contains(SYSTEM_MARKER) || text.contains("TOOLS (")));
     }
 
     #[test]

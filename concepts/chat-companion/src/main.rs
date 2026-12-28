@@ -362,6 +362,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tools_click_toggles_and_escape_closes_the_panel() {
+        let mut state = AppState::new();
+        assert_eq!(apply_click(&mut state, Hit::Tools), None);
+        assert!(state.tools_open);
+        apply_key(&mut state, Key::Escape);
+        assert!(!state.tools_open);
+        apply_click(&mut state, Hit::Tools);
+        assert!(state.tools_open);
+        apply_click(&mut state, Hit::Transcript);
+        assert!(!state.tools_open);
+    }
+
+    #[test]
     fn enter_sends_and_backspace_edits_the_input() {
         let mut state = AppState::new();
         for ch in "hello".chars() {

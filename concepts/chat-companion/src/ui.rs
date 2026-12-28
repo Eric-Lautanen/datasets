@@ -863,10 +863,10 @@ fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         canvas.line(cx - 5, mid - 3, cx, mid + 2, 2, chevron);
         canvas.line(cx, mid + 2, cx + 5, mid - 3, 2, chevron);
     }
-    // Model status sits between the selector and the Clear button.
+    // Model status sits between the selector and the Tools button.
     let status = state.model_status.text();
     let sx = l.picker.x + l.picker.w + 14;
-    let room = l.clear.x - 12 - sx;
+    let room = l.tools.x - 12 - sx;
     if room > 48 {
         canvas.rounded(sx, mid - 3, 6, 6, 3, state.model_status.tone());
         canvas.fit_text(

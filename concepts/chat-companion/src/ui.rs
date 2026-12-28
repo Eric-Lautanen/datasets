@@ -355,7 +355,7 @@ impl AppState {
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = Arc::clone(&cancel);
-            let prompt = harness::prompt(&text);
+            let prompt = transcript_prompt(&self.messages);
             self.stream = Some(receiver);
             self.stream_cancel = Some(cancel);
             thread::spawn(move || {
@@ -529,6 +529,21 @@ impl AppState {
     pub fn is_thinking(&self) -> bool {
         self.stream.is_some()
     }
+}
+
+fn transcript_prompt(messages: &[Message]) -> String {
+    let turns: Vec<harness::Turn> = messages
+        .iter()
+        .filter(|message| !(message.who == Who::Bot && message.text.is_empty()))
+        .map(|message| harness::Turn {
+            role: match message.who {
+                Who::User => harness::Role::User,
+                Who::Bot => harness::Role::Assistant,
+            },
+            text: message.text.as_str(),
+        })
+        .collect();
+    harness::chat_prompt(&turns)
 }
 
 pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hit {
@@ -1755,6 +1770,30 @@ mod tests {
         assert_eq!(state.messages[1].stop, Some(StopReason::Eos));
         assert!(!state.is_thinking());
         assert!(state.speaking);
+    }
+
+    #[test]
+    fn transcript_prompt_includes_all_previous_turns() {
+        let messages = vec![
+            Message {
+                who: Who::User,
+                text: "hi".to_string(),
+                stop: None,
+            },
+            Message {
+                who: Who::Bot,
+                text: "hello".to_string(),
+                stop: Some(StopReason::Eos),
+            },
+            Message {
+                who: Who::User,
+                text: "next".to_string(),
+                stop: None,
+            },
+        ];
+        let prompt = transcript_prompt(&messages);
+        assert!(prompt.contains("USER: hi\nASSISTANT: hello\nUSER: next\nASSISTANT:"));
+        assert_eq!(prompt.matches("SYSTEM: ").count(), 1);
     }
 
     #[test]

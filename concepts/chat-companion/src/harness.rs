@@ -55,8 +55,37 @@ pub fn system_prompt() -> String {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Turn<'a> {
+    pub role: Role,
+    pub text: &'a str,
+}
+
+pub fn chat_prompt(turns: &[Turn]) -> String {
+    let mut out = format!("SYSTEM: {}\n", system_prompt());
+    for turn in turns {
+        match turn.role {
+            Role::User => out.push_str("USER: "),
+            Role::Assistant => out.push_str("ASSISTANT: "),
+        }
+        out.push_str(turn.text.trim_end_matches('\n'));
+        out.push('\n');
+    }
+    out.push_str("ASSISTANT:");
+    out
+}
+
 pub fn prompt(user: &str) -> String {
-    format!("SYSTEM: {}\nUSER: {user}\nASSISTANT:", system_prompt())
+    chat_prompt(&[Turn {
+        role: Role::User,
+        text: user,
+    }])
 }
 
 #[cfg(test)]
@@ -71,6 +100,26 @@ mod tests {
         assert!(text.ends_with("\nASSISTANT:"));
         assert!(text
             .contains("TOOLS (read tools are approved; write tools need explicit confirmation):"));
+    }
+
+    #[test]
+    fn chat_prompt_keeps_all_turns_in_order() {
+        let text = chat_prompt(&[
+            Turn {
+                role: Role::User,
+                text: "hi",
+            },
+            Turn {
+                role: Role::Assistant,
+                text: "hello",
+            },
+            Turn {
+                role: Role::User,
+                text: "next",
+            },
+        ]);
+        assert!(text.contains("USER: hi\nASSISTANT: hello\nUSER: next\nASSISTANT:"));
+        assert_eq!(text.matches("SYSTEM: ").count(), 1);
     }
 
     #[test]

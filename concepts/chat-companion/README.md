@@ -14,9 +14,11 @@ the five tool definitions in `src/harness.rs` (`list_files`, `read_file`,
 `search`, `write_file`, `run_command`) with their descriptions and input
 schemas, marks read tools as approved and write tools as needing explicit
 confirmation, and shows the system prompt. The tools are definitions for
-testing only; the app does not execute them yet. Each send and `--ask` sends
-the prompt as `SYSTEM: <system prompt and tools>`, `USER: <message>`,
-`ASSISTANT:` in chat format, matching the corpus tool and chat-prompt rows.
+testing only; the app does not execute them yet. Each send sends the whole
+transcript as `SYSTEM: <system prompt and tools>` followed by every earlier
+`USER:` and `ASSISTANT:` turn and the new `USER:` turn, ending in `ASSISTANT:`.
+Clear resets the transcript, so the next send starts a new conversation.
+`--ask` sends one user turn in the same format.
 
 Run it from the repository root so the run directory is discoverable:
 
@@ -42,8 +44,10 @@ The checkpoint loader, tokenizer and gated-DeltaNet forward pass come from
 dependency. The app loads TMDL1 through TMDL4 checkpoints, including loops,
 short conv and the n-gram table.
 
-Replies use chat format (`[bos] prompt [sep] answer`), greedy decoding with
-the trainer's repetition penalty (1.15), and a 256-token cap. Each bot bubble
+Replies use chat format (`[bos] prompt [sep] answer`), with every earlier
+transcript turn included in `prompt` until Clear empties the transcript. Decoding
+is greedy with the trainer's repetition penalty (1.15), and a 256-token cap.
+Each bot bubble
 shows why it stopped: `stopped: EOS` or `stopped: cap 256`. `--ask` prints the
 same reason after the reply. Prompt prefill and token generation run on a
 worker thread and stream back to the UI, so the window stays responsive while

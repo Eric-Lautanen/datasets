@@ -61,17 +61,50 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `text` | Plain English prose plus a fenced `rust` block. ASCII only. Max 6000 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
-The optional key `system` is enabled in `row_schema`: one trimmed ASCII
-system prompt (newlines and tabs allowed, up to 4000 characters). Packing
-prefixes it with the fixed `SYSTEM: ` marker and masks the marker, prompt
-and following separator as context, like the user turns. It is not part of
-the near-duplicate sketch or heldout component key.
+The optional key `system` is enabled in `row_schema` (section 2a).
 The optional key `thinking` is enabled in `row_schema`: a short plain
 decision line, 8 to 30 words, one decision or check that changed the
 answer, never narration, never a restatement of the question, never a
 repeat of the assistant text. Use it on about 1 of every 3 rows, more on
 hard and debug rows, none on a plain lookup. It is masked as context
 unless the trainer targets it.
+
+### 2a. System prompt field (optional, enabled in `row_schema`)
+
+Rows that teach instruction-following or tool rules can carry one top-level
+`system` string. It is shared context, not a turn:
+
+```json
+{"id":"rs_corpus_packing_000010","category":"corpus_packing","intent":"how_to",
+ "difficulty":"medium","system":"Use only the tools in the list. Read a tool schema before you call it.",
+ "turns":[{"role":"user","text":"..."},{"role":"assistant","text":"..."}]}
+```
+
+- `turns` still starts with `user`, alternates and ends with `assistant`.
+  Never encode a system message as a turn, and keep the fenced `rust` block
+  in an assistant turn, not in `system`.
+- Value rules: one trimmed ASCII string, 1 to 4000 characters. Newlines and
+tabs are allowed; other control characters and non-ASCII are not. It must
+not contain the banned wire markers (`<|`, `[TICK`, `OBS: {`) or any
+`#[allow]` / `#[expect]` block.
+- Do not include the `SYSTEM: ` marker yourself. The packer adds it once and
+masks the marker, the prompt text and the following separator as context
+(loss mask 0), like the user turns. Only assistant tokens, code tokens and
+final EOS train as targets.
+- Packed layout: `[bos] SYSTEM: <system> [sep] user [sep] (thinking slot)
+  assistant [sep] ... [eos]`. Rows without `system` keep the old layout. The
+  thinking slot stays after the first user separator, not after the system
+  prompt.
+- Write only what the reply can follow: plain rules, tool names, when to call
+a tool, what needs confirmation, and the output shape. JSON schemas and
+field names are plain ASCII text. Do not write a second conversation or
+canned answers, and do not attach one long shared prompt to every row.
+- The `system` text is left out of the near-duplicate sketch and the heldout
+component key, so a shared prompt does not link rows or trip dedup. The turns
+and code blocks themselves must still be unique, compile, and pass every
+gate in this file.
+- Share: use `system` when the row tests instruction-following, tool use,
+or output rules; leave it absent on ordinary rows.
 
 ## 2b. Template and shape law (enforced at append, 2026-12-19)
 

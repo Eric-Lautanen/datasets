@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TOKENS: usize = 256;
+pub const MAX_THINK_TOKENS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
@@ -23,6 +24,7 @@ impl StopReason {
 
 #[derive(Debug)]
 pub enum StreamEvent {
+    Reasoning(String),
     Token(String),
     Done(StopReason),
 }
@@ -58,11 +60,35 @@ impl Model {
         max_tokens: usize,
         cancel: &AtomicBool,
     ) -> Option<Generator> {
+        self.start_impl(segments, max_tokens, 0, cancel)
+    }
+
+    /// Like start_segments_cancellable, but when the vocab has the thinking
+    /// marker it feeds that marker and generates a reasoning segment up to
+    /// [sep], then generates the answer. Matches the packed thinking slot.
+    pub fn start_reasoning_segments_cancellable(
+        &self,
+        segments: &[String],
+        max_tokens: usize,
+        max_think_tokens: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Generator> {
+        self.start_impl(segments, max_tokens, max_think_tokens, cancel)
+    }
+
+    fn start_impl(
+        &self,
+        segments: &[String],
+        max_tokens: usize,
+        max_think_tokens: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Generator> {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        let with_think = max_think_tokens > 0 && self.tok.think_id().is_some();
+        let ids = prefill_ids(&self.tok, segments, with_think);
         let mut state = GenState::new(&self.cfg);
-        let ids = prompt_ids(&self.tok, segments);
         let mut logits = Vec::new();
         for id in ids {
             if cancel.load(Ordering::Relaxed) {
@@ -79,6 +105,12 @@ impl Model {
             generated: Vec::new(),
             max_tokens,
             stop: None,
+            stage: if with_think {
+                Stage::Reasoning
+            } else {
+                Stage::Answer
+            },
+            think_left: if with_think { max_think_tokens } else { 0 },
         })
     }
 }
@@ -95,6 +127,22 @@ fn prompt_ids(tok: &Tokenizer, segments: &[String]) -> Vec<u32> {
     ids
 }
 
+fn prefill_ids(tok: &Tokenizer, segments: &[String], with_think: bool) -> Vec<u32> {
+    let mut ids = prompt_ids(tok, segments);
+    if with_think {
+        if let Some(id) = tok.think_id() {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Reasoning,
+    Answer,
+}
+
 pub struct Generator {
     cfg: Config,
     params: Params,
@@ -104,27 +152,74 @@ pub struct Generator {
     generated: Vec<u32>,
     max_tokens: usize,
     stop: Option<StopReason>,
+    stage: Stage,
+    think_left: usize,
 }
 
 impl Generator {
+    /// One streamed event: reasoning text, answer text, or the final stop.
+    pub fn next_event(&mut self) -> StreamEvent {
+        loop {
+            if let Some(reason) = self.stop {
+                return StreamEvent::Done(reason);
+            }
+            match self.stage {
+                Stage::Reasoning => {
+                    if self.think_left == 0 {
+                        self.finish_reasoning();
+                        continue;
+                    }
+                    let next = self.sample();
+                    if next == tokenizer::EOS_ID {
+                        self.stop = Some(StopReason::Eos);
+                        return StreamEvent::Done(StopReason::Eos);
+                    }
+                    if next == tokenizer::SEP_ID {
+                        self.finish_reasoning();
+                        continue;
+                    }
+                    self.think_left -= 1;
+                    self.generated.push(next);
+                    let piece = self.tok.decode(&[next]);
+                    self.logits = model::step_token(&self.params, &self.cfg, next, &mut self.state);
+                    return StreamEvent::Reasoning(piece);
+                }
+                Stage::Answer => {
+                    if self.generated.len() >= self.max_tokens {
+                        self.stop = Some(StopReason::Cap);
+                        return StreamEvent::Done(StopReason::Cap);
+                    }
+                    let next = self.sample();
+                    if next == tokenizer::EOS_ID {
+                        self.stop = Some(StopReason::Eos);
+                        return StreamEvent::Done(StopReason::Eos);
+                    }
+                    self.generated.push(next);
+                    let piece = self.tok.decode(&[next]);
+                    self.logits = model::step_token(&self.params, &self.cfg, next, &mut self.state);
+                    return StreamEvent::Token(piece);
+                }
+            }
+        }
+    }
+
+    fn finish_reasoning(&mut self) {
+        self.stage = Stage::Answer;
+        self.generated.clear();
+        self.logits =
+            model::step_token(&self.params, &self.cfg, tokenizer::SEP_ID, &mut self.state);
+    }
+
     pub fn advance(&mut self, count: usize) -> (String, Option<StopReason>) {
         let mut out = String::new();
         for _ in 0..count {
+            match self.next_event() {
+                StreamEvent::Reasoning(piece) | StreamEvent::Token(piece) => out.push_str(&piece),
+                StreamEvent::Done(_) => break,
+            }
             if self.stop.is_some() {
                 break;
             }
-            if self.generated.len() >= self.max_tokens {
-                self.stop = Some(StopReason::Cap);
-                break;
-            }
-            let next = self.sample();
-            if next == tokenizer::EOS_ID {
-                self.stop = Some(StopReason::Eos);
-                break;
-            }
-            self.generated.push(next);
-            out.push_str(&self.tok.decode(&[next]));
-            self.logits = model::step_token(&self.params, &self.cfg, next, &mut self.state);
         }
         (out, self.stop)
     }
@@ -350,6 +445,23 @@ mod tests {
     }
 
     #[test]
+    fn prefill_ids_append_think_after_separator() {
+        let tok =
+            Tokenizer::build_from_counts(&tokenizer::atom_counts(&["hello there friend"]), 160);
+        let segments = vec!["hello".to_string(), "there".to_string()];
+        let base = prompt_ids(&tok, &segments);
+        assert_eq!(prefill_ids(&tok, &segments, false), base);
+        let with_think = prefill_ids(&tok, &segments, true);
+        if let Some(think) = tok.think_id() {
+            assert_eq!(with_think.len(), base.len() + 1);
+            assert_eq!(&with_think[..base.len()], &base[..]);
+            assert_eq!(with_think[base.len()], think);
+        } else {
+            assert_eq!(with_think, base);
+        }
+    }
+
+    #[test]
     fn generator_reports_eos_and_cap() {
         let cfg = Config {
             vocab: 128,
@@ -378,6 +490,49 @@ mod tests {
         let (out, reason) = cap.advance(1);
         assert!(out.is_empty());
         assert_eq!(reason, Some(StopReason::Cap));
+    }
+
+    #[test]
+    fn generator_streams_reasoning_then_switches_to_answer() {
+        let tok = Tokenizer::build_from_counts(&tokenizer::atom_counts(&["hello world"]), 128);
+        let cfg = Config {
+            vocab: tok.len(),
+            d: 8,
+            layers: 2,
+            ffn: 16,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        assert!(tok.think_id().is_some());
+        let model = Model {
+            cfg,
+            params: Params::zeros(&cfg),
+            tok,
+        };
+        let word = model.tok.encode("hello")[0];
+        let segments = ["hello".to_string()];
+        let mut generator = model
+            .start_reasoning_segments_cancellable(&segments, 4, 2, &AtomicBool::new(false))
+            .expect("prompt is not cancelled");
+        assert_eq!(generator.stage, Stage::Reasoning);
+        generator.logits = vec![-1.0; generator.cfg.vocab as usize];
+        generator.logits[word as usize] = 10.0;
+        match generator.next_event() {
+            StreamEvent::Reasoning(piece) => {
+                assert_eq!(piece, model.tok.decode(&[word]));
+            }
+            other => panic!("expected reasoning, got {other:?}"),
+        }
+        assert_eq!(generator.think_left, 1);
+        assert_eq!(generator.generated, vec![word]);
+        generator.think_left = 0;
+        match generator.next_event() {
+            StreamEvent::Done(reason) => assert_eq!(reason, StopReason::Eos),
+            other => panic!("expected done, got {other:?}"),
+        }
+        assert_eq!(generator.stage, Stage::Answer);
+        assert!(generator.generated.is_empty());
     }
 
     #[test]

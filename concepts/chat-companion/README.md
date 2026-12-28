@@ -18,7 +18,10 @@ testing only; the app does not execute them yet. Each send uses the trained
 packing format: `[bos] SYSTEM: <system prompt and tools> [sep] <user> [sep]
 <assistant> [sep] ... <user> [sep]` and then generates the reply. The system
 prompt is the first segment; every earlier transcript turn follows as plain
-text, each separated by a `[sep]` token. Clear resets the transcript, so the
+text, each separated by a `[sep]` token. When the vocab has the thinking
+marker, the prompt ends with that marker after the last `[sep]`, matching
+trained rows; the model then writes a reasoning segment up to `[sep]` before
+the reply. Clear resets the transcript, so the
 next send starts a new conversation. `--ask` sends one user turn in the same
 format.
 
@@ -46,12 +49,19 @@ The checkpoint loader, tokenizer and gated-DeltaNet forward pass come from
 dependency. The app loads TMDL1 through TMDL4 checkpoints, including loops,
 short conv and the n-gram table.
 
-Replies use chat format (`[bos] prompt [sep] answer`), with every earlier
-transcript turn included in `prompt` until Clear empties the transcript. Decoding
-is greedy with the trainer's repetition penalty (1.15), and a 256-token cap.
-Each bot bubble
-shows why it stopped: `stopped: EOS` or `stopped: cap 256`. `--ask` prints the
-same reason after the reply. Prompt prefill and token generation run on a
+Replies use chat format: `[bos] prompt [sep]`, then the thinking marker when
+the vocab has one, then a reasoning segment, a `[sep]` and the answer. Every
+earlier transcript turn is included in the prompt until Clear empties the
+transcript. Generation runs in
+two stages: reasoning stops on `[sep]`, EOS or a 64-token cap, then the answer
+starts after a `[sep]` and stops on EOS or a 256-token cap. Decoding is greedy
+with the trainer's repetition penalty (1.15). Reasoning streams into a muted
+`REASONING` inset panel at the top of the bot bubble, above the reply; it is
+not included in later prompt turns or copied text. An empty reasoning segment
+hides the panel. Each bot bubble shows why it stopped: `stopped: EOS` or
+`stopped: cap 256`. `--ask` prints only the answer and the same stop reason.
+Checkpoints trained with `thinking_as_target=false` have an untrained
+reasoning slot, so their reasoning text may be mechanical until retrained. Prompt prefill and token generation run on a
 worker thread and stream back to the UI, so the window stays responsive while
 the long harness prompt is processed; Clear or a new send cancels the active
 reply. The app's dev profile uses optimization so `cargo run --quiet` can

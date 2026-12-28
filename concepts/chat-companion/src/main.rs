@@ -105,21 +105,26 @@ fn demo(args: &[String]) {
     let mut state = AppState::new();
     state.messages.push(Message {
         who: Who::User,
+        reasoning: String::new(),
         text: "Hello, how are you today?".to_string(),
         stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
+        reasoning: String::new(),
         text: "I'm doing well, thanks for asking. What can I help you with?".to_string(),
         stop: Some(brain::StopReason::Eos),
     });
     state.messages.push(Message {
         who: Who::User,
+        reasoning: String::new(),
         text: "Can you explain how a borrow works in Rust?".to_string(),
         stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
+        reasoning: "The user asks what a borrow is. Explain ownership without copying."
+            .to_string(),
         text: "A borrow lets you use a value without taking ownership. The value stays with its owner, and the borrow ends when you are done with it.".to_string(),
         stop: Some(brain::StopReason::Cap),
     });
@@ -161,11 +166,13 @@ fn bench(args: &[String]) {
     let mut state = AppState::new();
     state.messages.push(Message {
         who: Who::User,
+        reasoning: String::new(),
         text: "Can you explain how a borrow works in Rust?".to_string(),
         stop: None,
     });
     state.messages.push(Message {
         who: Who::Bot,
+        reasoning: "The user asks what a borrow is. Explain ownership without copying.".to_string(),
         text: "A borrow lets you use a value without taking ownership.".to_string(),
         stop: None,
     });
@@ -448,6 +455,7 @@ mod tests {
         state.model = None;
         state.messages.push(Message {
             who: Who::Bot,
+            reasoning: "private thought".to_string(),
             text: "last reply".to_string(),
             stop: None,
         });

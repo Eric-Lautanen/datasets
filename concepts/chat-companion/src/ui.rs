@@ -25,6 +25,8 @@ const USER_BUBBLE: u32 = 0xff2563eb;
 const USER_BUBBLE_TOP: u32 = 0xff3b82f6;
 const BOT_BUBBLE: u32 = 0xff15263f;
 const BOT_BORDER: u32 = 0xff203a5c;
+const REASON_BG: u32 = 0xff0b192c;
+const REASON_BORDER: u32 = 0xff263b56;
 const TRACK: u32 = 0xff1a2c46;
 const SUCCESS: u32 = 0xff34d399;
 const PINK: u32 = 0xfff472b6;
@@ -48,6 +50,7 @@ pub enum Who {
 #[derive(Clone)]
 pub struct Message {
     pub who: Who,
+    pub reasoning: String,
     pub text: String,
     pub stop: Option<StopReason>,
 }
@@ -341,6 +344,7 @@ impl AppState {
         }
         self.messages.push(Message {
             who: Who::User,
+            reasoning: String::new(),
             text: text.clone(),
             stop: None,
         });
@@ -359,22 +363,38 @@ impl AppState {
             self.stream = Some(receiver);
             self.stream_cancel = Some(cancel);
             thread::spawn(move || {
-                let Some(mut generator) =
-                    model.start_segments_cancellable(&segments, brain::MAX_TOKENS, &worker_cancel)
-                else {
+                let Some(mut generator) = model.start_reasoning_segments_cancellable(
+                    &segments,
+                    brain::MAX_TOKENS,
+                    brain::MAX_THINK_TOKENS,
+                    &worker_cancel,
+                ) else {
                     return;
                 };
                 loop {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let (piece, stopped) = generator.advance(1);
-                    if !piece.is_empty() && sender.send(brain::StreamEvent::Token(piece)).is_err() {
-                        return;
-                    }
-                    if let Some(reason) = stopped {
-                        let _ = sender.send(brain::StreamEvent::Done(reason));
-                        return;
+                    let event = generator.next_event();
+                    match event {
+                        brain::StreamEvent::Reasoning(piece) => {
+                            if !piece.is_empty()
+                                && sender.send(brain::StreamEvent::Reasoning(piece)).is_err()
+                            {
+                                return;
+                            }
+                        }
+                        brain::StreamEvent::Token(piece) => {
+                            if !piece.is_empty()
+                                && sender.send(brain::StreamEvent::Token(piece)).is_err()
+                            {
+                                return;
+                            }
+                        }
+                        brain::StreamEvent::Done(reason) => {
+                            let _ = sender.send(brain::StreamEvent::Done(reason));
+                            return;
+                        }
                     }
                 }
             });
@@ -382,6 +402,7 @@ impl AppState {
             let answer = brain::fallback();
             self.messages.push(Message {
                 who: Who::Bot,
+                reasoning: String::new(),
                 text: answer,
                 stop: None,
             });
@@ -411,7 +432,28 @@ impl AppState {
         } else {
             self.messages.push(Message {
                 who: Who::Bot,
+                reasoning: String::new(),
                 text: piece.to_string(),
+                stop: None,
+            });
+        }
+    }
+
+    fn push_bot_reasoning(&mut self, piece: &str) {
+        let into_bot = self
+            .messages
+            .last()
+            .map(|message| message.who == Who::Bot)
+            .unwrap_or(false);
+        if into_bot {
+            if let Some(last) = self.messages.last_mut() {
+                last.reasoning.push_str(piece);
+            }
+        } else {
+            self.messages.push(Message {
+                who: Who::Bot,
+                reasoning: piece.to_string(),
+                text: String::new(),
                 stop: None,
             });
         }
@@ -434,6 +476,7 @@ impl AppState {
         } else {
             self.messages.push(Message {
                 who: Who::Bot,
+                reasoning: String::new(),
                 text: String::new(),
                 stop: Some(reason),
             });
@@ -470,7 +513,7 @@ impl AppState {
         let before = self
             .messages
             .last()
-            .map(|message| message.text.len())
+            .map(|message| message.text.len() + message.reasoning.len())
             .unwrap_or(0);
         self.tick = self.tick.wrapping_add(1);
         if self.stream.is_some() {
@@ -491,6 +534,11 @@ impl AppState {
             let mut done = None;
             for event in events {
                 match event {
+                    brain::StreamEvent::Reasoning(piece) => {
+                        if !piece.is_empty() {
+                            self.push_bot_reasoning(&piece);
+                        }
+                    }
                     brain::StreamEvent::Token(piece) => {
                         if !piece.is_empty() {
                             self.push_bot_piece(&piece);
@@ -515,7 +563,7 @@ impl AppState {
         let after = self
             .messages
             .last()
-            .map(|message| message.text.len())
+            .map(|message| message.text.len() + message.reasoning.len())
             .unwrap_or(0);
         was_streaming != self.is_thinking()
             || was_speaking != self.speaking
@@ -692,6 +740,23 @@ fn wrap_code(line: &str, max_width: i32, scale: u32) -> Vec<String> {
         lines.push(current);
     }
     lines
+}
+
+fn wrap_plain(text: &str, max_width: i32, scale: u32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw in text.split('\n') {
+        let line = raw.trim_end_matches('\r');
+        lines.extend(wrap_line(line, max_width, scale));
+    }
+    lines
+}
+
+fn reasoning_panel_height(lines: usize) -> i32 {
+    if lines == 0 {
+        0
+    } else {
+        8 + 14 + 4 + (lines as i32 - 1) * LINE_H + 15 + 8
+    }
 }
 
 fn parse_markdown(text: &str, max_width: i32, scale: u32) -> Vec<BubbleLine> {
@@ -1104,6 +1169,8 @@ fn draw_picker(canvas: &mut Canvas, state: &AppState, l: &Layout) {
 
 struct Bubble {
     who: Who,
+    reasoning: Vec<String>,
+    reasoning_panel_h: i32,
     lines: Vec<BubbleLine>,
     height: i32,
     typing: bool,
@@ -1189,14 +1256,22 @@ fn max_bubble_width(rect: Rect) -> i32 {
 }
 
 fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, bubble_y: i32) {
-    let line_w = bubble
+    let mut line_w = bubble
         .lines
         .iter()
         .map(|line| Canvas::text_width(&line.text, BODY_SCALE))
         .max()
         .unwrap_or(0);
+    for line in &bubble.reasoning {
+        line_w = line_w.max(Canvas::text_width(line, BODY_SCALE));
+    }
     let max_bubble = max_bubble_width(rect);
-    let width = (line_w + 44).min(max_bubble).max(88.min(max_bubble));
+    let min_width = if bubble.reasoning.is_empty() {
+        88.min(max_bubble)
+    } else {
+        150.min(max_bubble)
+    };
+    let width = (line_w + 44).min(max_bubble).max(min_width);
     let x = match bubble.who {
         Who::User => rect.x + rect.w - 14 - width,
         Who::Bot => rect.x + 14,
@@ -1227,8 +1302,43 @@ fn draw_bubble(canvas: &mut Canvas, rect: Rect, bubble: &Bubble, label_y: i32, b
         ),
         Who::Bot => bot_bubble(canvas, shape),
     }
+    let mut answer_y = bubble_y + BUBBLE_TOP;
+    if !bubble.reasoning.is_empty() {
+        let panel = Rect {
+            x: x + 8,
+            y: bubble_y + BUBBLE_TOP,
+            w: width - 16,
+            h: bubble.reasoning_panel_h,
+        };
+        canvas.rounded(panel.x, panel.y, panel.w, panel.h, 8, REASON_BORDER);
+        canvas.rounded(
+            panel.x + 1,
+            panel.y + 1,
+            panel.w - 2,
+            panel.h - 2,
+            7,
+            REASON_BG,
+        );
+        canvas.rounded(panel.x + 1, panel.y + 10, 3, (panel.h - 20).max(4), 1, PINK);
+        let label_y = panel.y + 8;
+        if label_y + 15 > rect.y && label_y < rect.y + rect.h {
+            canvas.text("REASONING", panel.x + 14, label_y, 1, PINK);
+        }
+        let text_x = panel.x + 14;
+        let text_w = panel.w - 26;
+        for (index, line) in bubble.reasoning.iter().enumerate() {
+            let line_y = panel.y + 8 + 14 + 4 + index as i32 * LINE_H;
+            if line_y >= rect.y + 2 && line_y + LINE_H <= rect.y + rect.h {
+                canvas.fit_text(line, text_x, line_y, text_w, BODY_SCALE, draw::MUTED);
+            }
+        }
+        answer_y = panel.y + panel.h;
+        if !bubble.lines.is_empty() {
+            answer_y += 10;
+        }
+    }
     for (index, line) in bubble.lines.iter().enumerate() {
-        let line_y = bubble_y + BUBBLE_TOP + index as i32 * LINE_H;
+        let line_y = answer_y + index as i32 * LINE_H;
         if line_y >= rect.y + 2 && line_y + LINE_H <= rect.y + rect.h {
             let (line_color, line_fill) = match line.kind {
                 LineKind::Text => (draw::TEXT, None),
@@ -1271,10 +1381,35 @@ fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
         .messages
         .iter()
         .map(|message| {
-            let lines = parse_markdown(&message.text, text_max, BODY_SCALE);
-            let height = (lines.len() as i32 - 1) * LINE_H + 41;
+            let has_reasoning = message.who == Who::Bot && !message.reasoning.trim().is_empty();
+            let reasoning = if has_reasoning {
+                wrap_plain(message.reasoning.trim(), text_max, BODY_SCALE)
+            } else {
+                Vec::new()
+            };
+            let reasoning_panel_h = reasoning_panel_height(reasoning.len());
+            let has_answer = !message.text.is_empty();
+            let lines = if has_answer {
+                parse_markdown(&message.text, text_max, BODY_SCALE)
+            } else {
+                Vec::new()
+            };
+            let answer_h = if has_answer {
+                (lines.len() as i32 - 1) * LINE_H + 15
+            } else {
+                0
+            };
+            let height = if has_reasoning {
+                BUBBLE_TOP + reasoning_panel_h + if has_answer { 10 + answer_h } else { 0 } + 13
+            } else if has_answer {
+                BUBBLE_TOP + answer_h + 13
+            } else {
+                41
+            };
             Bubble {
                 who: message.who,
+                reasoning,
+                reasoning_panel_h,
                 lines,
                 height,
                 typing: false,
@@ -1285,6 +1420,8 @@ fn draw_transcript(canvas: &mut Canvas, state: &AppState, rect: Rect) {
     if state.is_thinking() && state.messages.last().map(|m| m.who) == Some(Who::User) {
         bubbles.push(Bubble {
             who: Who::Bot,
+            reasoning: Vec::new(),
+            reasoning_panel_h: 0,
             lines: Vec::new(),
             height: 40,
             typing: true,
@@ -1740,6 +1877,7 @@ mod tests {
         state.model = None;
         state.messages.push(Message {
             who: Who::User,
+            reasoning: String::new(),
             text: "hi".to_string(),
             stop: None,
         });
@@ -1749,6 +1887,13 @@ mod tests {
         state.emotion = Emotion::Thinking;
         assert!(state.is_thinking());
         sender
+            .send(brain::StreamEvent::Reasoning("check the input".to_string()))
+            .unwrap();
+        assert!(state.tick());
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[1].reasoning, "check the input");
+        assert_eq!(state.messages[1].text, "");
+        sender
             .send(brain::StreamEvent::Token("hel".to_string()))
             .unwrap();
         sender
@@ -1757,6 +1902,7 @@ mod tests {
         assert!(state.tick());
         assert_eq!(state.messages.len(), 2);
         assert_eq!(state.messages[1].who, Who::Bot);
+        assert_eq!(state.messages[1].reasoning, "check the input");
         assert_eq!(state.messages[1].text, "hello");
         assert_eq!(state.messages[1].stop, None);
         sender
@@ -1773,16 +1919,19 @@ mod tests {
         let messages = vec![
             Message {
                 who: Who::User,
+                reasoning: String::new(),
                 text: "hi".to_string(),
                 stop: None,
             },
             Message {
                 who: Who::Bot,
+                reasoning: "private thought".to_string(),
                 text: "hello".to_string(),
                 stop: Some(StopReason::Eos),
             },
             Message {
                 who: Who::User,
+                reasoning: String::new(),
                 text: "next".to_string(),
                 stop: None,
             },
@@ -1796,6 +1945,7 @@ mod tests {
             .map(|text| text.matches(harness::SYSTEM_MARKER).count())
             .sum();
         assert_eq!(marker_count, 1);
+        assert!(!segments.iter().any(|text| text.contains("private thought")));
     }
 
     #[test]
@@ -1806,6 +1956,7 @@ mod tests {
         state.send();
         state.messages.push(Message {
             who: Who::User,
+            reasoning: String::new(),
             text: "again".to_string(),
             stop: None,
         });
@@ -1826,16 +1977,19 @@ mod tests {
         assert!(empty.pixels.iter().any(|pixel| *pixel != 0));
         state.messages.push(Message {
             who: Who::User,
+            reasoning: String::new(),
             text: "Hello, how are you today?".to_string(),
             stop: None,
         });
         state.messages.push(Message {
             who: Who::Bot,
+            reasoning: "The user greeted me. Reply warmly and ask what they need.".to_string(),
             text: "I'm doing well. What can I help you with?".to_string(),
             stop: Some(StopReason::Eos),
         });
         state.messages.push(Message {
             who: Who::Bot,
+            reasoning: "Show a short Rust example in a fenced block.".to_string(),
             text: "Example:\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```".to_string(),
             stop: Some(StopReason::Cap),
         });

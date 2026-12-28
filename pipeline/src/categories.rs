@@ -65,7 +65,7 @@ impl Default for Rules {
             dedup_at_append: true,
             shingle_size: 3,
             dedup_scope: "corpus".to_string(),
-            near_dup_similarity: 0.40,
+            near_dup_similarity: 0.39,
             opener_share_ceiling: 0.12,
             zero_overlap_ceiling: 0.15,
             skeleton_similarity: 0.60,

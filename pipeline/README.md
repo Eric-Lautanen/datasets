@@ -104,7 +104,7 @@ default to `models/frozen_held_ids_v1.txt` and `models/eval_suite_v1.json`,
 overridable with `--held-ids` / `--suite`) → FFI law →
 Rust gate → exact-duplicate check → near-duplicate check against the
 whole corpus and the batch (the prefix-filtered inverted index below) (`similarity > rules.near_dup_similarity`,
-0.45 ↔ Jaccard distance ≥ 0.60) → template gates → batch-shape quota.
+0.39 ↔ Jaccard distance ≥ 0.61) → template gates → batch-shape quota.
 Dedup happens here, at append time — never deferred to training. The
 per-row sketches and shingle counts come from the same load that checks
 the corpus (`load_corpus_with_prebuilt`); the near-dup scan cuts shingles

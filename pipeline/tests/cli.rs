@@ -56,7 +56,7 @@ const CATEGORIES: &str = r#"{
   "rules": {
     "assistant_words_min": 8, "assistant_words_max": 30,
     "user_words_max": 40, "max_chars_per_turn": 600, "max_turns": 10,
-    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "near_dup_similarity": 0.39, "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
     "ban_is_frame_default": false
   },
@@ -250,7 +250,7 @@ const CATEGORIES_CODE: &str = r#"{
     "assistant_words_min": 8, "assistant_words_max": 30,
     "user_words_max": 40, "max_chars_per_turn": 2400, "max_turns": 10,
     "dedup_at_append": true, "shingle_size": 3, "dedup_scope": "corpus",
-    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "near_dup_similarity": 0.39, "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
     "ban_is_frame_default": false, "thinking_max_words": 30,
     "code_field": true, "code_check_field": true, "max_code_chars": 2000,
@@ -344,7 +344,7 @@ fn near_dup_gate() {
     write(&english.join("categories.json"), CATEGORIES);
     assert_eq!(run(&dir, &["init"]).0, 0);
     // Row A and a near-copy B (same word stream, one word changed):
-    // shingle similarity is well above the 0.40 gate, so B must be
+    // shingle similarity is well above the 0.39 gate, so B must be
     // rejected as a near duplicate of A, naming A's id. Row C is a
     // different conversation and must land.
     let batch = r#"[
@@ -578,7 +578,7 @@ const CATEGORIES_SMALL: &str = r#"{
   "rules": {
     "assistant_words_min": 8, "assistant_words_max": 30,
     "user_words_max": 40, "max_chars_per_turn": 600, "max_turns": 10,
-    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "near_dup_similarity": 0.39, "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
     "ban_is_frame_default": false
   },
@@ -596,7 +596,7 @@ fn template_skeleton_gate_refuses_a_refilled_frame() {
     write(&english.join("categories.json"), CATEGORIES);
     assert_eq!(run(&dir, &["init"]).0, 0);
     // Same skeleton, different nouns; word-level near-dup is far below
-    // 0.40, so only the skeleton gate can see the template.
+    // 0.39, so only the skeleton gate can see the template.
     let batch = r#"[
       {"intent": "explain", "difficulty": "easy", "turns": [
         {"role": "user", "text": "how do I keep a log clean?"},
@@ -713,7 +713,7 @@ const CATEGORIES_UI: &str = r#"{
     "assistant_words_min": 8, "assistant_words_max": 60,
     "user_words_max": 60, "max_chars_per_turn": 6000, "max_turns": 10,
     "dedup_at_append": true, "shingle_size": 3, "dedup_scope": "corpus",
-    "near_dup_similarity": 0.40, "opener_share_ceiling": 0.12,
+    "near_dup_similarity": 0.39, "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15, "min_rows_for_frame_check": 50,
     "ban_is_frame_default": false, "fence_required": true, "std_only": true,
     "skeleton_similarity": 0.60, "block_skeleton_similarity": 0.80,

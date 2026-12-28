@@ -1,6 +1,7 @@
 use crate::avatar;
 use crate::brain::{self, Generator, Model, ModelEntry, StopReason};
 use crate::draw::{self, Canvas, Region};
+use crate::harness;
 use std::cell::RefCell;
 
 pub use crate::avatar::Emotion;
@@ -55,6 +56,7 @@ pub enum Hit {
     Input,
     Send,
     Clear,
+    Tools,
     Picker,
     PickerItem(usize),
     PickerUp,
@@ -84,6 +86,7 @@ struct Layout {
     input: Rect,
     send: Rect,
     clear: Rect,
+    tools: Rect,
     picker: Rect,
     right: Rect,
 }
@@ -128,6 +131,12 @@ fn layout(width: i32, height: i32) -> Layout {
         w: 84,
         h: 32,
     };
+    let tools = Rect {
+        x: clear.x - 92,
+        y: clear.y,
+        w: 84,
+        h: 32,
+    };
     let input_h = 48;
     let input_y = chat.y + chat.h - 16 - input_h;
     let send_w = 104;
@@ -157,6 +166,7 @@ fn layout(width: i32, height: i32) -> Layout {
         input,
         send,
         clear,
+        tools,
         picker,
         right,
     }
@@ -231,6 +241,7 @@ pub struct AppState {
     pub model_index: usize,
     model_status: ModelStatus,
     pub picker_open: bool,
+    pub tools_open: bool,
     pub picker_scroll: usize,
     pub scroll: usize,
     pub model: Option<Model>,
@@ -255,6 +266,7 @@ impl AppState {
             model_index: 0,
             model_status: ModelStatus::Missing,
             picker_open: false,
+            tools_open: false,
             picker_scroll: 0,
             scroll: 0,
             model: None,
@@ -293,7 +305,15 @@ impl AppState {
     pub fn toggle_picker(&mut self) {
         self.picker_open = !self.picker_open;
         if self.picker_open {
+            self.tools_open = false;
             self.picker_scroll = self.model_index.min(self.models.len().saturating_sub(1));
+        }
+    }
+
+    pub fn toggle_tools(&mut self) {
+        self.tools_open = !self.tools_open;
+        if self.tools_open {
+            self.picker_open = false;
         }
     }
 
@@ -325,7 +345,7 @@ impl AppState {
         self.speaking = false;
         self.talk_ticks = 0;
         if let Some(model) = &self.model {
-            self.generator = Some(model.start(&text, brain::MAX_TOKENS));
+            self.generator = Some(model.start(&harness::prompt(&text), brain::MAX_TOKENS));
         } else {
             let answer = brain::fallback();
             self.messages.push(Message {
@@ -454,6 +474,9 @@ pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hi
     }
     if l.clear.contains(x, y) {
         return Hit::Clear;
+    }
+    if l.tools.contains(x, y) {
+        return Hit::Tools;
     }
     if l.picker.contains(x, y) {
         return Hit::Picker;
@@ -873,6 +896,32 @@ fn draw_header(canvas: &mut Canvas, state: &AppState, l: &Layout) {
         l.clear,
         2,
         if clear_hover { DANGER } else { draw::MUTED },
+    );
+    let tools_hover = state.hover == Hit::Tools;
+    let tools_active = tools_hover || state.tools_open;
+    let tools_fill = if state.tools_open {
+        with_alpha(ACCENT_BLUE, 42)
+    } else if tools_hover {
+        draw::rgba(255, 255, 255, 14)
+    } else {
+        draw::rgba(255, 255, 255, 10)
+    };
+    let tools_border = if tools_active {
+        with_alpha(ACCENT_BLUE, 150)
+    } else {
+        draw::rgba(255, 255, 255, 18)
+    };
+    framed(canvas, l.tools, 10, tools_border, tools_fill);
+    centered_in(
+        canvas,
+        "Tools",
+        l.tools,
+        2,
+        if tools_active {
+            ACCENT_BLUE
+        } else {
+            draw::MUTED
+        },
     );
 }
 
@@ -1320,6 +1369,91 @@ fn draw_right(canvas: &mut Canvas, state: &AppState, l: &Layout) {
     }
 }
 
+fn draw_tools(canvas: &mut Canvas, l: &Layout) {
+    let panel = l.transcript;
+    if panel.w < 240 || panel.h < 160 {
+        return;
+    }
+    canvas.soft_shadow(panel.x, panel.y, panel.w, panel.h, 14);
+    framed_shaded(
+        canvas,
+        panel,
+        14,
+        BOT_BORDER,
+        (draw::rgba(12, 25, 43, 255), draw::rgba(8, 18, 33, 255)),
+    );
+    canvas.set_clip(Some(Region {
+        x0: panel.x.max(0) as usize,
+        y0: panel.y.max(0) as usize,
+        x1: (panel.x + panel.w).max(0) as usize,
+        y1: (panel.y + panel.h).max(0) as usize,
+    }));
+    let x = panel.x + 18;
+    let max_w = panel.w - 36;
+    let bottom = panel.y + panel.h - 14;
+    let mut y = panel.y + 14;
+    canvas.text("TOOLS", x, y, 2, ACCENT);
+    let title_w = Canvas::text_width("TOOLS", 2);
+    canvas.fit_text(
+        "read tools approved, write tools need confirmation",
+        x + title_w + 12,
+        y + 4,
+        max_w - title_w - 12,
+        1,
+        draw::MUTED,
+    );
+    y += 28;
+    for tool in &harness::TOOLS {
+        if y + 21 > bottom {
+            break;
+        }
+        let color = if tool.access == harness::READ {
+            SUCCESS
+        } else {
+            PINK
+        };
+        canvas.text(tool.name, x, y, 2, draw::TEXT);
+        let name_w = Canvas::text_width(tool.name, 2);
+        canvas.text(
+            &format!("[{}]", tool.access),
+            x + name_w + 10,
+            y + 4,
+            1,
+            color,
+        );
+        y += 21;
+        for line in wrap_line(tool.description, max_w, 1) {
+            if y + 14 > bottom {
+                break;
+            }
+            canvas.text(&line, x, y, 1, draw::MUTED);
+            y += 15;
+        }
+        for line in wrap_code(tool.schema, max_w, 1) {
+            if y + 14 > bottom {
+                break;
+            }
+            canvas.text(&line, x, y, 1, draw::CYAN);
+            y += 15;
+        }
+        y += 7;
+    }
+    if y + 18 <= bottom {
+        canvas.rect(x, y, max_w, 1, with_alpha(CARD_BORDER, 170));
+        y += 10;
+        canvas.text("SYSTEM PROMPT", x, y, 1, ACCENT);
+        y += 17;
+        for line in wrap_line(harness::SYSTEM_PROMPT, max_w, 1) {
+            if y + 14 > bottom {
+                break;
+            }
+            canvas.text(&line, x, y, 1, draw::MUTED);
+            y += 15;
+        }
+    }
+    canvas.set_clip(None);
+}
+
 pub fn render(canvas: &mut Canvas, state: &AppState) {
     let width = canvas.width as i32;
     let height = canvas.height as i32;
@@ -1342,6 +1476,9 @@ pub fn render(canvas: &mut Canvas, state: &AppState) {
     draw_title(canvas, state, width);
     draw_header(canvas, state, &l);
     draw_transcript(canvas, state, l.transcript);
+    if state.tools_open {
+        draw_tools(canvas, &l);
+    }
     draw_input(canvas, state, &l);
     draw_right(canvas, state, &l);
     if state.picker_open {
@@ -1473,6 +1610,29 @@ mod tests {
                 .collect::<String>(),
             "    abcdefghij"
         );
+    }
+
+    #[test]
+    fn tools_button_toggles_the_panel_and_hit_test_finds_it() {
+        let mut state = state();
+        let l = layout(WINDOW_WIDTH as i32, WINDOW_HEIGHT as i32);
+        let width = WINDOW_WIDTH as i32;
+        let height = WINDOW_HEIGHT as i32;
+        assert_eq!(
+            hit_test(&state, l.tools.x + 10, l.tools.y + 10, width, height),
+            Hit::Tools
+        );
+        state.toggle_tools();
+        assert!(state.tools_open);
+        let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
+        render(&mut canvas, &state);
+        assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
+        state.toggle_picker();
+        assert!(state.picker_open);
+        assert!(!state.tools_open);
+        state.toggle_tools();
+        assert!(state.tools_open);
+        assert!(!state.picker_open);
     }
 
     #[test]

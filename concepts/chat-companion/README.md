@@ -9,6 +9,15 @@ The figure lives in `src/avatar.rs`, drawn into a transparent sprite and
 scaled onto the stage; its face, brows and mouth follow the mood, and its mouth
 animates while a reply streams.
 
+The header has a Tools button that opens the harness panel. The panel lists
+the five tool definitions in `src/harness.rs` (`list_files`, `read_file`,
+`search`, `write_file`, `run_command`) with their descriptions and input
+schemas, marks read tools as approved and write tools as needing explicit
+confirmation, and shows the system prompt. The tools are definitions for
+testing only; the app does not execute them yet. Each send and `--ask` sends
+the prompt as `SYSTEM: <system prompt and tools>`, `USER: <message>`,
+`ASSISTANT:` in chat format, matching the corpus tool and chat-prompt rows.
+
 Run it from the repository root so the run directory is discoverable:
 
 ```bash
@@ -18,6 +27,7 @@ cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --ask "w
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --mood=happy
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --picker
+cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --tools
 cargo run --release --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --bench
 ```
 

@@ -1,6 +1,7 @@
 mod avatar;
 mod brain;
 mod draw;
+mod harness;
 mod platform;
 mod ui;
 
@@ -26,11 +27,15 @@ fn apply_click(state: &mut AppState, hit: Hit) -> Option<TitleAction> {
     {
         state.picker_open = false;
     }
+    if state.tools_open && hit != Hit::Tools {
+        state.tools_open = false;
+    }
     match hit {
         Hit::TitleMin => return Some(TitleAction::Minimize),
         Hit::TitleMax => return Some(TitleAction::Maximize),
         Hit::TitleClose => return Some(TitleAction::Close),
         Hit::Input | Hit::Transcript | Hit::None => {}
+        Hit::Tools => state.toggle_tools(),
         Hit::Send => state.send(),
         Hit::Clear => state.clear(),
         Hit::Picker => state.toggle_picker(),
@@ -77,6 +82,10 @@ fn apply_key(state: &mut AppState, key: Key) {
             Key::Enter => state.choose_model(state.picker_scroll),
             _ => {}
         }
+        return;
+    }
+    if state.tools_open && key == Key::Escape {
+        state.tools_open = false;
         return;
     }
     match key {
@@ -130,6 +139,10 @@ fn demo(args: &[String]) {
         if argument == "--picker" {
             state.toggle_picker();
             suffix.push_str("-picker");
+        }
+        if argument == "--tools" {
+            state.tools_open = true;
+            suffix.push_str("-tools");
         }
     }
     let mut canvas = Canvas::new(WINDOW_WIDTH as usize, WINDOW_HEIGHT as usize);
@@ -277,6 +290,7 @@ fn main() {
         println!("--demo            render a sample chat to a PNG and exit");
         println!("--mood=happy      preview an emotion with --demo");
         println!("--picker          preview the model selector with --demo");
+        println!("--tools           preview the tools panel with --demo");
         println!("--ask TEXT        generate one reply from the selected model and exit");
         println!("--bench           time 120 rendered frames (--cold disables caches)");
         println!("--list-models     list checkpoints found in models/runs");
@@ -295,7 +309,7 @@ fn main() {
         let state = AppState::new();
         match &state.model {
             Some(model) => {
-                let mut generator = model.start(&prompt, brain::MAX_TOKENS);
+                let mut generator = model.start(&harness::prompt(&prompt), brain::MAX_TOKENS);
                 let reason = loop {
                     let (piece, stopped) = generator.advance(8);
                     print!("{piece}");

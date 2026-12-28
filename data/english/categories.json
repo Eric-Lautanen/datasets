@@ -12,7 +12,7 @@
     "thinking"
   ],
   "default_target_rows": 1000,
-  "notes": "One jsonl file per category, flat in english/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra keys: batch (string), system (string, enabled in row_schema), thinking (string, enabled in row_schema).",
+  "notes": "One jsonl file per category, flat in english/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra keys: batch (string), system (string, only in the system_prompts categories), thinking (string, enabled in row_schema).",
   "rules": {
     "assistant_words_min": 8,
     "assistant_words_max": 110,
@@ -26,6 +26,7 @@
     "opener_share_ceiling": 0.12,
     "zero_overlap_ceiling": 0.15,
     "thinking_max_words": 30,
+    "system_allowed_categories": ["system_prompt_rules", "system_prompt_tools"],
     "min_rows_for_frame_check": 10,
     "ban_is_frame_default": false,
     "skeleton_similarity": 0.60,
@@ -63,6 +64,11 @@
       "name": "data_systems",
       "weight": 1.0,
       "description": "Data, systems and safety: text formats, concurrency, networks, storage, trust."
+    },
+    {
+      "name": "system_prompts",
+      "weight": 1.0,
+      "description": "Rows that carry a system prompt. Kept in their own files and group so the share and targets of system-prompt training can be tuned without touching other English rows."
     }
   ],
   "categories": [
@@ -1699,6 +1705,24 @@
       "target_rows": 1000,
       "description": "Questions about what the assistant is: its name Maya, Project Maya, what it can and cannot do, and how it answers. No parameter counts and no specific programming language.",
       "intents": ["explain", "confirm", "clarify"]
+    },
+    {
+      "name": "system_prompt_rules",
+      "file": "system_prompt_rules.jsonl",
+      "group": "system_prompts",
+      "weight": 1.0,
+      "target_rows": 1000,
+      "description": "Rows whose system prompt sets answer rules: tone, length, output shape, scope, refusals, and when to ask a question. The system prompt must change or constrain the reply.",
+      "intents": ["explain", "confirm", "plan", "check"]
+    },
+    {
+      "name": "system_prompt_tools",
+      "file": "system_prompt_tools.jsonl",
+      "group": "system_prompts",
+      "weight": 1.0,
+      "target_rows": 1000,
+      "description": "Rows whose system prompt defines tools: choosing a tool, building JSON arguments, confirmation rules, refusals, and handling tool results under that prompt.",
+      "intents": ["plan", "explain", "debug", "clarify"]
     }
   ]
 }

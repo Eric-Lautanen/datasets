@@ -61,7 +61,8 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 
 The optional key `batch` (a short string) is allowed for provenance.
 The optional key `thinking` is enabled in `row_schema` (section 6b).
-The optional key `system` is enabled in `row_schema` (section 2a).
+The optional key `system` is allowed only in the two `system_prompts`
+categories (section 2a).
 `code` is enabled only where the lane allows it.
 
 1 to 5 exchanges (2 to 10 turns). Most rows are 1 exchange. Multi turn rows
@@ -77,17 +78,28 @@ Two mechanical rules that cost the most time when they are broken:
   lists the allowed intents per category. A `debug` row in `refactoring`
   fails even when the text is good.
 
-### 2a. System prompt field (optional, enabled in `row_schema`)
+### 2a. System prompt field (only in `system_prompts` categories)
 
-Rows that teach instruction-following or tool rules can carry one top-level
-`system` string. It is shared context, not a turn:
+System prompt rows live only in the `system_prompts` group, in their own
+files: `system_prompt_rules.jsonl` and `system_prompt_tools.jsonl`. No
+other English category may use the `system` key. The group weight and the
+category `target_rows` control how often system prompt rows enter
+training; do not scatter `system` into ordinary files or copy the same
+share rule into other categories.
+
+A system prompt row carries one top-level `system` string. It is shared
+context, not a turn:
 
 ```json
-{"id":"en_tool_calling_000010","category":"tool_calling","intent":"how_to",
+{"id":"en_system_prompt_tools_000010","category":"system_prompt_tools","intent":"plan",
  "difficulty":"medium","system":"Use only the tools in the list. Read a tool schema before you call it.",
  "turns":[{"role":"user","text":"..."},{"role":"assistant","text":"..."}]}
 ```
 
+- Pick `system_prompt_tools` when the `system` prompt defines tools, their
+  rules, JSON arguments, confirmation, or result handling. Pick
+  `system_prompt_rules` when the prompt sets answer rules such as tone,
+  length, output shape, scope, refusal, or asking a question first.
 - `turns` still starts with `user`, alternates and ends with `assistant`.
   Never encode a system message as a turn.
 - Value rules: one trimmed ASCII string, 1 to 4000 characters. Newlines and
@@ -108,8 +120,9 @@ long shared prompt to every row.
 - The `system` text is left out of the near-duplicate sketch and the heldout
 component key, so a shared prompt does not link rows or trip dedup. The turns
 themselves must still be unique and answer the user's nouns.
-- Share: use `system` when the row tests instruction-following, tool use,
-or output rules; leave it absent on ordinary rows.
+- Every row in these two categories must carry `system`. The fixed
+  `SYSTEM: ` boundary and the category target keep the training share
+  explicit and easy to tune.
 
 ## 2b. Template law (enforced at append, 2026-12-19)
 
@@ -465,6 +478,9 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not add a second row that says the same thing in different words.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.
+- Do not put the `system` key outside `system_prompt_rules` or
+  `system_prompt_tools`, and do not write system prompt rows in the Rust
+  lane. The append gate rejects both.
 - Do not refill a category that `next` does not list: it is at or past
   target, and the door will refuse the batch. Delete a staged batch for
   a full category instead of retrying it.

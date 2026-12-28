@@ -68,6 +68,12 @@ training behaviour — omitting `--held-fracs` keeps the old one-point-per-epoch
 output. Every `train` run also tees its stdout to `<out>.log` by default
 (`--log FILE` overrides the path), so epoch, throughput and checkpoint lines
 remain readable after the process exits even when stdout was not redirected.
+Trainer logs also record lifecycle events: a `trainer start` line with PID,
+executable, working directory, arguments and `USERNAME`/`SESSIONNAME`/
+`WT_SESSION`/`TERM_PROGRAM`; a `heartbeat trainer` line every 60 seconds
+with epoch, step, cursor and state age; and timestamped `state saved` lines
+for each mid-epoch and epoch-boundary save. Panics append a `PANIC` line to
+the log before the default hook prints them.
 
 `--loops N` (default 1, range 1..=8) applies the layer block N times with
 shared weights and an independent fast-weight state per pass. Parameters do
@@ -132,8 +138,22 @@ consecutive failures without state progress (default 5). State progress
 resets the failure counter. Exit code 2 (bad flags or config) is never
 retried, and an unreadable state stops the supervisor instead of
 silently starting over from scratch. Supervisor decisions are appended to
-`<out>.supervise.log`. To keep a run alive across a reboot, register the
-supervisor as a logon task, for example with absolute paths:
+`<out>.supervise.log` and synced to disk per line: a `supervisor start`
+line records PID, executable, working directory, arguments and the same
+user/session variables; `trainer started` records the child PID; `trainer
+exited` records PID, status, decimal exit code, `0x` hex exit code (for
+example `0xC000013A` for a console interrupt or `0xC0000005` for an access
+violation) and elapsed seconds; and a `heartbeat supervisor` line every 30
+seconds records both PIDs, supervisor uptime and the age of the last state
+save. If only the child dies, the supervisor logs the exit code and
+restarts it; if the supervisor itself is killed, the last heartbeat is the
+exact disappearance time and the next `supervisor start` line shows the new
+launch context. Panics in either process append a `PANIC` line to their log.
+A run killed with the whole process tree (for example when its launching
+terminal or job object closes) cannot log its own death; the heartbeat
+stop time identifies it. To keep a run alive across a reboot or terminal
+close, register the supervisor as a logon task, for example with absolute
+paths:
 `schtasks /Create /TN "Maya v24 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --auto-resume"`.
 
 `--init` loads the shape from the checkpoint and refuses a `--d`,

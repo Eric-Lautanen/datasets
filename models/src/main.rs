@@ -18,6 +18,8 @@ use prepare::PackedExample;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Tee every trainer stdout line to a log file as well, so a run leaves
@@ -696,19 +698,147 @@ fn filter_supervise_args(args: &[String]) -> Vec<String> {
     out
 }
 
-fn supervise_note(log: &Path, msg: &str) {
-    let ts = std::time::SystemTime::now()
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let line = format!("[{ts}] {msg}");
-    eprintln!("{line}");
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Append one lifecycle line and force it to disk, so a sudden external
+/// termination still leaves the last known state of the process tree.
+fn supervise_append(log: &Path, msg: &str) -> String {
+    let line = format!("[{}] {msg}", unix_ms());
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
     {
         let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+        let _ = f.sync_data();
+    }
+    line
+}
+
+fn supervise_note(log: &Path, msg: &str) {
+    let line = supervise_append(log, msg);
+    eprintln!("{line}");
+}
+
+/// Launcher context: user, console/session and terminal variables show
+/// which shell or agent session owned the process tree.
+fn launch_context() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".to_string());
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".to_string());
+    let args: Vec<String> = std::env::args().collect();
+    let env_var = |k: &str| std::env::var(k).unwrap_or_else(|_| "unset".to_string());
+    format!(
+        "pid={} exe={:?} cwd={:?} args={:?} user={:?} session={:?} wt_session={:?} term={:?}",
+        std::process::id(),
+        exe,
+        cwd,
+        args,
+        env_var("USERNAME"),
+        env_var("SESSIONNAME"),
+        env_var("WT_SESSION"),
+        env_var("TERM_PROGRAM")
+    )
+}
+
+/// Write panics into the lifecycle log before the default hook prints
+/// them, so a crash is not lost when stderr was redirected or closed.
+fn install_panic_hook(log: &Path) {
+    let path = log.to_path_buf();
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "?".to_string());
+        let msg = info.to_string().replace('\n', " | ");
+        let line = format!(
+            "[{}] PANIC pid={} at {loc}: {msg}",
+            unix_ms(),
+            std::process::id()
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+            let _ = f.sync_data();
+        }
+        default(info);
+    }));
+}
+
+/// Background heartbeat for the supervisor log. Each line is synced to
+/// disk; the last heartbeat timestamp marks when the supervisor tree
+/// disappeared, and the state age shows whether the trainer still saves.
+struct HeartbeatGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for HeartbeatGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn start_heartbeat(log: PathBuf, child_pid: Arc<AtomicU64>, state_path: PathBuf) -> HeartbeatGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let started = Instant::now();
+    let handle = std::thread::spawn(move || {
+        let mut waited_ms = 0u64;
+        loop {
+            if stop_thread.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            waited_ms += 250;
+            if waited_ms < 30_000 {
+                continue;
+            }
+            waited_ms = 0;
+            let pid = child_pid.load(Ordering::Relaxed);
+            let trainer = if pid == 0 {
+                "none".to_string()
+            } else {
+                pid.to_string()
+            };
+            let state_age = std::fs::metadata(&state_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (unix_ms().saturating_sub(d.as_millis()) as f64 / 1000.0).max(0.0))
+                .map(|s| format!("{s:.0}"))
+                .unwrap_or_else(|| "none".to_string());
+            let _ = supervise_append(
+                &log,
+                &format!(
+                    "heartbeat supervisor_pid={} trainer_pid={} elapsed_s={:.0} state_saved_age_s={state_age}",
+                    std::process::id(),
+                    trainer,
+                    started.elapsed().as_secs_f64()
+                ),
+            );
+        }
+    });
+    HeartbeatGuard {
+        stop,
+        handle: Some(handle),
     }
 }
 
@@ -809,6 +939,11 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
         }
     };
     let note_path = sibling_path(&out_prefix, ".supervise.log");
+    install_panic_hook(&note_path);
+    supervise_note(
+        &note_path,
+        &format!("supervisor start {}", launch_context()),
+    );
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
@@ -821,6 +956,13 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
     let mut failures = 0usize;
     let mut last_progress: Option<(usize, usize, usize, usize)> = None;
     let mut first = true;
+    let child_pid = Arc::new(AtomicU64::new(0));
+    let mut last_child_pid: u32 = 0;
+    let _heartbeat = start_heartbeat(
+        note_path.clone(),
+        Arc::clone(&child_pid),
+        state_path.clone(),
+    );
     loop {
         if fresh && first {
             match move_state_aside(&state_path) {
@@ -883,16 +1025,45 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
                 fresh && first
             ),
         );
-        let status = cmd.status();
-        first = false;
-        let code = match &status {
-            Ok(s) => s.code(),
+        let attempt_start = Instant::now();
+        let status: Option<std::io::Result<std::process::ExitStatus>> = match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                last_child_pid = pid;
+                child_pid.store(pid as u64, Ordering::Relaxed);
+                supervise_note(&note_path, &format!("trainer started pid={pid}"));
+                let wait = child.wait();
+                child_pid.store(0, Ordering::Relaxed);
+                Some(wait)
+            }
             Err(e) => {
                 supervise_note(&note_path, &format!("cannot launch {}: {e}", exe.display()));
                 None
             }
         };
-        if matches!(&status, Ok(s) if s.success()) {
+        first = false;
+        let code = match &status {
+            Some(Ok(s)) => s.code(),
+            Some(Err(e)) => {
+                supervise_note(&note_path, &format!("waiting for trainer failed: {e}"));
+                None
+            }
+            None => None,
+        };
+        if let Some(Ok(s)) = &status {
+            let hex = match s.code() {
+                Some(c) => format!("0x{:08X}", c as u32),
+                None => "none".to_string(),
+            };
+            supervise_note(
+                &note_path,
+                &format!(
+                    "trainer exited pid={last_child_pid} status={s:?} code={code:?} hex={hex} elapsed_s={:.0}",
+                    attempt_start.elapsed().as_secs_f64()
+                ),
+            );
+        }
+        if matches!(&status, Some(Ok(s)) if s.success()) {
             let complete = model::TrainState::load(&state_path)
                 .map(|st| st.next_epoch >= st.epochs || st.step_no >= st.total_steps)
                 .unwrap_or(false);
@@ -1015,6 +1186,12 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         _ => None,
     };
     let mut log = RunLog::open(&log_path, resume_path.is_some());
+    install_panic_hook(&log_path);
+    log.line(&format!(
+        "[{}] trainer start {}",
+        unix_ms(),
+        launch_context()
+    ));
     if let Some(bak) = &fresh_bak {
         log.line(&format!(
             "fresh run: moved existing state {} to {}",
@@ -1263,6 +1440,11 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                         st.total_steps,
                         out_prefix.display(),
                         st.best_held
+                    ));
+                    log.line(&format!(
+                        "[{}] trainer exit pid={} code=0 (resume complete)",
+                        unix_ms(),
+                        std::process::id()
                     ));
                     return 0;
                 }
@@ -1564,6 +1746,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
     };
     let mut pending_mid = mid_epoch;
     let mut last_state_save = Instant::now();
+    let mut last_heartbeat = Instant::now();
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
     let mut probe_wall = 0.0f64;
@@ -1775,10 +1958,31 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 let st = snapshot_state(cfg, &params, &adam, &rng, &meta, &prog);
                 if let Err(e) = st.save(&state_file) {
                     eprintln!("save state failed: {e}");
+                    log.line(&format!("[{}] ERROR save state failed: {e}", unix_ms()));
                     return 1;
                 }
                 steps_since_state = 0;
                 last_state_save = Instant::now();
+                log.line(&format!(
+                    "[{}] state saved mid-epoch next_epoch {} step {} cursor {} (pid {})",
+                    unix_ms(),
+                    st.next_epoch,
+                    st.step_no,
+                    st.epoch_step_idx,
+                    std::process::id()
+                ));
+            }
+            if last_heartbeat.elapsed().as_secs_f64() >= 60.0 {
+                log.line(&format!(
+                    "[{}] heartbeat trainer pid={} epoch {} step {} cursor {} state_age_s {:.0}",
+                    unix_ms(),
+                    std::process::id(),
+                    epoch + 1,
+                    step_no,
+                    sidx + 1,
+                    last_state_save.elapsed().as_secs_f64()
+                ));
+                last_heartbeat = Instant::now();
             }
         }
         if emit_points {
@@ -1841,9 +2045,17 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         let st = snapshot_state(cfg, &params, &adam, &rng, &meta, &prog);
         if let Err(e) = st.save(&state_file) {
             eprintln!("save state failed: {e}");
+            log.line(&format!("[{}] ERROR save state failed: {e}", unix_ms()));
             return 1;
         }
         last_state_save = Instant::now();
+        log.line(&format!(
+            "[{}] state saved epoch {} step {} (pid {})",
+            unix_ms(),
+            epoch + 1,
+            step_no,
+            std::process::id()
+        ));
         if stop_epoch > 0 && epoch + 1 >= stop_epoch {
             log.line(&format!("stopped after epoch {} (state saved)", epoch + 1));
             break;
@@ -1877,7 +2089,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         }
     }
     let final_path = PathBuf::from(format!("{}_final.bin", out_prefix.display()));
-    match params.save(&cfg, &tok, &final_path) {
+    let code = match params.save(&cfg, &tok, &final_path) {
         Ok(()) => {
             log.line(&format!(
                 "saved {}_final.bin{} (best heldout {:.4})",
@@ -1893,9 +2105,16 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("{e}");
+            log.line(&format!("[{}] ERROR final save failed: {e}", unix_ms()));
             1
         }
-    }
+    };
+    log.line(&format!(
+        "[{}] trainer exit pid={} code={code}",
+        unix_ms(),
+        std::process::id()
+    ));
+    code
 }
 
 #[derive(Debug, Clone)]

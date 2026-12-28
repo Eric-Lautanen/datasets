@@ -136,46 +136,58 @@ the child exits non-zero restarts it with exponential backoff
 (`--retry-delay-sec`, default 2, capped at 60s) up to `--retry-limit`
 consecutive failures without state progress (default 5). State progress
 resets the failure counter. Exit code 2 (bad flags or config) is never
-retried, and an unreadable state stops the supervisor instead of
-silently starting over from scratch. Supervisor decisions are appended to
+retried, exit code 3 means another supervisor holds `<out>.supervise.lock`,
+and an unreadable state stops the supervisor instead of silently starting
+over from scratch. Supervisor decisions are appended to
 `<out>.supervise.log` and synced to disk per line: a `supervisor start`
 line records PID, executable, working directory, arguments and the same
 user/session variables; `trainer started` records the child PID; `trainer
-exited` records PID, status, decimal exit code, `0x` hex exit code (for
-example `0xC000013A` for a console interrupt or `0xC0000005` for an access
+exited` records PID, decimal exit code, `0x` hex exit code (for example
+`0xC000013A` for a console interrupt or `0xC0000005` for an access
 violation) and elapsed seconds; and a `heartbeat supervisor` line every 30
 seconds records both PIDs, supervisor uptime and the age of the last state
 save. If only the child dies, the supervisor logs the exit code and
-restarts it; if the supervisor itself is killed, the last heartbeat is the
-exact disappearance time and the next `supervisor start` line shows the new
-launch context. Panics in either process append a `PANIC` line to their log.
-A run killed with the whole process tree (for example when its launching
-terminal or job object closes) cannot log its own death; the heartbeat
-stop time identifies it. To keep a run alive across a reboot or terminal
-close, register the supervisor as a logon task, for example with absolute
-paths:
+restarts it; if the supervisor itself is killed, the last heartbeat bounds
+the disappearance time to one heartbeat interval (30 seconds), and the
+next `supervisor start` line shows the new launch context. Panics in either
+process append a `PANIC` line to their log. A run killed with the whole
+process tree (for example when its launching terminal or job object closes)
+cannot log its own death; the heartbeat stop time bounds it. To keep a run
+alive across a reboot or terminal close, register the supervisor as a logon
+task, for example with absolute paths:
 `schtasks /Create /TN "Maya v24 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --auto-resume"`.
 
 `model watch` is a second process outside the supervisor tree. It watches
-an existing run's state file and, if the supervisor is gone and the state
-is not complete (`next_epoch >= epochs` or `step_no >= total_steps`), it
-launches the supervisor with `--auto-resume` and the same training flags.
-It holds `<out>.watch.lock` while running, refuses `--fresh` and a missing
-state file, and logs to `<out>.watch.log`: `watcher start`, each `launching
-supervisor` and `supervisor started/exited` line with PIDs, hex exit code
-and elapsed time, a 30-second heartbeat with state-save age, and restart
-decisions. `--watch-sec F` sets the poll and restart delay (default 10s),
-and `--watch-retry-limit N` stops the watcher after N supervisor starts
-without state progress (default 5; progress resets the counter). It exits
-when the run is complete, when the supervisor exits 0 early (for example
-`--stop-epoch`), or when the supervisor rejects its configuration (exit
-2). To survive terminal close and reboot, register the watcher as a logon
-task instead of running it in a terminal, for example with absolute paths:
+an existing run's saved state and launches the supervisor with
+`--auto-resume` and the same training flags when the supervisor is gone
+and the run is not complete. A run is complete only when the state is
+terminal (`next_epoch >= epochs` or `step_no >= total_steps`) and
+`<out>_final.bin` exists; a terminal state whose final checkpoint is
+missing still launches the supervisor once so the trainer can finalize
+`_final.bin` (the same crash window handled on resume). It holds
+`<out>.watch.lock` while running, refuses `--fresh` and a missing state
+file, and logs to `<out>.watch.log`: `watcher start`, each `launching
+supervisor` and `supervisor started/exited` line with PIDs, decimal and hex
+exit code and elapsed time, a 30-second heartbeat with state-save age, and
+restart decisions. `--watch-sec F` sets the poll and restart delay (default
+10s, minimum 0.1s), and `--watch-retry-limit N` stops the watcher after N
+failed supervisor runs without state progress (default 5; progress resets
+the counter). It exits when the run is complete, when the supervisor exits
+0 early with a non-terminal state (for example `--stop-epoch`), or when the
+supervisor rejects its configuration (exit 2). Exit 3 (another supervisor
+holds the lock) is monitored like an already-running supervisor. To survive
+terminal close and reboot, register the watcher as a logon task instead of
+running it in a terminal, for example with absolute paths:
 `schtasks /Create /TN "Maya v24 watcher" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" watch --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --watch-sec 10"`.
-Then start it with `schtasks /Run /TN "Maya v24 watcher"`. The watcher
-and supervisor together cover both layers: trainer crashes are retried by
+Then start it with `schtasks /Run /TN "Maya v24 watcher"`. Plain
+`schtasks /Create` does not set restart-on-failure; to cover loss of the
+watcher process itself, register the task with PowerShell settings such as
+`RestartCount 999`, `RestartInterval` 1 minute and unlimited
+`ExecutionTimeLimit`, as the installed `Maya v24 watcher` task does. The
+watcher and supervisor cover both layers: trainer crashes are retried by
 the supervisor; loss of the supervisor process tree is relaunched by the
-watcher; loss of the watcher itself is covered by the scheduled task.
+watcher; loss of the watcher itself is covered only when the task has
+restart-on-failure settings.
 
 `--init` loads the shape from the checkpoint and refuses a `--d`,
 `--layers`, `--loops`, `--conv-k` or `--ngram-rows` flag that disagrees

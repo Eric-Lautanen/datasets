@@ -965,7 +965,7 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
         Ok(l) => l,
         Err(e) => {
             eprintln!("{e}");
-            return 2;
+            return 3;
         }
     };
     let note_path = sibling_path(&out_prefix, ".supervise.log");
@@ -1090,7 +1090,7 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
             supervise_note(
                 &note_path,
                 &format!(
-                    "trainer exited pid={last_child_pid} status={s:?} code={code:?} hex={hex} elapsed_s={:.0}",
+                    "trainer exited pid={last_child_pid} code={code:?} hex={hex} elapsed_s={:.0}",
                     attempt_start.elapsed().as_secs_f64()
                 ),
             );
@@ -1146,14 +1146,29 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
     }
 }
 
-fn run_is_complete(st: &model::TrainState) -> bool {
+fn state_terminal(st: &model::TrainState) -> bool {
     st.next_epoch >= st.epochs || st.step_no >= st.total_steps
 }
 
-/// True when another process currently holds `<out>.supervise.lock`.
-fn supervisor_lock_busy(out_prefix: &Path) -> bool {
-    let lock_path = sibling_path(out_prefix, ".supervise.lock");
-    acquire_run_lock(&lock_path).is_err()
+/// A run is done only when the state is terminal and `_final.bin` exists;
+/// a terminal state without `_final.bin` still needs the trainer once to
+/// finalize the checkpoint (the same crash window handled on resume).
+fn run_is_complete(st: &model::TrainState, final_path: &Path) -> bool {
+    state_terminal(st) && final_path.is_file()
+}
+
+/// Read-only probe for `<out>.supervise.lock`; does not truncate or write
+/// the lock file. A concurrent supervisor can still win the lock after the
+/// probe, so the supervisor reports lock contention with exit code 3.
+fn lock_is_held(path: &Path) -> bool {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(false)
+        .open(path)
+    {
+        Ok(file) => file.try_lock().is_err(),
+        Err(_) => false,
+    }
 }
 
 /// Watch an existing run: if the supervisor or trainer tree disappears
@@ -1177,9 +1192,9 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
         return 2;
     }
     let watch_sec: f64 = match cli.num("watch-sec", 10.0f64) {
-        Ok(v) if v.is_finite() && v >= 0.0 => v,
+        Ok(v) if v.is_finite() && v >= 0.1 => v,
         Ok(_) => {
-            eprintln!("--watch-sec must be a finite non-negative number");
+            eprintln!("--watch-sec must be at least 0.1 seconds");
             return 2;
         }
         Err(e) => {
@@ -1234,6 +1249,8 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
         }
     };
     let child_args = filter_watch_args(args);
+    let supervise_lock = sibling_path(&out_prefix, ".supervise.lock");
+    let final_path = sibling_path(&out_prefix, "_final.bin");
     let child_pid = Arc::new(AtomicU64::new(0));
     let mut last_child_pid: u32 = 0;
     let _heartbeat = start_heartbeat(
@@ -1260,22 +1277,32 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
                 return 1;
             }
         };
-        if run_is_complete(&st) {
+        if run_is_complete(&st, &final_path) {
             supervise_note(
                 &note_path,
                 &format!(
-                    "run complete: epoch {} of {}, step {} of {}; watcher exit",
-                    st.next_epoch, st.epochs, st.step_no, st.total_steps
+                    "run complete: epoch {} of {}, step {} of {}, checkpoint {} present; watcher exit",
+                    st.next_epoch,
+                    st.epochs,
+                    st.step_no,
+                    st.total_steps,
+                    final_path.display()
                 ),
             );
             return 0;
         }
+        let terminal = state_terminal(&st);
+        let reason = if terminal {
+            "final checkpoint missing"
+        } else {
+            "run incomplete"
+        };
         let progress = state_progress(&st);
         if last_progress.is_some() && last_progress != Some(progress) {
             failures = 0;
         }
         last_progress = Some(progress);
-        if supervisor_lock_busy(&out_prefix) {
+        if lock_is_held(&supervise_lock) {
             if !announced_busy {
                 supervise_note(
                     &note_path,
@@ -1283,7 +1310,7 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
                 );
                 announced_busy = true;
             }
-            std::thread::sleep(Duration::from_secs_f64(watch_sec.max(0.1)));
+            std::thread::sleep(Duration::from_secs_f64(watch_sec));
             continue;
         }
         announced_busy = false;
@@ -1293,7 +1320,7 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
         supervise_note(
             &note_path,
             &format!(
-                "launching supervisor (incomplete: epoch {} of {}, step {} of {})",
+                "launching supervisor ({reason}: epoch {} of {}, step {} of {})",
                 st.next_epoch, st.epochs, st.step_no, st.total_steps
             ),
         );
@@ -1328,7 +1355,7 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
             supervise_note(
                 &note_path,
                 &format!(
-                    "supervisor exited pid={last_child_pid} status={s:?} code={code:?} hex={hex} elapsed_s={:.0}",
+                    "supervisor exited pid={last_child_pid} code={code:?} hex={hex} elapsed_s={:.0}",
                     attempt_start.elapsed().as_secs_f64()
                 ),
             );
@@ -1346,33 +1373,47 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
                 return 1;
             }
         };
-        if run_is_complete(&after) {
+        if run_is_complete(&after, &final_path) {
             supervise_note(
                 &note_path,
                 &format!(
-                    "run complete: epoch {} of {}, step {} of {}; watcher exit",
-                    after.next_epoch, after.epochs, after.step_no, after.total_steps
+                    "run complete: epoch {} of {}, step {} of {}, checkpoint {} present; watcher exit",
+                    after.next_epoch,
+                    after.epochs,
+                    after.step_no,
+                    after.total_steps,
+                    final_path.display()
                 ),
             );
             return 0;
         }
-        if code == Some(0) {
+        let terminal_after = state_terminal(&after);
+        if code == Some(0) && !terminal_after {
             supervise_note(
                 &note_path,
                 "supervisor exited cleanly but the run is not complete (stopped early); watcher exit",
             );
             return 0;
         }
+        if code == Some(0) {
+            supervise_note(
+                &note_path,
+                &format!(
+                    "state is terminal but {} is missing after a clean supervisor exit; treating as failure",
+                    final_path.display()
+                ),
+            );
+        }
+        if code == Some(3) {
+            supervise_note(
+                &note_path,
+                "another supervisor holds the run lock; monitoring",
+            );
+            announced_busy = true;
+            std::thread::sleep(Duration::from_secs_f64(watch_sec));
+            continue;
+        }
         if code == Some(2) {
-            if supervisor_lock_busy(&out_prefix) {
-                supervise_note(
-                    &note_path,
-                    "another supervisor holds the run lock; monitoring",
-                );
-                announced_busy = true;
-                std::thread::sleep(Duration::from_secs_f64(watch_sec.max(0.1)));
-                continue;
-            }
             supervise_note(
                 &note_path,
                 "supervisor rejected the configuration (exit 2); watcher stopping",
@@ -3153,7 +3194,7 @@ fn main() {
 mod tests {
     use super::{
         check_init_flags, check_resume_flags, filter_supervise_args, filter_watch_args, parse_args,
-        parse_fracs, resolve_state_path, Cli, RunLog,
+        parse_fracs, resolve_state_path, run_is_complete, Cli, RunLog,
     };
     use crate::model::{Adam, Config, Params, Rng, TrainState};
 
@@ -3336,6 +3377,54 @@ mod tests {
                 "2"
             ]
         );
+    }
+
+    #[test]
+    fn complete_requires_final_checkpoint() {
+        let cfg = Config {
+            vocab: 8,
+            d: 8,
+            layers: 1,
+            ffn: 32,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        let mut st = TrainState {
+            params: Params::zeros(&cfg),
+            adam: Adam::new(&cfg),
+            rng: Rng::new(1),
+            cfg,
+            step_no: 5,
+            next_epoch: 1,
+            total_steps: 20,
+            warmup: 1,
+            best_held: 1.8604,
+            lr_peak: 0.003,
+            seed: 1,
+            bsz: 8,
+            epochs: 3,
+            max_steps: 0,
+            data_tag: 0,
+            workers: 8,
+            epoch_step_idx: 0,
+            epoch_start_step: 0,
+            epoch_loss_sum: 0.0,
+            epoch_tokens: 0,
+            epoch_seq_tokens: 0,
+            last_lr: 0.003,
+            epoch_rng: Rng::new(1),
+        };
+        let dir = std::env::temp_dir().join(format!("tiny-model-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let final_path = dir.join("model_final.bin");
+        st.next_epoch = st.epochs;
+        assert!(!run_is_complete(&st, &final_path));
+        std::fs::write(&final_path, b"x").expect("write final");
+        assert!(run_is_complete(&st, &final_path));
+        st.next_epoch = 1;
+        assert!(!run_is_complete(&st, &final_path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

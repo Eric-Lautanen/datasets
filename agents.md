@@ -235,6 +235,24 @@ door enforces.
 - Data is the binding constraint at this scale. Shape, schedule, and
   arch iterations only spend what the corpus earns.
 
+### Dedup threshold notes (generic, 2026-12-28)
+
+- Hold the corpus size fixed when sweeping a dedup threshold: backfill
+  removed rows, or corpus size confounds the threshold effect.
+- On a 1,000-row single-topic chat set with whole-conversation word-set
+  Jaccard (reject if >= T against any kept row), dev cross-entropy was
+  best near the middle, T = 0.35, across three seeds. Low T is
+  infeasible when all rows share topic words; high T keeps near-copies.
+- Collapse duplicate corpora: several thresholds select the same rows.
+  Report each unique corpus once.
+- Small models can score 0 exact-match at every threshold. Then heldout
+  cross-entropy is the selection signal; report the 0 and do not call
+  loss gains generalization.
+- Screen backfill rows against frozen dev/test questions (word-set
+  Jaccard plus content-word 3-grams) so dedup does not leak eval data.
+- Keep an oversized hand-written pool so low thresholds can be tested,
+  or report infeasible honestly.
+
 ## Ratios (measured priors, not law)
 
 Update the numbers as the corpus grows; the shape of the rule is what we

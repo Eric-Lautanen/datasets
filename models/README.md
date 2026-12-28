@@ -71,8 +71,13 @@ remain readable after the process exits even when stdout was not redirected.
 Trainer logs also record lifecycle events: a `trainer start` line with PID,
 executable, working directory, arguments and `USERNAME`/`SESSIONNAME`/
 `WT_SESSION`/`TERM_PROGRAM`; a `heartbeat trainer` line every 60 seconds
-with epoch, step, cursor and state age; and timestamped `state saved` lines
-for each mid-epoch and epoch-boundary save. Panics append a `PANIC` line to
+with full run stats (`epoch/epochs`, `step/total_steps`, cursor, current
+`epoch_loss`, last completed `last_train_loss`/`last_heldout_macro`/
+`last_heldout_tok`/`last_lr`, `best_held`, current `lr`, `epoch_tokens`,
+`epoch_seq_tokens`, `run_seq_tokens`, `run_target_tokens`,
+`tokens_per_sec`, `workers`, `bsz`, `seed`, `d`, `layers`, `vocab`, `params`
+and `state_age_s`); and timestamped `state saved` lines for each mid-epoch
+and epoch-boundary save. Panics append a `PANIC` line to
 the log before the default hook prints them.
 
 `--loops N` (default 1, range 1..=8) applies the layer block N times with
@@ -145,8 +150,8 @@ user/session variables; `trainer started` records the child PID; `trainer
 exited` records PID, decimal exit code, `0x` hex exit code (for example
 `0xC000013A` for a console interrupt or `0xC0000005` for an access
 violation) and elapsed seconds; and a `heartbeat supervisor` line every 30
-seconds records both PIDs, supervisor uptime and the age of the last state
-save. If only the child dies, the supervisor logs the exit code and
+seconds records both PIDs, supervisor uptime, the age of the last state save,
+and the same full run stats read from the latest state and run log. If only the child dies, the supervisor logs the exit code and
 restarts it; if the supervisor itself is killed, the last heartbeat bounds
 the disappearance time to one heartbeat interval (30 seconds), and the
 next `supervisor start` line shows the new launch context. A trainer
@@ -173,8 +178,8 @@ missing still launches the supervisor once so the trainer can finalize
 `<out>.watch.lock` while running, refuses `--fresh` and a missing state
 file, and logs to `<out>.watch.log`: `watcher start`, each `launching
 supervisor` and `supervisor started/exited` line with PIDs, decimal and hex
-exit code and elapsed time, a 30-second heartbeat with state-save age, and
-restart decisions. `--watch-sec F` sets the poll and restart delay (default
+exit code and elapsed time, a 30-second heartbeat with state-save age and
+the same full run stats, and restart decisions. `--watch-sec F` sets the poll and restart delay (default
 10s, minimum 0.1s), and `--watch-retry-limit N` stops the watcher after N
 failed supervisor runs without state progress (default 5; progress resets
 the counter). It exits when the run is complete, when the supervisor exits

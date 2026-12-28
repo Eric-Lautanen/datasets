@@ -824,6 +824,7 @@ fn start_heartbeat(
     log: PathBuf,
     child_pid: Arc<AtomicU64>,
     state_path: PathBuf,
+    run_log: PathBuf,
     actor: &'static str,
     child_name: &'static str,
 ) -> HeartbeatGuard {
@@ -855,10 +856,14 @@ fn start_heartbeat(
                 .map(|d| (unix_ms().saturating_sub(d.as_millis()) as f64 / 1000.0).max(0.0))
                 .map(|s| format!("{s:.0}"))
                 .unwrap_or_else(|| "none".to_string());
+            let stats = match model::TrainState::load(&state_path) {
+                Ok(st) => state_stats_fields(&st, log_last_epoch_stats(&run_log).as_ref()),
+                Err(_) => "state_stats unavailable".to_string(),
+            };
             let _ = supervise_append(
                 &log,
                 &format!(
-                    "heartbeat {actor}_pid={} {child_name}_pid={} elapsed_s={:.0} state_saved_age_s={state_age}",
+                    "heartbeat {actor}_pid={} {child_name}_pid={} elapsed_s={:.0} state_saved_age_s={state_age} {stats}",
                     std::process::id(),
                     trainer,
                     started.elapsed().as_secs_f64()
@@ -876,20 +881,103 @@ fn state_progress(st: &model::TrainState) -> (usize, usize, usize, usize) {
     (st.next_epoch, st.epoch_step_idx, st.step_no, st.epochs)
 }
 
-/// Last completed epoch number in a trainer run log, if any.
-fn log_last_epoch(path: &Path) -> Option<usize> {
+#[derive(Clone, Copy)]
+struct LogEpochStats {
+    epoch: usize,
+    train_loss: f32,
+    heldout_macro: f32,
+    heldout_tok: f32,
+    lr: f32,
+}
+
+fn parse_epoch_line(line: &str) -> Option<LogEpochStats> {
+    let mut toks = line.split_whitespace();
+    if toks.next()? != "epoch" {
+        return None;
+    }
+    let epoch = toks.next()?.parse::<usize>().ok()?;
+    let mut train_loss = None;
+    let mut heldout_macro = None;
+    let mut heldout_tok = None;
+    let mut lr = None;
+    while let Some(key) = toks.next() {
+        let val = toks.next()?;
+        match key {
+            "train_loss" => train_loss = val.parse::<f32>().ok(),
+            "heldout_macro" => heldout_macro = val.parse::<f32>().ok(),
+            "heldout_tok" => heldout_tok = val.parse::<f32>().ok(),
+            "lr" => lr = val.parse::<f32>().ok(),
+            _ => {}
+        }
+    }
+    Some(LogEpochStats {
+        epoch,
+        train_loss: train_loss?,
+        heldout_macro: heldout_macro?,
+        heldout_tok: heldout_tok?,
+        lr: lr?,
+    })
+}
+
+fn log_last_epoch_stats(path: &Path) -> Option<LogEpochStats> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut last = None;
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("epoch ") {
-            if let Some(tok) = rest.split_whitespace().next() {
-                if let Ok(n) = tok.parse::<usize>() {
-                    last = Some(n);
-                }
-            }
+        if let Some(stats) = parse_epoch_line(line) {
+            last = Some(stats);
         }
     }
     last
+}
+
+/// Last completed epoch number in a trainer run log, if any.
+fn log_last_epoch(path: &Path) -> Option<usize> {
+    log_last_epoch_stats(path).map(|s| s.epoch)
+}
+
+fn last_epoch_fields(last: Option<&LogEpochStats>) -> (String, String, String, String) {
+    match last {
+        Some(s) => (
+            format!("{:.4}", s.train_loss),
+            format!("{:.4}", s.heldout_macro),
+            format!("{:.4}", s.heldout_tok),
+            format!("{:.6}", s.lr),
+        ),
+        None => (
+            "none".to_string(),
+            "none".to_string(),
+            "none".to_string(),
+            "none".to_string(),
+        ),
+    }
+}
+
+fn state_stats_fields(st: &model::TrainState, last: Option<&LogEpochStats>) -> String {
+    let display_epoch = st.next_epoch + usize::from(st.epoch_step_idx > 0);
+    let epoch_loss = if st.epoch_tokens > 0 {
+        format!("{:.4}", st.epoch_loss_sum / st.epoch_tokens as f32)
+    } else {
+        "none".to_string()
+    };
+    let (last_tl, last_hm, last_ht, last_lr) = last_epoch_fields(last);
+    format!(
+        "epoch {display_epoch}/{} step {}/{} cursor {} epoch_loss {epoch_loss} last_train_loss {last_tl} last_heldout_macro {last_hm} last_heldout_tok {last_ht} last_lr {last_lr} best_held {:.4} lr {:.6} epoch_tokens {} epoch_seq_tokens {} workers {} bsz {} seed {} d {} layers {} vocab {} params {}",
+        st.epochs,
+        st.step_no,
+        st.total_steps,
+        st.epoch_step_idx,
+        st.best_held,
+        st.last_lr,
+        st.epoch_tokens,
+        st.epoch_seq_tokens,
+        st.workers,
+        st.bsz,
+        st.seed,
+        st.cfg.d,
+        st.cfg.layers,
+        st.cfg.vocab,
+        st.params.count()
+    )
 }
 
 fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
@@ -988,10 +1076,15 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
     let mut first = true;
     let child_pid = Arc::new(AtomicU64::new(0));
     let mut last_child_pid: u32 = 0;
+    let run_log = cli
+        .get("log")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}.log", out_prefix.display())));
     let _heartbeat = start_heartbeat(
         note_path.clone(),
         Arc::clone(&child_pid),
         state_path.clone(),
+        run_log,
         "supervisor",
         "trainer",
     );
@@ -1254,10 +1347,15 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
     let final_path = sibling_path(&out_prefix, "_final.bin");
     let child_pid = Arc::new(AtomicU64::new(0));
     let mut last_child_pid: u32 = 0;
+    let run_log = cli
+        .get("log")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}.log", out_prefix.display())));
     let _heartbeat = start_heartbeat(
         note_path.clone(),
         Arc::clone(&child_pid),
         state_path.clone(),
+        run_log,
         "watcher",
         "supervisor",
     );
@@ -1522,6 +1620,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
     };
     let mut log = RunLog::open(&log_path, resume_path.is_some());
     install_panic_hook(&log_path);
+    let mut last_epoch_stats: Option<LogEpochStats> = log_last_epoch_stats(&log_path);
     log.line(&format!(
         "[{}] trainer start {}",
         unix_ms(),
@@ -2330,13 +2429,39 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 return 1;
             }
             if last_heartbeat.elapsed().as_secs_f64() >= 60.0 {
+                let epoch_loss_now = if epoch_tokens > 0 {
+                    format!("{:.4}", epoch_loss / epoch_tokens as f32)
+                } else {
+                    "none".to_string()
+                };
+                let (ltl, lhm, lht, llr) = last_epoch_fields(last_epoch_stats.as_ref());
+                let total_seq_seen = run_seq_tokens + epoch_seq_tokens;
+                let total_target_seen = run_target_tokens + epoch_tokens;
+                let elapsed = run_start.elapsed().as_secs_f64().max(1e-9);
+                let tokens_per_sec = total_seq_seen as f64 / elapsed;
                 log.line(&format!(
-                    "[{}] heartbeat trainer pid={} epoch {} step {} cursor {} state_age_s {:.0}",
+                    "[{}] heartbeat trainer pid={} epoch {}/{} step {}/{} cursor {} epoch_loss {epoch_loss_now} last_train_loss {ltl} last_heldout_macro {lhm} last_heldout_tok {lht} last_lr {llr} best_held {:.4} lr {:.6} epoch_tokens {} epoch_seq_tokens {} run_seq_tokens {} run_target_tokens {} tokens_per_sec {:.1} workers {} bsz {} seed {} d {} layers {} vocab {} params {} state_age_s {:.0}",
                     unix_ms(),
                     std::process::id(),
                     epoch + 1,
+                    epochs,
                     step_no,
+                    total_steps,
                     sidx + 1,
+                    best_held,
+                    last_lr,
+                    epoch_tokens,
+                    epoch_seq_tokens,
+                    total_seq_seen,
+                    total_target_seen,
+                    tokens_per_sec,
+                    workers,
+                    bsz,
+                    seed,
+                    cfg.d,
+                    cfg.layers,
+                    cfg.vocab,
+                    params.count(),
                     last_state_save.elapsed().as_secs_f64()
                 ));
                 last_heartbeat = Instant::now();
@@ -2379,6 +2504,13 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
             held_tok,
             last_lr
         ));
+        last_epoch_stats = Some(LogEpochStats {
+            epoch: epoch + 1,
+            train_loss,
+            heldout_macro: held_loss,
+            heldout_tok: held_tok,
+            lr: last_lr,
+        });
         if held_loss.is_finite() && held_loss < best_held {
             best_held = held_loss;
             meta.best_held = best_held;
@@ -3217,7 +3349,7 @@ fn main() {
 mod tests {
     use super::{
         check_init_flags, check_resume_flags, filter_supervise_args, filter_watch_args, parse_args,
-        parse_fracs, resolve_state_path, run_is_complete, Cli, RunLog,
+        parse_epoch_line, parse_fracs, resolve_state_path, run_is_complete, Cli, RunLog,
     };
     use crate::model::{Adam, Config, Params, Rng, TrainState};
 
@@ -3448,6 +3580,18 @@ mod tests {
         st.next_epoch = 1;
         assert!(!run_is_complete(&st, &final_path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_epoch_log_stats() {
+        let line = "epoch 7 train_loss 1.2345 heldout_macro 2.3456 heldout_tok 1.5678 lr 0.002500";
+        let stats = parse_epoch_line(line).expect("epoch line");
+        assert_eq!(stats.epoch, 7);
+        assert!((stats.train_loss - 1.2345).abs() < 1e-6);
+        assert!((stats.heldout_macro - 2.3456).abs() < 1e-6);
+        assert!((stats.heldout_tok - 1.5678).abs() < 1e-6);
+        assert!((stats.lr - 0.0025).abs() < 1e-9);
+        assert!(parse_epoch_line("heartbeat trainer pid=1").is_none());
     }
 
     #[test]

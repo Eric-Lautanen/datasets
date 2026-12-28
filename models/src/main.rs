@@ -857,7 +857,11 @@ fn start_heartbeat(
                 .map(|s| format!("{s:.0}"))
                 .unwrap_or_else(|| "none".to_string());
             let stats = match model::TrainState::load(&state_path) {
-                Ok(st) => state_stats_fields(&st, log_last_epoch_stats(&run_log).as_ref()),
+                Ok(st) => state_stats_fields(
+                    &st,
+                    log_last_epoch_stats(&run_log).as_ref(),
+                    log_last_trainer_live(&run_log).as_ref(),
+                ),
                 Err(_) => "state_stats unavailable".to_string(),
             };
             let _ = supervise_append(
@@ -930,6 +934,52 @@ fn log_last_epoch_stats(path: &Path) -> Option<LogEpochStats> {
     last
 }
 
+/// Live loss values from the newest trainer heartbeat in the run log,
+/// so supervisor and watcher heartbeats move between state saves.
+#[derive(Clone, Copy)]
+struct TrainerLive {
+    epoch_loss: f32,
+    last_batch_loss: f32,
+    interval_loss: f32,
+    lr: f32,
+}
+
+fn parse_trainer_heartbeat(line: &str) -> Option<TrainerLive> {
+    let mut toks = line.split_whitespace();
+    if toks.next()? != "heartbeat" || toks.next()? != "trainer" {
+        return None;
+    }
+    let mut epoch_loss = None;
+    let mut last_batch_loss = None;
+    let mut interval_loss = None;
+    let mut lr = None;
+    let toks: Vec<&str> = toks.collect();
+    for pair in toks.windows(2) {
+        let val = pair[1];
+        match pair[0] {
+            "epoch_loss" => epoch_loss = val.parse::<f32>().ok(),
+            "last_batch_loss" => last_batch_loss = val.parse::<f32>().ok(),
+            "interval_loss" => interval_loss = val.parse::<f32>().ok(),
+            "lr" => lr = val.parse::<f32>().ok(),
+            _ => {}
+        }
+    }
+    Some(TrainerLive {
+        epoch_loss: epoch_loss?,
+        last_batch_loss: last_batch_loss?,
+        interval_loss: interval_loss?,
+        lr: lr?,
+    })
+}
+
+fn log_last_trainer_live(path: &Path) -> Option<TrainerLive> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().rev().find_map(|line| {
+        let body = line.split_once("] ").map(|(_, b)| b).unwrap_or(line);
+        parse_trainer_heartbeat(body)
+    })
+}
+
 /// Last completed epoch number in a trainer run log, if any.
 fn log_last_epoch(path: &Path) -> Option<usize> {
     log_last_epoch_stats(path).map(|s| s.epoch)
@@ -952,22 +1002,35 @@ fn last_epoch_fields(last: Option<&LogEpochStats>) -> (String, String, String, S
     }
 }
 
-fn state_stats_fields(st: &model::TrainState, last: Option<&LogEpochStats>) -> String {
+fn state_stats_fields(
+    st: &model::TrainState,
+    last: Option<&LogEpochStats>,
+    live: Option<&TrainerLive>,
+) -> String {
     let display_epoch = st.next_epoch + usize::from(st.epoch_step_idx > 0);
-    let epoch_loss = if st.epoch_tokens > 0 {
-        format!("{:.4}", st.epoch_loss_sum / st.epoch_tokens as f32)
-    } else {
-        "none".to_string()
+    let epoch_loss = match live {
+        Some(l) => format!("{:.4}", l.epoch_loss),
+        None if st.epoch_tokens > 0 => {
+            format!("{:.4}", st.epoch_loss_sum / st.epoch_tokens as f32)
+        }
+        None => "none".to_string(),
     };
+    let (last_batch, interval) = match live {
+        Some(l) => (
+            format!("{:.4}", l.last_batch_loss),
+            format!("{:.4}", l.interval_loss),
+        ),
+        None => ("none".to_string(), "none".to_string()),
+    };
+    let lr = live.map(|l| l.lr).unwrap_or(st.last_lr);
     let (last_tl, last_hm, last_ht, last_lr) = last_epoch_fields(last);
     format!(
-        "epoch {display_epoch}/{} step {}/{} cursor {} epoch_loss {epoch_loss} last_train_loss {last_tl} last_heldout_macro {last_hm} last_heldout_tok {last_ht} last_lr {last_lr} best_held {:.4} lr {:.6} epoch_tokens {} epoch_seq_tokens {} workers {} bsz {} seed {} d {} layers {} vocab {} params {}",
+        "epoch {display_epoch}/{} step {}/{} cursor {} epoch_loss {epoch_loss} last_batch_loss {last_batch} interval_loss {interval} last_train_loss {last_tl} last_heldout_macro {last_hm} last_heldout_tok {last_ht} last_lr {last_lr} best_held {:.4} lr {lr:.6} epoch_tokens {} epoch_seq_tokens {} workers {} bsz {} seed {} d {} layers {} vocab {} params {}",
         st.epochs,
         st.step_no,
         st.total_steps,
         st.epoch_step_idx,
         st.best_held,
-        st.last_lr,
         st.epoch_tokens,
         st.epoch_seq_tokens,
         st.workers,
@@ -2185,6 +2248,9 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
     let mut last_supervisor_check = Instant::now();
     let mut last_state_save = Instant::now();
     let mut last_heartbeat = Instant::now();
+    let mut last_batch_loss: Option<f32> = None;
+    let mut interval_loss_sum = 0.0f32;
+    let mut interval_tokens = 0usize;
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
     let mut probe_wall = 0.0f64;
@@ -2298,6 +2364,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
             };
             model::clear_grads(&mut batch_grads);
             let grads = &mut batch_grads;
+            let mut batch_ls = 0.0f32;
             if workers <= 1 {
                 for &idx in chunk {
                     let ex = &train[idx];
@@ -2307,6 +2374,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     }
                     let (ls, cnt) =
                         model::loss_and_grads(&params, &cfg, &ex.ids, &ex.mask, &mut *grads, inv_n);
+                    batch_ls += ls;
                     epoch_loss += ls;
                     epoch_tokens += cnt;
                     epoch_seq_tokens += ex.ids.len();
@@ -2341,10 +2409,16 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     };
                     model::add_grads(&mut *grads, &res.grads);
                     worker_grads[wi] = Some(res.grads);
+                    batch_ls += res.loss_sum;
                     epoch_loss += res.loss_sum;
                     epoch_tokens += res.cnt;
                     epoch_seq_tokens += res.seq_tokens;
                 }
+            }
+            if batch_targets > 0 {
+                last_batch_loss = Some(batch_ls / batch_targets as f32);
+                interval_loss_sum += batch_ls;
+                interval_tokens += batch_targets;
             }
             let gn = model::grad_norm(grads);
             // A non-finite norm poisons every grad NaN-wise, and
@@ -2434,13 +2508,22 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 } else {
                     "none".to_string()
                 };
+                let batch_loss_now = match last_batch_loss {
+                    Some(v) => format!("{v:.4}"),
+                    None => "none".to_string(),
+                };
+                let interval_loss_now = if interval_tokens > 0 {
+                    format!("{:.4}", interval_loss_sum / interval_tokens as f32)
+                } else {
+                    "none".to_string()
+                };
                 let (ltl, lhm, lht, llr) = last_epoch_fields(last_epoch_stats.as_ref());
                 let total_seq_seen = run_seq_tokens + epoch_seq_tokens;
                 let total_target_seen = run_target_tokens + epoch_tokens;
                 let elapsed = run_start.elapsed().as_secs_f64().max(1e-9);
                 let tokens_per_sec = total_seq_seen as f64 / elapsed;
                 log.line(&format!(
-                    "[{}] heartbeat trainer pid={} epoch {}/{} step {}/{} cursor {} epoch_loss {epoch_loss_now} last_train_loss {ltl} last_heldout_macro {lhm} last_heldout_tok {lht} last_lr {llr} best_held {:.4} lr {:.6} epoch_tokens {} epoch_seq_tokens {} run_seq_tokens {} run_target_tokens {} tokens_per_sec {:.1} workers {} bsz {} seed {} d {} layers {} vocab {} params {} state_age_s {:.0}",
+                    "[{}] heartbeat trainer pid={} epoch {}/{} step {}/{} cursor {} epoch_loss {epoch_loss_now} last_batch_loss {batch_loss_now} interval_loss {interval_loss_now} last_train_loss {ltl} last_heldout_macro {lhm} last_heldout_tok {lht} last_lr {llr} best_held {:.4} lr {:.6} epoch_tokens {} epoch_seq_tokens {} run_seq_tokens {} run_target_tokens {} tokens_per_sec {:.1} workers {} bsz {} seed {} d {} layers {} vocab {} params {} state_age_s {:.0}",
                     unix_ms(),
                     std::process::id(),
                     epoch + 1,
@@ -2464,6 +2547,8 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     params.count(),
                     last_state_save.elapsed().as_secs_f64()
                 ));
+                interval_loss_sum = 0.0;
+                interval_tokens = 0;
                 last_heartbeat = Instant::now();
             }
         }
@@ -3349,7 +3434,8 @@ fn main() {
 mod tests {
     use super::{
         check_init_flags, check_resume_flags, filter_supervise_args, filter_watch_args, parse_args,
-        parse_epoch_line, parse_fracs, resolve_state_path, run_is_complete, Cli, RunLog,
+        parse_epoch_line, parse_fracs, parse_trainer_heartbeat, resolve_state_path,
+        run_is_complete, Cli, RunLog,
     };
     use crate::model::{Adam, Config, Params, Rng, TrainState};
 
@@ -3592,6 +3678,17 @@ mod tests {
         assert!((stats.heldout_tok - 1.5678).abs() < 1e-6);
         assert!((stats.lr - 0.0025).abs() < 1e-9);
         assert!(parse_epoch_line("heartbeat trainer pid=1").is_none());
+    }
+
+    #[test]
+    fn parses_trainer_heartbeat_live_stats() {
+        let line = "heartbeat trainer pid=1 epoch 7/48 step 100/200 cursor 5 epoch_loss 1.3600 last_batch_loss 1.2500 interval_loss 1.3300 last_train_loss 1.3859 last_heldout_macro 1.9843 last_heldout_tok 1.4176 last_lr 0.002930 best_held 1.9843 lr 0.002906 epoch_tokens 10 epoch_seq_tokens 20";
+        let live = parse_trainer_heartbeat(line).expect("trainer heartbeat");
+        assert!((live.epoch_loss - 1.36).abs() < 1e-6);
+        assert!((live.last_batch_loss - 1.25).abs() < 1e-6);
+        assert!((live.interval_loss - 1.33).abs() < 1e-6);
+        assert!((live.lr - 0.002906).abs() < 1e-9);
+        assert!(parse_trainer_heartbeat("epoch 7 train_loss 1.2").is_none());
     }
 
     #[test]

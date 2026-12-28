@@ -72,8 +72,10 @@ Trainer logs also record lifecycle events: a `trainer start` line with PID,
 executable, working directory, arguments and `USERNAME`/`SESSIONNAME`/
 `WT_SESSION`/`TERM_PROGRAM`; a `heartbeat trainer` line every 60 seconds
 with full run stats (`epoch/epochs`, `step/total_steps`, cursor, current
-`epoch_loss`, last completed `last_train_loss`/`last_heldout_macro`/
-`last_heldout_tok`/`last_lr`, `best_held`, current `lr`, `epoch_tokens`,
+`epoch_loss`, live `last_batch_loss` (latest step) and `interval_loss`
+(token-weighted average since the previous heartbeat), last completed
+`last_train_loss`/`last_heldout_macro`/`last_heldout_tok`/`last_lr`,
+`best_held`, current `lr`, `epoch_tokens`,
 `epoch_seq_tokens`, `run_seq_tokens`, `run_target_tokens`,
 `tokens_per_sec`, `workers`, `bsz`, `seed`, `d`, `layers`, `vocab`, `params`
 and `state_age_s`); and timestamped `state saved` lines for each mid-epoch

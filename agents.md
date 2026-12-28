@@ -300,6 +300,9 @@ across batches and land in one commit per 500 new rows, so history
 stays readable; never let code changes ride along in a data commit.
 Generated run artifacts (`models/runs/`, `target/`, scratch `tmp/`)
 stay gitignored.
+**No bulk commits.** Do not put several separate changes or finished
+steps into one commit. Make one commit per logical change, and do not
+mix code, docs, data, or run artifacts in the same commit.
 **Keep the repo spotless.** Delete scratch and tmp files as soon as
 the step that made them is done; `git status` should show only work
 that is actively in flight. Never compile snippets in the repo root

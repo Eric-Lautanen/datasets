@@ -1201,6 +1201,18 @@ pub fn validate_row_with_metrics(
                     break;
                 }
             }
+            if s.contains('#') {
+                for pat in ["#[allow", "#![allow", "#[expect", "#![expect"] {
+                    if s.contains(pat) {
+                        err(
+                            "allow_block",
+                            format!("system contains {pat:?}; fix the prompt, never suppress"),
+                            &mut errors,
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1893,6 +1905,9 @@ mod tests {
         r.system = Some("bad <|marker|>".into());
         let (e5, _w5) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
         assert!(e5.iter().any(|i| i.code == "marker_string"), "{e5:?}");
+        r.system = Some("#[allow(dead_code)]\nBe brief.".into());
+        let (e5b, _w5b) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e5b.iter().any(|i| i.code == "allow_block"), "{e5b:?}");
         let short = Rules {
             system_enabled: true,
             max_system_chars: 5,

@@ -156,6 +156,27 @@ close, register the supervisor as a logon task, for example with absolute
 paths:
 `schtasks /Create /TN "Maya v24 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --auto-resume"`.
 
+`model watch` is a second process outside the supervisor tree. It watches
+an existing run's state file and, if the supervisor is gone and the state
+is not complete (`next_epoch >= epochs` or `step_no >= total_steps`), it
+launches the supervisor with `--auto-resume` and the same training flags.
+It holds `<out>.watch.lock` while running, refuses `--fresh` and a missing
+state file, and logs to `<out>.watch.log`: `watcher start`, each `launching
+supervisor` and `supervisor started/exited` line with PIDs, hex exit code
+and elapsed time, a 30-second heartbeat with state-save age, and restart
+decisions. `--watch-sec F` sets the poll and restart delay (default 10s),
+and `--watch-retry-limit N` stops the watcher after N supervisor starts
+without state progress (default 5; progress resets the counter). It exits
+when the run is complete, when the supervisor exits 0 early (for example
+`--stop-epoch`), or when the supervisor rejects its configuration (exit
+2). To survive terminal close and reboot, register the watcher as a logon
+task instead of running it in a terminal, for example with absolute paths:
+`schtasks /Create /TN "Maya v24 watcher" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" watch --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --watch-sec 10"`.
+Then start it with `schtasks /Run /TN "Maya v24 watcher"`. The watcher
+and supervisor together cover both layers: trainer crashes are retried by
+the supervisor; loss of the supervisor process tree is relaunched by the
+watcher; loss of the watcher itself is covered by the scheduled task.
+
 `--init` loads the shape from the checkpoint and refuses a `--d`,
 `--layers`, `--loops`, `--conv-k` or `--ngram-rows` flag that disagrees
 with it. A fresh run logs a warning when `train --epochs` differs from

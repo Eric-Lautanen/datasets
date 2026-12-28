@@ -73,6 +73,8 @@ usage:
               [--resume STATE] [--state-file FILE] [--stop-epoch N]
               [--fresh] [--state-every N] [--state-sec F] [--auto-resume]
               [--retry-limit N] [--retry-delay-sec F]
+  model watch --data DIR --out PREFIX [train flags] [--watch-sec F]
+              [--watch-retry-limit N]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -698,6 +700,28 @@ fn filter_supervise_args(args: &[String]) -> Vec<String> {
     out
 }
 
+/// Remove watcher-only flags so the child supervisor gets the training
+/// flags plus the `--auto-resume` the watcher adds itself.
+fn filter_watch_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--watch-sec" | "--watch-retry-limit" => {
+                i += 2;
+            }
+            "--auto-resume" => {
+                i += 1;
+            }
+            _ => {
+                out.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 fn unix_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -796,7 +820,13 @@ impl Drop for HeartbeatGuard {
     }
 }
 
-fn start_heartbeat(log: PathBuf, child_pid: Arc<AtomicU64>, state_path: PathBuf) -> HeartbeatGuard {
+fn start_heartbeat(
+    log: PathBuf,
+    child_pid: Arc<AtomicU64>,
+    state_path: PathBuf,
+    actor: &'static str,
+    child_name: &'static str,
+) -> HeartbeatGuard {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
     let started = Instant::now();
@@ -828,7 +858,7 @@ fn start_heartbeat(log: PathBuf, child_pid: Arc<AtomicU64>, state_path: PathBuf)
             let _ = supervise_append(
                 &log,
                 &format!(
-                    "heartbeat supervisor_pid={} trainer_pid={} elapsed_s={:.0} state_saved_age_s={state_age}",
+                    "heartbeat {actor}_pid={} {child_name}_pid={} elapsed_s={:.0} state_saved_age_s={state_age}",
                     std::process::id(),
                     trainer,
                     started.elapsed().as_secs_f64()
@@ -962,6 +992,8 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
         note_path.clone(),
         Arc::clone(&child_pid),
         state_path.clone(),
+        "supervisor",
+        "trainer",
     );
     loop {
         if fresh && first {
@@ -1107,6 +1139,267 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
             &note_path,
             &format!(
                 "trainer exited with {:?}; retry {failures}/{retry_limit} in {delay:.1}s",
+                code
+            ),
+        );
+        std::thread::sleep(Duration::from_secs_f64(delay));
+    }
+}
+
+fn run_is_complete(st: &model::TrainState) -> bool {
+    st.next_epoch >= st.epochs || st.step_no >= st.total_steps
+}
+
+/// True when another process currently holds `<out>.supervise.lock`.
+fn supervisor_lock_busy(out_prefix: &Path) -> bool {
+    let lock_path = sibling_path(out_prefix, ".supervise.lock");
+    acquire_run_lock(&lock_path).is_err()
+}
+
+/// Watch an existing run: if the supervisor or trainer tree disappears
+/// while the saved state is incomplete, launch the supervisor again.
+/// Intended to run from Task Scheduler so it is outside the terminal's
+/// process tree.
+fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
+    if let Err(e) = cli.req("data") {
+        eprintln!("{e}");
+        return 2;
+    }
+    let out_s = match cli.req("out") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if cli.get("fresh").is_some() {
+        eprintln!("--fresh cannot be used with watch; watch only resumes an existing run");
+        return 2;
+    }
+    let watch_sec: f64 = match cli.num("watch-sec", 10.0f64) {
+        Ok(v) if v.is_finite() && v >= 0.0 => v,
+        Ok(_) => {
+            eprintln!("--watch-sec must be a finite non-negative number");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let retry_limit: usize = match cli.num("watch-retry-limit", 5usize) {
+        Ok(v) if v >= 1 => v,
+        Ok(_) => {
+            eprintln!("--watch-retry-limit must be at least 1");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let out_prefix = PathBuf::from(&out_s);
+    if let Some(parent) = out_prefix.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
+    let state_path = resolve_state_path(cli, &out_prefix);
+    if !state_path.is_file() {
+        eprintln!(
+            "watch state {} does not exist; start the run once before watching",
+            state_path.display()
+        );
+        return 2;
+    }
+    let lock_path = sibling_path(&out_prefix, ".watch.lock");
+    let _lock = match acquire_run_lock(&lock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let note_path = sibling_path(&out_prefix, ".watch.log");
+    install_panic_hook(&note_path);
+    supervise_note(&note_path, &format!("watcher start {}", launch_context()));
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cannot resolve current executable: {e}");
+            return 1;
+        }
+    };
+    let child_args = filter_watch_args(args);
+    let child_pid = Arc::new(AtomicU64::new(0));
+    let mut last_child_pid: u32 = 0;
+    let _heartbeat = start_heartbeat(
+        note_path.clone(),
+        Arc::clone(&child_pid),
+        state_path.clone(),
+        "watcher",
+        "supervisor",
+    );
+    let mut failures = 0usize;
+    let mut last_progress: Option<(usize, usize, usize, usize)> = None;
+    let mut announced_busy = false;
+    loop {
+        let st = match model::TrainState::load(&state_path) {
+            Ok(st) => st,
+            Err(e) => {
+                supervise_note(
+                    &note_path,
+                    &format!(
+                        "state {} is unreadable ({e}); refusing to restart; watcher stopping",
+                        state_path.display()
+                    ),
+                );
+                return 1;
+            }
+        };
+        if run_is_complete(&st) {
+            supervise_note(
+                &note_path,
+                &format!(
+                    "run complete: epoch {} of {}, step {} of {}; watcher exit",
+                    st.next_epoch, st.epochs, st.step_no, st.total_steps
+                ),
+            );
+            return 0;
+        }
+        let progress = state_progress(&st);
+        if last_progress.is_some() && last_progress != Some(progress) {
+            failures = 0;
+        }
+        last_progress = Some(progress);
+        if supervisor_lock_busy(&out_prefix) {
+            if !announced_busy {
+                supervise_note(
+                    &note_path,
+                    "another supervisor holds the run lock; monitoring",
+                );
+                announced_busy = true;
+            }
+            std::thread::sleep(Duration::from_secs_f64(watch_sec.max(0.1)));
+            continue;
+        }
+        announced_busy = false;
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("train").args(&child_args).arg("--auto-resume");
+        let attempt_start = Instant::now();
+        supervise_note(
+            &note_path,
+            &format!(
+                "launching supervisor (incomplete: epoch {} of {}, step {} of {})",
+                st.next_epoch, st.epochs, st.step_no, st.total_steps
+            ),
+        );
+        let status: Option<std::io::Result<std::process::ExitStatus>> = match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                last_child_pid = pid;
+                child_pid.store(pid as u64, Ordering::Relaxed);
+                supervise_note(&note_path, &format!("supervisor started pid={pid}"));
+                let wait = child.wait();
+                child_pid.store(0, Ordering::Relaxed);
+                Some(wait)
+            }
+            Err(e) => {
+                supervise_note(&note_path, &format!("cannot launch {}: {e}", exe.display()));
+                None
+            }
+        };
+        let code = match &status {
+            Some(Ok(s)) => s.code(),
+            Some(Err(e)) => {
+                supervise_note(&note_path, &format!("waiting for supervisor failed: {e}"));
+                None
+            }
+            None => None,
+        };
+        if let Some(Ok(s)) = &status {
+            let hex = match s.code() {
+                Some(c) => format!("0x{:08X}", c as u32),
+                None => "none".to_string(),
+            };
+            supervise_note(
+                &note_path,
+                &format!(
+                    "supervisor exited pid={last_child_pid} status={s:?} code={code:?} hex={hex} elapsed_s={:.0}",
+                    attempt_start.elapsed().as_secs_f64()
+                ),
+            );
+        }
+        let after = match model::TrainState::load(&state_path) {
+            Ok(st) => st,
+            Err(e) => {
+                supervise_note(
+                    &note_path,
+                    &format!(
+                        "state {} is unreadable after supervisor exit ({e}); watcher stopping",
+                        state_path.display()
+                    ),
+                );
+                return 1;
+            }
+        };
+        if run_is_complete(&after) {
+            supervise_note(
+                &note_path,
+                &format!(
+                    "run complete: epoch {} of {}, step {} of {}; watcher exit",
+                    after.next_epoch, after.epochs, after.step_no, after.total_steps
+                ),
+            );
+            return 0;
+        }
+        if code == Some(0) {
+            supervise_note(
+                &note_path,
+                "supervisor exited cleanly but the run is not complete (stopped early); watcher exit",
+            );
+            return 0;
+        }
+        if code == Some(2) {
+            if supervisor_lock_busy(&out_prefix) {
+                supervise_note(
+                    &note_path,
+                    "another supervisor holds the run lock; monitoring",
+                );
+                announced_busy = true;
+                std::thread::sleep(Duration::from_secs_f64(watch_sec.max(0.1)));
+                continue;
+            }
+            supervise_note(
+                &note_path,
+                "supervisor rejected the configuration (exit 2); watcher stopping",
+            );
+            return 2;
+        }
+        let new_progress = state_progress(&after);
+        if new_progress != progress {
+            failures = 0;
+        }
+        last_progress = Some(new_progress);
+        failures += 1;
+        if failures >= retry_limit {
+            supervise_note(
+                &note_path,
+                &format!(
+                    "watcher giving up after {failures} supervisor restart(s) without state progress (exit {:?})",
+                    code
+                ),
+            );
+            return 1;
+        }
+        let delay = (watch_sec * 2f64.powi((failures - 1) as i32)).min(300.0);
+        supervise_note(
+            &note_path,
+            &format!(
+                "supervisor exited with {:?}; watcher restart {failures}/{retry_limit} in {delay:.1}s",
                 code
             ),
         );
@@ -2843,6 +3136,7 @@ fn main() {
         "freeze-held" => cmd_freeze_held(&cli),
         "code-eval" => cmd_code_eval(&cli),
         "train" => cmd_train(&cli, &args[1..]),
+        "watch" => cmd_train_watch(&cli, &args[1..]),
         "gen" => cmd_gen(&cli),
         "probe" => cmd_probe(&cli),
         "eval" => cmd_eval(&cli),
@@ -2858,8 +3152,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_init_flags, check_resume_flags, filter_supervise_args, parse_args, parse_fracs,
-        resolve_state_path, Cli, RunLog,
+        check_init_flags, check_resume_flags, filter_supervise_args, filter_watch_args, parse_args,
+        parse_fracs, resolve_state_path, Cli, RunLog,
     };
     use crate::model::{Adam, Config, Params, Rng, TrainState};
 
@@ -3004,6 +3298,42 @@ mod tests {
                 "models/runs/v24/model",
                 "--workers",
                 "14"
+            ]
+        );
+    }
+
+    #[test]
+    fn watch_args_strip_watcher_flags_and_auto_resume() {
+        let args: Vec<String> = [
+            "--data",
+            "models/runs/v24",
+            "--out",
+            "models/runs/v24/model",
+            "--workers",
+            "14",
+            "--auto-resume",
+            "--watch-sec",
+            "5",
+            "--watch-retry-limit",
+            "3",
+            "--retry-limit",
+            "2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let filtered = filter_watch_args(&args);
+        assert_eq!(
+            filtered,
+            vec![
+                "--data",
+                "models/runs/v24",
+                "--out",
+                "models/runs/v24/model",
+                "--workers",
+                "14",
+                "--retry-limit",
+                "2"
             ]
         );
     }

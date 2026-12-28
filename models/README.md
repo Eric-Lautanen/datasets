@@ -79,8 +79,10 @@ with full run stats (`epoch/epochs`, `step/total_steps`, cursor, current
 `epoch_seq_tokens`, `run_seq_tokens`, `run_target_tokens`,
 `tokens_per_sec`, `workers`, `bsz`, `seed`, `d`, `layers`, `vocab`, `params`
 and `state_age_s`); and timestamped `state saved` lines for each mid-epoch
-and epoch-boundary save. Panics append a `PANIC` line to
-the log before the default hook prints them.
+and epoch-boundary save. Epoch numbers in logs and heartbeats are 1-based
+and name the epoch in progress or next to run (`epoch 8/48`), not the
+zero-based `next_epoch` field stored in the state. Panics append a `PANIC`
+line to the log before the default hook prints them.
 
 `--loops N` (default 1, range 1..=8) applies the layer block N times with
 shared weights and an independent fast-weight state per pass. Parameters do

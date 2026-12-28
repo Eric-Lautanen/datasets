@@ -885,6 +885,16 @@ fn state_progress(st: &model::TrainState) -> (usize, usize, usize, usize) {
     (st.next_epoch, st.epoch_step_idx, st.step_no, st.epochs)
 }
 
+/// 1-based epoch number shown in logs and heartbeats: the epoch in progress
+/// or the next one to run, and the final count once the run is complete.
+fn state_display_epoch(st: &model::TrainState) -> usize {
+    if st.next_epoch >= st.epochs {
+        st.epochs
+    } else {
+        st.next_epoch + 1
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LogEpochStats {
     epoch: usize,
@@ -1007,7 +1017,7 @@ fn state_stats_fields(
     last: Option<&LogEpochStats>,
     live: Option<&TrainerLive>,
 ) -> String {
-    let display_epoch = st.next_epoch + usize::from(st.epoch_step_idx > 0);
+    let display_epoch = state_display_epoch(st);
     let epoch_loss = match live {
         Some(l) => format!("{:.4}", l.epoch_loss),
         None if st.epoch_tokens > 0 => {
@@ -1176,9 +1186,10 @@ fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
                     supervise_note(
                         &note_path,
                         &format!(
-                            "state {}: epoch {} step {} (epoch cursor {}) d {} layers {} best_held {:.4}",
+                            "state {}: epoch {}/{} step {} (epoch cursor {}) d {} layers {} best_held {:.4}",
                             state_path.display(),
-                            st.next_epoch,
+                            state_display_epoch(&st),
+                            st.epochs,
                             st.step_no,
                             st.epoch_step_idx,
                             st.cfg.d,
@@ -1444,7 +1455,7 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
                 &note_path,
                 &format!(
                     "run complete: epoch {} of {}, step {} of {}, checkpoint {} present; watcher exit",
-                    st.next_epoch,
+                    state_display_epoch(&st),
                     st.epochs,
                     st.step_no,
                     st.total_steps,
@@ -1483,7 +1494,10 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
             &note_path,
             &format!(
                 "launching supervisor ({reason}: epoch {} of {}, step {} of {})",
-                st.next_epoch, st.epochs, st.step_no, st.total_steps
+                state_display_epoch(&st),
+                st.epochs,
+                st.step_no,
+                st.total_steps
             ),
         );
         let status: Option<std::io::Result<std::process::ExitStatus>> = match cmd.spawn() {
@@ -1540,7 +1554,7 @@ fn cmd_train_watch(cli: &Cli, args: &[String]) -> i32 {
                 &note_path,
                 &format!(
                     "run complete: epoch {} of {}, step {} of {}, checkpoint {} present; watcher exit",
-                    after.next_epoch,
+                    state_display_epoch(&after),
                     after.epochs,
                     after.step_no,
                     after.total_steps,
@@ -1931,7 +1945,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     }
                     log.line(&format!(
                         "resume complete: epoch {} of {}, step {} of {}; wrote {}_final.bin (best heldout {:.4})",
-                        st.next_epoch,
+                        state_display_epoch(&st),
                         st.epochs,
                         st.step_no,
                         st.total_steps,
@@ -1969,13 +1983,13 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     if last_epoch > st.next_epoch + 1 {
                         log.line(&format!(
                             "warning: run log reports epoch {last_epoch} but state is at epoch {}; the state may be stale (was the run started without --state-file?)",
-                            st.next_epoch
+                            state_display_epoch(&st)
                         ));
                     }
                 }
                 log.line(&format!(
                     "resume from {path}: epoch {} step {} epoch_cursor {} d {} layers {} best_held {:.4}",
-                    st.next_epoch,
+                    state_display_epoch(&st),
                     st.step_no,
                     st.epoch_step_idx,
                     st.cfg.d,
@@ -2486,9 +2500,10 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 steps_since_state = 0;
                 last_state_save = Instant::now();
                 log.line(&format!(
-                    "[{}] state saved mid-epoch next_epoch {} step {} cursor {} (pid {})",
+                    "[{}] state saved mid-epoch epoch {}/{} step {} cursor {} (pid {})",
                     unix_ms(),
-                    st.next_epoch,
+                    state_display_epoch(&st),
+                    st.epochs,
                     st.step_no,
                     st.epoch_step_idx,
                     std::process::id()

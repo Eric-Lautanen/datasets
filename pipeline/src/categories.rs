@@ -36,6 +36,8 @@ pub struct Rules {
     pub ffi_requires_tests: bool,
     pub min_rows_for_frame_check: i64,
     pub ban_is_frame_default: bool,
+    pub system_enabled: bool,
+    pub max_system_chars: i64,
     pub thinking_enabled: bool,
     pub thinking_max_words: i64,
     pub id_prefix: String,
@@ -79,6 +81,8 @@ impl Default for Rules {
             ffi_requires_tests: false,
             min_rows_for_frame_check: 10,
             ban_is_frame_default: false,
+            system_enabled: false,
+            max_system_chars: 4000,
             thinking_enabled: false,
             thinking_max_words: 30,
             id_prefix: "en".to_string(),
@@ -231,6 +235,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
     // fields. Extensions stay off until row_schema (or rules) enables
     // them for this dataset.
     let expected_schema = ["id", "category", "intent", "difficulty", "turns"];
+    let mut system_enabled_schema = false;
     let mut thinking_enabled_schema = false;
     let mut code_enabled_schema = false;
     let mut code_check_enabled_schema = false;
@@ -240,9 +245,12 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             let want: Vec<Option<&str>> = expected_schema.iter().map(|s| Some(*s)).collect();
             let extras_ok = got.len() >= want.len()
                 && got[..want.len()] == want[..]
-                && got[want.len()..]
-                    .iter()
-                    .all(|e| matches!(*e, Some("thinking") | Some("code") | Some("code_check")))
+                && got[want.len()..].iter().all(|e| {
+                    matches!(
+                        *e,
+                        Some("system") | Some("thinking") | Some("code") | Some("code_check")
+                    )
+                })
                 && {
                     // No duplicate extension keys.
                     let mut seen: Vec<Option<&str>> = Vec::new();
@@ -256,6 +264,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                     })
                 };
             if extras_ok {
+                system_enabled_schema = got.contains(&Some("system"));
                 thinking_enabled_schema = got.contains(&Some("thinking"));
                 code_enabled_schema = got.contains(&Some("code"));
                 code_check_enabled_schema = got.contains(&Some("code_check"));
@@ -263,7 +272,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 err(
                     &mut errors,
                     format!(
-                        "categories.json: row_schema is {got:?}, pipeline expects {expected_schema:?} plus any of thinking/code/code_check"
+                        "categories.json: row_schema is {got:?}, pipeline expects {expected_schema:?} plus any of system/thinking/code/code_check"
                     ),
                 );
             }
@@ -290,6 +299,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
 
     // Rules, with per-field defaults.
     let mut rules = Rules::default();
+    rules.system_enabled = system_enabled_schema;
     if let Some(robj) = root.get("rules").and_then(Value::as_obj) {
         check_keys(
             &mut errors,
@@ -321,6 +331,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 "ffi_requires_tests",
                 "min_rows_for_frame_check",
                 "ban_is_frame_default",
+                "max_system_chars",
                 "thinking_max_words",
                 "fence_required",
                 "allow_blocks_banned",
@@ -460,6 +471,13 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             root,
             "min_rows_for_frame_check",
             rules.min_rows_for_frame_check,
+            &mut errors,
+        );
+        rules.system_enabled = system_enabled_schema;
+        rules.max_system_chars = rule_i64(
+            root,
+            "max_system_chars",
+            rules.max_system_chars,
             &mut errors,
         );
         rules.thinking_enabled = thinking_enabled_schema;

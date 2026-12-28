@@ -59,8 +59,12 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `turns` | 2 to 10 entries. Starts with `user`, alternates, ends with `assistant`. |
 | `text` | Plain English prose. No newlines outside a fenced block in `rust_examples`. ASCII only. Max 2000 characters. |
 
-The optional key `batch` (a short string) is allowed for provenance. Nothing
-else is.
+The optional key `batch` (a short string) is allowed for provenance.
+The optional key `system` is enabled in `row_schema`: one trimmed ASCII
+system prompt (newlines and tabs allowed, up to 4000 characters, no fenced
+block needed). Keep it plain and specific; it is masked as context and
+prefixes the packed row with the fixed `SYSTEM: ` marker. Other optional
+keys are `thinking` (section 6b) and, where enabled, `code`.
 
 1 to 5 exchanges (2 to 10 turns). Most rows are 1 exchange. Multi turn rows
 belong in `multi_turn.jsonl` and are rare elsewhere.

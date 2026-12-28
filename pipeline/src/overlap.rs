@@ -377,6 +377,7 @@ mod tests {
                 intent: "explain".into(),
                 difficulty: "easy".into(),
                 batch: None,
+                system: None,
                 thinking: None,
                 code: None,
                 code_check: None,

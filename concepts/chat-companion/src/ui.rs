@@ -355,12 +355,12 @@ impl AppState {
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = Arc::clone(&cancel);
-            let prompt = transcript_prompt(&self.messages);
+            let segments = transcript_segments(&self.messages);
             self.stream = Some(receiver);
             self.stream_cancel = Some(cancel);
             thread::spawn(move || {
                 let Some(mut generator) =
-                    model.start_cancellable(&prompt, brain::MAX_TOKENS, &worker_cancel)
+                    model.start_segments_cancellable(&segments, brain::MAX_TOKENS, &worker_cancel)
                 else {
                     return;
                 };
@@ -531,19 +531,15 @@ impl AppState {
     }
 }
 
-fn transcript_prompt(messages: &[Message]) -> String {
+fn transcript_segments(messages: &[Message]) -> Vec<String> {
     let turns: Vec<harness::Turn> = messages
         .iter()
         .filter(|message| !(message.who == Who::Bot && message.text.is_empty()))
         .map(|message| harness::Turn {
-            role: match message.who {
-                Who::User => harness::Role::User,
-                Who::Bot => harness::Role::Assistant,
-            },
             text: message.text.as_str(),
         })
         .collect();
-    harness::chat_prompt(&turns)
+    harness::chat_segments(&turns)
 }
 
 pub fn hit_test(state: &AppState, x: i32, y: i32, width: i32, height: i32) -> Hit {
@@ -1791,9 +1787,15 @@ mod tests {
                 stop: None,
             },
         ];
-        let prompt = transcript_prompt(&messages);
-        assert!(prompt.contains("USER: hi\nASSISTANT: hello\nUSER: next\nASSISTANT:"));
-        assert_eq!(prompt.matches("SYSTEM: ").count(), 1);
+        let segments = transcript_segments(&messages);
+        assert_eq!(segments.len(), 4);
+        assert!(segments[0].starts_with(harness::SYSTEM_MARKER));
+        assert_eq!(&segments[1..], &["hi", "hello", "next"]);
+        let marker_count: usize = segments
+            .iter()
+            .map(|text| text.matches(harness::SYSTEM_MARKER).count())
+            .sum();
+        assert_eq!(marker_count, 1);
     }
 
     #[test]

@@ -309,7 +309,8 @@ fn main() {
         let state = AppState::new();
         match &state.model {
             Some(model) => {
-                let mut generator = model.start(&harness::prompt(&prompt), brain::MAX_TOKENS);
+                let segments = harness::prompt(&prompt);
+                let mut generator = model.start_segments(&segments, brain::MAX_TOKENS);
                 let reason = loop {
                     let (piece, stopped) = generator.advance(8);
                     print!("{piece}");

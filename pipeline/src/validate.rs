@@ -33,6 +33,7 @@ pub struct Row {
     pub intent: String,
     pub difficulty: String,
     pub batch: Option<String>,
+    pub system: Option<String>,
     pub thinking: Option<String>,
     pub code: Option<String>,
     pub code_check: Option<String>,
@@ -44,6 +45,7 @@ pub struct Row {
 pub struct InputRow {
     pub intent: String,
     pub difficulty: String,
+    pub system: Option<String>,
     pub thinking: Option<String>,
     pub code: Option<String>,
     pub code_check: Option<String>,
@@ -57,6 +59,7 @@ const ROW_KEYS: &[&str] = &[
     "difficulty",
     "turns",
     "batch",
+    "system",
     "thinking",
     "code",
     "code_check",
@@ -778,6 +781,17 @@ pub fn strict_row(v: Value) -> Result<Row, Vec<Issue>> {
             None
         }
     };
+    let system = match take_field(&mut pairs, "system") {
+        None => None,
+        Some(Value::Str(s)) => Some(s),
+        Some(_) => {
+            errors.push(Issue::new(
+                "bad_system",
+                "system must be a string".to_string(),
+            ));
+            None
+        }
+    };
     let thinking = match take_field(&mut pairs, "thinking") {
         None => None,
         Some(Value::Str(s)) => Some(s),
@@ -816,6 +830,7 @@ pub fn strict_row(v: Value) -> Result<Row, Vec<Issue>> {
             intent,
             difficulty,
             batch,
+            system,
             thinking,
             code,
             code_check,
@@ -968,6 +983,14 @@ pub fn loose_row(v: &Value, want_category: &str) -> Result<InputRow, Vec<Issue>>
         }
         None => bad("bad_turns", "turns must be an array".into(), &mut errors),
     }
+    let system = match v.get("system") {
+        None => None,
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            bad("bad_system", "system must be a string".into(), &mut errors);
+            None
+        }
+    };
     let thinking = match v.get("thinking") {
         None => None,
         Some(Value::Str(s)) => Some(s.clone()),
@@ -1004,6 +1027,7 @@ pub fn loose_row(v: &Value, want_category: &str) -> Result<InputRow, Vec<Issue>>
         Ok(InputRow {
             intent,
             difficulty,
+            system,
             thinking,
             code,
             code_check,
@@ -1123,6 +1147,60 @@ pub fn validate_row_with_metrics(
                 format!("batch {:?} has bad characters", b),
                 &mut errors,
             );
+        }
+    }
+
+    // Optional system field: shared context before the turns. Rejected
+    // unless categories.json row_schema enables it. The packer adds the
+    // fixed SYSTEM: marker and masks the whole system prompt (context).
+    if let Some(s) = &row.system {
+        if !rules.system_enabled {
+            err(
+                "system_not_enabled",
+                "system present but categories.json row_schema does not include system".to_string(),
+                &mut errors,
+            );
+        } else {
+            if s.trim().is_empty() || s != s.trim() {
+                err(
+                    "bad_system",
+                    "system must be non-empty and trimmed".to_string(),
+                    &mut errors,
+                );
+            }
+            if s.chars()
+                .any(|c| c.is_ascii_control() && c != '\n' && c != '\t')
+            {
+                err(
+                    "control_char",
+                    "system has a control character".to_string(),
+                    &mut errors,
+                );
+            } else if s.chars().any(|c| !c.is_ascii()) {
+                err(
+                    "non_ascii",
+                    "system has non-ASCII (plain ASCII only)".to_string(),
+                    &mut errors,
+                );
+            }
+            let chars = s.chars().count();
+            if chars as i64 > rules.max_system_chars {
+                err(
+                    "system_too_long",
+                    format!("system is {chars} chars (cap {})", rules.max_system_chars),
+                    &mut errors,
+                );
+            }
+            for m in MARKERS {
+                if s.contains(m) {
+                    err(
+                        "marker_string",
+                        format!("system contains wire marker {m:?}"),
+                        &mut errors,
+                    );
+                    break;
+                }
+            }
         }
     }
 
@@ -1671,6 +1749,7 @@ mod tests {
             intent: "confirm".into(),
             difficulty: "easy".into(),
             batch: None,
+            system: None,
             thinking: None,
             code: None,
             code_check: None,
@@ -1791,6 +1870,37 @@ mod tests {
             "{e3:?}"
         );
         assert!(!e3.iter().any(|i| i.code == "bad_id"), "{e3:?}");
+    }
+
+    #[test]
+    fn system_prompt_gated_and_validated() {
+        let mut r = good_row();
+        r.system = Some("Answer in plain English and stay brief.".into());
+        let (e, _w) = validate_row(&r, Some("greeting"), Some(&cat_def()), &Rules::default());
+        assert!(e.iter().any(|i| i.code == "system_not_enabled"), "{e:?}");
+        let rules = Rules {
+            system_enabled: true,
+            ..Rules::default()
+        };
+        let (e2, _w2) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e2.is_empty(), "{e2:?}");
+        r.system = Some("Answer in plain English.\nUse short sentences.".into());
+        let (e3, _w3) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e3.is_empty(), "{e3:?}");
+        r.system = Some("bad \u{2014} dash".into());
+        let (e4, _w4) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e4.iter().any(|i| i.code == "non_ascii"), "{e4:?}");
+        r.system = Some("bad <|marker|>".into());
+        let (e5, _w5) = validate_row(&r, Some("greeting"), Some(&cat_def()), &rules);
+        assert!(e5.iter().any(|i| i.code == "marker_string"), "{e5:?}");
+        let short = Rules {
+            system_enabled: true,
+            max_system_chars: 5,
+            ..Rules::default()
+        };
+        r.system = Some("this is too long".into());
+        let (e6, _w6) = validate_row(&r, Some("greeting"), Some(&cat_def()), &short);
+        assert!(e6.iter().any(|i| i.code == "system_too_long"), "{e6:?}");
     }
 
     #[test]
@@ -1995,6 +2105,13 @@ mod tests {
         .expect("parse");
         let row = strict_row(v).expect("row");
         assert_eq!(row.id, "en_greeting_000001");
+        assert_eq!(row.system, None);
+        let with_system = crate::json::parse(
+            r#"{"id":"en_greeting_000001","category":"greeting","intent":"confirm","difficulty":"easy","system":"Be brief.","turns":[{"role":"user","text":"hi there friend"},{"role":"assistant","text":"hello there friend how are you doing today"}]}"#,
+        )
+        .expect("parse");
+        let row = strict_row(with_system).expect("row");
+        assert_eq!(row.system.as_deref(), Some("Be brief."));
         let bad = crate::json::parse(r#"{"id":"x","zzz":1}"#).expect("parse");
         assert!(strict_row(bad).is_err());
     }

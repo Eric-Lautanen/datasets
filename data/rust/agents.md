@@ -61,6 +61,11 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `text` | Plain English prose plus a fenced `rust` block. ASCII only. Max 6000 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
+The optional key `system` is enabled in `row_schema`: one trimmed ASCII
+system prompt (newlines and tabs allowed, up to 4000 characters). Packing
+prefixes it with the fixed `SYSTEM: ` marker and masks the marker, prompt
+and following separator as context, like the user turns. It is not part of
+the near-duplicate sketch or heldout component key.
 The optional key `thinking` is enabled in `row_schema`: a short plain
 decision line, 8 to 30 words, one decision or check that changed the
 answer, never narration, never a restatement of the question, never a

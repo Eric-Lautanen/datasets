@@ -1148,6 +1148,9 @@ pub fn serialize_row(row: &Row) -> String {
         ("difficulty".to_string(), Value::Str(row.difficulty.clone())),
         ("turns".to_string(), Value::Arr(turns)),
     ];
+    if let Some(s) = &row.system {
+        pairs.push(("system".to_string(), Value::Str(s.clone())));
+    }
     if let Some(t) = &row.thinking {
         pairs.push(("thinking".to_string(), Value::Str(t.clone())));
     }
@@ -1592,6 +1595,7 @@ pub fn add_rows(
             intent: input.intent.clone(),
             difficulty: input.difficulty.clone(),
             batch: Some(batch.clone()),
+            system: input.system.clone(),
             thinking: input.thinking.clone(),
             code: input.code.clone(),
             code_check: input.code_check.clone(),
@@ -1917,11 +1921,12 @@ pub fn init_english(dir: &Path, cats: &Categories) -> Result<(usize, usize), Str
 
 #[cfg(test)]
 mod tests {
+    use super::serialize_row;
     use super::{
         input_has_rust, near_dup_pairs, near_dup_scan, prefix_partners, LockGuard,
         ERR_LOCKED_PREFIX,
     };
-    use crate::validate::{jaccard_similarity, InputRow};
+    use crate::validate::{jaccard_similarity, strict_row, InputRow};
     use std::collections::BTreeSet;
     use std::time::Duration;
 
@@ -1930,10 +1935,27 @@ mod tests {
     }
 
     #[test]
+    fn serialize_row_keeps_system_prompt() {
+        let row = strict_row(
+            crate::json::parse(
+                r#"{"id":"en_greeting_000001","category":"greeting","intent":"confirm","difficulty":"easy","system":"Be brief.\nUse plain words.","turns":[{"role":"user","text":"hi there friend"},{"role":"assistant","text":"hello there friend how are you doing today"}]}"#,
+            )
+            .expect("parse"),
+        )
+        .expect("row");
+        let text = serialize_row(&row);
+        assert!(
+            text.contains(r#""system":"Be brief.\nUse plain words.""#),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn rust_gate_is_only_built_for_rust_rows() {
         let mk = |user: &str, reply: &str| InputRow {
             intent: "explain".into(),
             difficulty: "easy".into(),
+            system: None,
             thinking: None,
             code: None,
             code_check: None,

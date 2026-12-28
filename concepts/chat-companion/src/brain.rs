@@ -46,7 +46,12 @@ impl Model {
     }
 
     pub fn start(&self, prompt: &str, max_tokens: usize) -> Generator {
-        self.start_cancellable(prompt, max_tokens, &AtomicBool::new(false))
+        let segments = [prompt.to_string()];
+        self.start_segments(&segments, max_tokens)
+    }
+
+    pub fn start_segments(&self, segments: &[String], max_tokens: usize) -> Generator {
+        self.start_segments_cancellable(segments, max_tokens, &AtomicBool::new(false))
             .expect("prompt is not cancelled")
     }
 
@@ -56,23 +61,30 @@ impl Model {
         max_tokens: usize,
         cancel: &AtomicBool,
     ) -> Option<Generator> {
+        let segments = [prompt.to_string()];
+        self.start_segments_cancellable(&segments, max_tokens, cancel)
+    }
+
+    /// Prompt segments are encoded exactly like a packed row: [bos], then
+    /// each segment followed by [sep]. The last [sep] opens the reply.
+    pub fn start_segments_cancellable(
+        &self,
+        segments: &[String],
+        max_tokens: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Generator> {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
         let mut state = GenState::new(&self.cfg);
-        // Training packs each row as [bos] prompt [sep] answer, so the
-        // prompt crosses that same boundary before the first sampled token.
-        model::step_token(&self.params, &self.cfg, tokenizer::BOS_ID, &mut state);
-        for id in self.tok.encode(prompt) {
+        let ids = prompt_ids(&self.tok, segments);
+        let mut logits = Vec::new();
+        for id in ids {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            model::step_token(&self.params, &self.cfg, id, &mut state);
+            logits = model::step_token(&self.params, &self.cfg, id, &mut state);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let logits = model::step_token(&self.params, &self.cfg, tokenizer::SEP_ID, &mut state);
         Some(Generator {
             cfg: self.cfg,
             params: self.params.clone(),
@@ -84,6 +96,18 @@ impl Model {
             stop: None,
         })
     }
+}
+
+fn prompt_ids(tok: &Tokenizer, segments: &[String]) -> Vec<u32> {
+    let mut ids = vec![tokenizer::BOS_ID];
+    for segment in segments {
+        ids.extend(tok.encode(segment));
+        ids.push(tokenizer::SEP_ID);
+    }
+    if segments.is_empty() {
+        ids.push(tokenizer::SEP_ID);
+    }
+    ids
 }
 
 pub struct Generator {
@@ -301,6 +325,39 @@ mod tests {
         };
         let cancel = AtomicBool::new(true);
         assert!(model.start_cancellable("hello", 16, &cancel).is_none());
+    }
+
+    #[test]
+    fn prompt_ids_match_packed_segments() {
+        let tok = Tokenizer::build_from_counts(
+            &tokenizer::atom_counts(&["trained format be brief hello there friend"]),
+            160,
+        );
+        let segments = vec![
+            "SYSTEM: be brief hello".to_string(),
+            "there".to_string(),
+            "friend".to_string(),
+        ];
+        let ids = prompt_ids(&tok, &segments);
+        let mut want = vec![tokenizer::BOS_ID];
+        for segment in &segments {
+            want.extend(tok.encode(segment));
+            want.push(tokenizer::SEP_ID);
+        }
+        assert_eq!(ids, want);
+        assert_eq!(
+            prompt_ids(&tok, &["hello".to_string()]),
+            [
+                vec![tokenizer::BOS_ID],
+                tok.encode("hello"),
+                vec![tokenizer::SEP_ID]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            prompt_ids(&tok, &[]),
+            vec![tokenizer::BOS_ID, tokenizer::SEP_ID]
+        );
     }
 
     #[test]

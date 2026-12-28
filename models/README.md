@@ -134,7 +134,9 @@ with the table disabled.
 ## Data packing (`prepare`)
 
 - Sources: every `*.jsonl` in `--data` dirs (english + rust), parsed
-  rows: `[bos] user [sep] (thinking [sep]) assistant [sep] … [eos]`.
+  rows: `[bos] (SYSTEM: system [sep]) user [sep] (thinking [sep]) assistant [sep] … [eos]`.
+  The optional `system` field is prefixed with the fixed `SYSTEM: ` text
+  marker and its marker, prompt and separator are masked as context (0).
   A `code` field gets a context newline before its tokens. Loss mask is
   1 only on assistant tokens, code-field tokens, and the final eos;
   user/thinking/sep are context only.

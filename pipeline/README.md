@@ -46,7 +46,13 @@ cargo run --manifest-path pipeline/Cargo.toml -- check-rust data/english/rust_ex
 ```
 
 - Keys exactly `id, category, intent, difficulty, turns` (+ optional
-  `batch` string). Unknown keys are errors.
+  `batch` string, plus `system` and `thinking` when `row_schema` enables
+  them). Unknown keys are errors.
+- Optional `system` is one trimmed ASCII prompt (newlines and tabs
+  allowed, at most `rules.max_system_chars`). The packer prefixes it with
+  the fixed `SYSTEM: ` marker and masks the marker, prompt and following
+  separator as context, like the user turns. It is not part of the
+  near-duplicate sketch or heldout component key.
 - `category` is the file slug; `id` is `en_<category>_NNNNNN`; `intent`
   must be listed for that category in `categories.json` (this is what
   makes a category tweakable in one place); `difficulty` is exactly

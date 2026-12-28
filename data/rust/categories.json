@@ -9,10 +9,11 @@
     "intent",
     "difficulty",
     "turns",
+    "system",
     "thinking"
   ],
   "default_target_rows": 1000,
-  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra key: batch (string). Optional thinking key is enabled (same rule as english/). In a batch of 5 or more, at least 20 percent of rows must carry a #[test] that the tests gate runs. FFI or unsafe is allowed only in ffi_allowed_categories, with a SAFETY comment and a #[test].",
+  "notes": "One jsonl file per category, flat in rust/. File name is <name>.jsonl. Row category field must equal <name>. Optional extra keys: batch (string), system (string, enabled in row_schema, masked context with the fixed SYSTEM: marker), thinking (string, enabled in row_schema). In a batch of 5 or more, at least 20 percent of rows must carry a #[test] that the tests gate runs. FFI or unsafe is allowed only in ffi_allowed_categories, with a SAFETY comment and a #[test].",
   "rules": {
     "assistant_words_min": 8,
     "assistant_words_max": 60,

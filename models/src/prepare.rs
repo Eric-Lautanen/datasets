@@ -1,11 +1,13 @@
 //! Corpus preparation: pack rows into token sequences and split
 //! train/heldout by content component (DBllm prepare.rs pattern).
 //!
-//! Layout per example: [bos] user [sep] (<think> thinking [sep])
+//! Layout per example: [bos] (SYSTEM: system [sep]) user [sep] (<think> thinking [sep])
 //! assistant [sep] ... [eos] — separators only between turns, never a
 //! trailing [sep] before [eos] (that trained SEP->EOS as often as
-//! SEP->answer and made generation coin-flip into silence). Mask is 1
-//! on assistant tokens, code-field tokens, and the final eos; with
+//! SEP->answer and made generation coin-flip into silence). The optional
+//! system field is prefixed with the fixed `SYSTEM: ` text marker and fully
+//! masked as context. Mask is 1 on assistant tokens, code-field tokens, and
+//! the final eos; with
 //! thinking-as-target the thinking slot (marker, tokens, closing
 //! SEP) joins them. Other sep tokens are context.
 //! Heldout assignment is a pure function of content: rows sharing a
@@ -29,9 +31,14 @@ pub struct PackedExample {
     pub exid: String,
 }
 
+/// Fixed text marker before an optional row system prompt in packed ids.
+/// Chat clients must use the same marker and SEP boundaries.
+pub const SYSTEM_MARKER: &str = "SYSTEM: ";
+
 #[derive(Debug, Clone)]
 struct RawRow {
     id: String,
+    system: Option<String>,
     thinking: Option<String>,
     code: Option<String>,
     turns: Vec<(String, String)>,
@@ -125,8 +132,14 @@ fn load_rows(data_dirs: &[PathBuf]) -> Result<Vec<RawRow>, String> {
                 if turns.len() < 2 {
                     return Err(format!("{at}: row {id} has fewer than 2 turns"));
                 }
+                let system = match v.get("system") {
+                    Some(json::Value::Str(s)) => Some(s.to_string()),
+                    Some(_) => return Err(format!("{at}: system must be a string")),
+                    None => None,
+                };
                 rows.push(RawRow {
                     id,
+                    system,
                     thinking: v
                         .get("thinking")
                         .and_then(json::Value::as_str)
@@ -146,6 +159,19 @@ fn load_rows(data_dirs: &[PathBuf]) -> Result<Vec<RawRow>, String> {
 fn pack(row: &RawRow, tok: &Tokenizer, thinking_as_target: bool) -> PackedExample {
     let mut ids: Vec<u32> = vec![BOS_ID];
     let mut mask: Vec<u32> = vec![0];
+    if let Some(system) = &row.system {
+        // Fixed marker plus the prompt text: both are context, never targets.
+        for id in tok.encode(SYSTEM_MARKER) {
+            ids.push(id);
+            mask.push(0);
+        }
+        for id in tok.encode(system) {
+            ids.push(id);
+            mask.push(0);
+        }
+        ids.push(SEP_ID);
+        mask.push(0);
+    }
     for (idx, (role, text)) in row.turns.iter().enumerate() {
         let target = role == "assistant";
         for id in tok.encode(text) {
@@ -577,6 +603,9 @@ pub fn prepare(
         for (_, t) in &r.turns {
             pad_chars += count_pad(t);
         }
+        if let Some(s) = &r.system {
+            pad_chars += count_pad(s);
+        }
         if let Some(th) = &r.thinking {
             pad_chars += count_pad(th);
         }
@@ -595,6 +624,9 @@ pub fn prepare(
         let r = &rows[i];
         for (_, t) in &r.turns {
             texts.push(t.as_str());
+        }
+        if let Some(s) = &r.system {
+            texts.push(s.as_str());
         }
         if let Some(th) = &r.thinking {
             texts.push(th.as_str());
@@ -829,6 +861,7 @@ mod tests {
     fn split_seals_components() {
         let mk = |id: &str, u: &str, a: &str| RawRow {
             id: id.into(),
+            system: None,
             thinking: None,
             code: None,
             turns: vec![("user".into(), u.into()), ("assistant".into(), a.into())],
@@ -864,11 +897,82 @@ mod tests {
     }
 
     #[test]
+    fn packs_system_prompt_as_masked_context() {
+        let tok = Tokenizer::build_from_counts(
+            &atom_counts(&["be brief and answer plainly hello there friend"]),
+            200,
+        );
+        let system = "Be brief and answer plainly.";
+        let row = RawRow {
+            id: "r1".into(),
+            system: Some(system.into()),
+            thinking: None,
+            code: None,
+            turns: vec![
+                ("user".into(), "hello there friend".into()),
+                ("assistant".into(), "hello back to you".into()),
+            ],
+        };
+        let ex = pack(&row, &tok, false);
+        let mut want = vec![BOS_ID];
+        want.extend(tok.encode(SYSTEM_MARKER));
+        want.extend(tok.encode(system));
+        want.push(SEP_ID);
+        assert_eq!(&ex.ids[..want.len()], want.as_slice());
+        assert!(
+            ex.mask[..want.len()].iter().all(|&m| m == 0),
+            "system prefix must be masked context"
+        );
+        assert_eq!(
+            ex.ids[want.len()..].first(),
+            tok.encode("hello there friend").first()
+        );
+        assert_eq!(*ex.ids.last().unwrap(), EOS_ID);
+        assert_eq!(*ex.mask.last().unwrap(), 1);
+        assert_ne!(ex.ids[ex.ids.len() - 2], SEP_ID);
+    }
+
+    #[test]
+    fn system_prompt_does_not_join_components() {
+        let tok = Tokenizer::build_from_counts(
+            &atom_counts(&["be brief be short hello there friend hello to you too friend"]),
+            200,
+        );
+        let rows = vec![
+            RawRow {
+                id: "r1".into(),
+                system: Some("be brief".into()),
+                thinking: None,
+                code: None,
+                turns: vec![
+                    ("user".into(), "hello there friend".into()),
+                    ("assistant".into(), "hello to you too friend".into()),
+                ],
+            },
+            RawRow {
+                id: "r2".into(),
+                system: Some("be short".into()),
+                thinking: None,
+                code: None,
+                turns: vec![
+                    ("user".into(), "hello there friend".into()),
+                    ("assistant".into(), "hello to you too friend".into()),
+                ],
+            },
+        ];
+        let packed: Vec<PackedExample> = rows.iter().map(|r| pack(r, &tok, false)).collect();
+        let (train, _held) = split_rows(&rows, packed, None);
+        let in_train = |id: &str| train.iter().any(|e| e.exid == id);
+        assert_eq!(in_train("r1"), in_train("r2"));
+    }
+
+    #[test]
     fn frozen_held_ids_survive_text_edits() {
         // A frozen held list binds by id: rewriting r1's text (what a
         // curation echo pass does) cannot move it to train.
         let mk = |id: &str, u: &str, a: &str| RawRow {
             id: id.into(),
+            system: None,
             thinking: None,
             code: None,
             turns: vec![("user".into(), u.into()), ("assistant".into(), a.into())],
@@ -901,6 +1005,18 @@ mod tests {
             vec!["r1"]
         );
         assert_eq!(train2.len(), 1);
+    }
+
+    #[test]
+    fn loads_optional_system_prompt() {
+        let dir = std::env::temp_dir().join(format!("tiny-model-system-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let line = r#"{"id":"r1","system":"Be brief.","turns":[{"role":"user","text":"hello there"},{"role":"assistant","text":"hello back now"}]}"#;
+        std::fs::write(dir.join("rows.jsonl"), format!("{line}\n")).expect("write");
+        let rows = load_rows(&[dir.clone()]).expect("load");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].system.as_deref(), Some("Be brief."));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

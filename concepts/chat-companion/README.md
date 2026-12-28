@@ -14,11 +14,13 @@ the five tool definitions in `src/harness.rs` (`list_files`, `read_file`,
 `search`, `write_file`, `run_command`) with their descriptions and input
 schemas, marks read tools as approved and write tools as needing explicit
 confirmation, and shows the system prompt. The tools are definitions for
-testing only; the app does not execute them yet. Each send sends the whole
-transcript as `SYSTEM: <system prompt and tools>` followed by every earlier
-`USER:` and `ASSISTANT:` turn and the new `USER:` turn, ending in `ASSISTANT:`.
-Clear resets the transcript, so the next send starts a new conversation.
-`--ask` sends one user turn in the same format.
+testing only; the app does not execute them yet. Each send uses the trained
+packing format: `[bos] SYSTEM: <system prompt and tools> [sep] <user> [sep]
+<assistant> [sep] ... <user> [sep]` and then generates the reply. The system
+prompt is the first segment; every earlier transcript turn follows as plain
+text, each separated by a `[sep]` token. Clear resets the transcript, so the
+next send starts a new conversation. `--ask` sends one user turn in the same
+format.
 
 Run it from the repository root so the run directory is discoverable:
 

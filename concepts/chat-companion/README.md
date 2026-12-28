@@ -52,7 +52,8 @@ shows why it stopped: `stopped: EOS` or `stopped: cap 256`. `--ask` prints the
 same reason after the reply. Prompt prefill and token generation run on a
 worker thread and stream back to the UI, so the window stays responsive while
 the long harness prompt is processed; Clear or a new send cancels the active
-reply.
+reply. The app's dev profile uses optimization so `cargo run --quiet` can
+prefill the harness prompt within a few seconds while training is running.
 
 If no checkpoint loads, the header shows the load error and a reply says
 "No model is loaded."

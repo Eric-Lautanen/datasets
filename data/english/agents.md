@@ -60,11 +60,9 @@ One JSON object per line, LF only, no blank lines, no trailing spaces.
 | `text` | Plain English prose. No newlines outside a fenced block in `rust_examples`. ASCII only. Max 2000 characters. |
 
 The optional key `batch` (a short string) is allowed for provenance.
-The optional key `system` is enabled in `row_schema`: one trimmed ASCII
-system prompt (newlines and tabs allowed, up to 4000 characters, no fenced
-block needed). Keep it plain and specific; it is masked as context and
-prefixes the packed row with the fixed `SYSTEM: ` marker. Other optional
-keys are `thinking` (section 6b) and, where enabled, `code`.
+The optional key `thinking` is enabled in `row_schema` (section 6b).
+The optional key `system` is enabled in `row_schema` (section 2a).
+`code` is enabled only where the lane allows it.
 
 1 to 5 exchanges (2 to 10 turns). Most rows are 1 exchange. Multi turn rows
 belong in `multi_turn.jsonl` and are rare elsewhere.
@@ -78,6 +76,40 @@ Two mechanical rules that cost the most time when they are broken:
 - **Intent comes from the category, not from the row.** `categories.json`
   lists the allowed intents per category. A `debug` row in `refactoring`
   fails even when the text is good.
+
+### 2a. System prompt field (optional, enabled in `row_schema`)
+
+Rows that teach instruction-following or tool rules can carry one top-level
+`system` string. It is shared context, not a turn:
+
+```json
+{"id":"en_tool_calling_000010","category":"tool_calling","intent":"how_to",
+ "difficulty":"medium","system":"Use only the tools in the list. Read a tool schema before you call it.",
+ "turns":[{"role":"user","text":"..."},{"role":"assistant","text":"..."}]}
+```
+
+- `turns` still starts with `user`, alternates and ends with `assistant`.
+  Never encode a system message as a turn.
+- Value rules: one trimmed ASCII string, 1 to 4000 characters. Newlines and
+tabs are allowed; other control characters and non-ASCII are not. It must
+not contain the banned wire markers (`<|`, `[TICK`, `OBS: {`) or any
+`#[allow]` / `#[expect]` block.
+- Do not include the `SYSTEM: ` marker yourself. The packer adds it once and
+masks the marker, the prompt text and the following separator as context
+(loss mask 0). The user turns are also context; only assistant tokens, code
+tokens and final EOS train as targets.
+- Packed layout: `[bos] SYSTEM: <system> [sep] user [sep] ... [eos]`. Rows
+without `system` keep the old layout. The thinking slot (section 6b) stays
+after the first user separator, not after the system prompt.
+- Write only what the reply can follow: plain rules, tool names, when to call
+a tool, and what needs confirmation. Do not write a second conversation or
+canned answers. Keep the prompt specific to the row's task; do not attach one
+long shared prompt to every row.
+- The `system` text is left out of the near-duplicate sketch and the heldout
+component key, so a shared prompt does not link rows or trip dedup. The turns
+themselves must still be unique and answer the user's nouns.
+- Share: use `system` when the row tests instruction-following, tool use,
+or output rules; leave it absent on ordinary rows.
 
 ## 2b. Template law (enforced at append, 2026-12-19)
 
@@ -256,8 +288,10 @@ row gains one optional key:
   repeat the answer, no headers, no lists.
 - No thinking on greetings, thanks, small talk, or a plain fact. Zero there.
 - Share: about half the hard and debug rows, about one in three rows overall.
-- Wire format at train time: user, think marker, thinking, end marker,
-  assistant. The model learns one extra segment and can switch it off.
+- Wire format at train time: `[bos] (SYSTEM: system [sep]) user [sep]`,
+  think marker, thinking, closing `[sep]`, assistant, `[eos]`. The model
+  learns one extra segment and can switch it off; the optional system prompt
+  is context before the user turn and uses the marker from section 2a.
 - The key is optional and the row is valid without it. `validate` checks the
   word cap and the banned openers when the key is present.
 

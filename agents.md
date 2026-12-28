@@ -283,10 +283,11 @@ line was about 154k rows.
 ## Contributors
 
 Only signed-in GitHub accounts count as contributors. Do not pin
-contributor names in this file. Do not add `Co-Authored-By`,
-`Signed-off-by`, `Author`, or AI attribution lines to commits. The
-`.githooks/commit-msg` hook rejects them, and `main` is protected so
-other contributors need the owner's approval before they are added.
+contributor names in this file. AI harnesses, agents, and tools are not
+contributors. Do not add `Co-Authored-By`, `Signed-off-by`, `Author`,
+or AI attribution lines to commits; the `.githooks/commit-msg` hook
+rejects them. Pull requests from people are welcome. `main` is
+protected, so a pull request needs the owner's approval before it lands.
 
 ## Landing work
 

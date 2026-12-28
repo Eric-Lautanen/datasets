@@ -1,9 +1,12 @@
 #!/bin/sh
 # Only the repo owner may be credited as author or co-author.
+# AI harnesses, agents, and tools are not contributors; pull requests
+# from people are welcome.
 msg_file="$1"
 if grep -iE '^[[:space:]]*(co-authored-by|signed-off-by|author):' "$msg_file" | grep -viE 'Eric Lautanen|ericlautanen77@gmail\.com'; then
   echo "commit rejected: only Eric Lautanen may be credited as author or co-author." >&2
-  echo "Remove the extra attribution line, or ask the repo owner for permission." >&2
+  echo "AI harnesses and tools are not contributors. Remove the extra attribution line." >&2
+  echo "People are welcome to contribute through a pull request." >&2
   exit 1
 fi
 if grep -qiE 'Generated with (Freebuff|Codebuff)' "$msg_file"; then

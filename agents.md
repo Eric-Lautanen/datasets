@@ -280,6 +280,13 @@ line was about 154k rows.
   The remaining `validate` and `add` start-up cost is row loading and
   per-row law.
 
+## Contributors
+
+Eric-Lautanen is the only contributor. Do not add `Co-Authored-By`,
+`Signed-off-by`, `Author`, or AI attribution lines to commits. The
+`.githooks/commit-msg` hook rejects them, and `main` is protected so
+other contributors need the owner's approval before they are added.
+
 ## Landing work
 
 Sign-off is the operator's call. Spot-check generated rows and code

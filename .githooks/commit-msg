@@ -1,0 +1,13 @@
+#!/bin/sh
+# Only the repo owner may be credited as author or co-author.
+msg_file="$1"
+if grep -iE '^[[:space:]]*(co-authored-by|signed-off-by|author):' "$msg_file" | grep -viE 'Eric Lautanen|ericlautanen77@gmail\.com'; then
+  echo "commit rejected: only Eric Lautanen may be credited as author or co-author." >&2
+  echo "Remove the extra attribution line, or ask the repo owner for permission." >&2
+  exit 1
+fi
+if grep -qiE 'Generated with (Freebuff|Codebuff)' "$msg_file"; then
+  echo "commit rejected: do not add AI attribution footers." >&2
+  exit 1
+fi
+exit 0

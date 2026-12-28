@@ -69,7 +69,7 @@ usage:
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
               [--ngram-rows N] [--init CKPT] [--best-held F] [--log FILE]
               [--resume STATE] [--state-file FILE] [--stop-epoch N]
-              [--fresh] [--state-every N] [--auto-resume]
+              [--fresh] [--state-every N] [--state-sec F] [--auto-resume]
               [--retry-limit N] [--retry-delay-sec F]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
@@ -1097,10 +1097,23 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
             return 2;
         }
     };
-    // Mid-epoch state interval in optimizer steps (0 disables mid-epoch
-    // saves and keeps the old epoch-boundary-only behaviour).
+    // Mid-epoch state interval: save when either the step count
+    // (--state-every, 0 disables) or the wall-clock interval
+    // (--state-sec, 0 disables) is reached. Time-based saving matters
+    // for large batches where one step takes seconds.
     let state_every: usize = match cli.num("state-every", 1000usize) {
         Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let state_sec: f64 = match cli.num("state-sec", 300.0f64) {
+        Ok(v) if v.is_finite() && v >= 0.0 => v,
+        Ok(_) => {
+            eprintln!("--state-sec must be a finite non-negative number");
+            return 2;
+        }
         Err(e) => {
             eprintln!("{e}");
             return 2;
@@ -1550,6 +1563,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
         workers,
     };
     let mut pending_mid = mid_epoch;
+    let mut last_state_save = Instant::now();
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
     let mut probe_wall = 0.0f64;
@@ -1744,11 +1758,9 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                 adam.step(params_mut, grads, lr, 0.01);
             }
             steps_since_state += 1;
-            if state_every > 0
-                && fracs.is_empty()
-                && steps_since_state >= state_every
-                && step_no < total_steps
-            {
+            let due_steps = state_every > 0 && steps_since_state >= state_every;
+            let due_time = state_sec > 0.0 && last_state_save.elapsed().as_secs_f64() >= state_sec;
+            if fracs.is_empty() && step_no < total_steps && (due_steps || due_time) {
                 let prog = EpochProgress {
                     step_no,
                     next_epoch: epoch,
@@ -1766,6 +1778,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
                     return 1;
                 }
                 steps_since_state = 0;
+                last_state_save = Instant::now();
             }
         }
         if emit_points {
@@ -1830,6 +1843,7 @@ fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
             eprintln!("save state failed: {e}");
             return 1;
         }
+        last_state_save = Instant::now();
         if stop_epoch > 0 && epoch + 1 >= stop_epoch {
             log.line(&format!("stopped after epoch {} (state saved)", epoch + 1));
             break;

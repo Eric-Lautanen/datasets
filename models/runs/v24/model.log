@@ -10,3 +10,5 @@ resume from models/runs/v24/model_state.bin: epoch 6 step 17184 d 96 layers 12 b
 train: vocab 3072 d 96 layers 12 params 1626744 train_rows 183284 held_rows 13777 epochs 48 workers 14 loops 1 conv_k 0 ngram_rows 0
 resume from C:\github\Datasets\models\runs\v24\model_state.bin: epoch 6 step 17184 epoch_cursor 0 d 96 layers 12 best_held 1.9843
 train: vocab 3072 d 96 layers 12 params 1626744 train_rows 183284 held_rows 13777 epochs 48 workers 14 loops 1 conv_k 0 ngram_rows 0
+resume from C:\github\Datasets\models\runs\v24\model_state.bin: epoch 6 step 17184 epoch_cursor 0 d 96 layers 12 best_held 1.9843
+train: vocab 3072 d 96 layers 12 params 1626744 train_rows 183284 held_rows 13777 epochs 48 workers 14 loops 1 conv_k 0 ngram_rows 0

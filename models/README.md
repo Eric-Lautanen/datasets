@@ -90,9 +90,11 @@ best heldout, worker count, packed-dataset fingerprint and a mid-epoch
 cursor) to `--state-file FILE`, default `<out>_state.bin`, atomically:
 write a sibling `.tmp`, fsync it, then rename over the destination (brief
 retry on Windows sharing violations). Every completed epoch is saved, and
-with `--state-every N` (default 1000 optimizer steps, 0 disables) the
-state is also saved mid-epoch, so a crash loses at most N steps instead
-of a whole epoch.
+with `--state-every N` (default 1000 optimizer steps, 0 disables) or
+`--state-sec F` (default 300 seconds, 0 disables), whichever comes first,
+the state is also saved mid-epoch, so a crash loses at most one interval
+instead of a whole epoch (the time interval matters for large batches
+where one step takes seconds).
 
 A plain `model train --data DIR --out PREFIX ...` invocation is already
 auto-resuming: if the state file exists it loads it and continues on the

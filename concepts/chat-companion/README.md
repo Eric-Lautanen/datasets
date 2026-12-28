@@ -64,8 +64,13 @@ with the trainer's repetition penalty (1.15). Reasoning streams into a muted
 not included in later prompt turns or copied text. An empty reasoning segment
 hides the panel. Each bot bubble shows why it stopped: `stopped: EOS` or
 `stopped: cap 256`. `--ask` prints only the answer and the same stop reason.
-Checkpoints trained with `thinking_as_target=false` have an untrained
-reasoning slot, so their reasoning text may be mechanical until retrained. Prompt prefill and token generation run on a
+The UI uses the reasoning stage only when the checkpoint run's `meta.txt`
+records `thinking_as_target=true` and the vocab has the thinking marker.
+Otherwise it generates the answer directly, matching the model tool's
+default chat mode; checkpoints with `thinking_as_target=false` have an
+untrained reasoning slot and would otherwise derail the answer. The current
+corpus rows do not include system fields, so uncheck System for checkpoints
+trained on rows without a system prompt. Prompt prefill and token generation run on a
 worker thread and stream back to the UI, so the window stays responsive while
 the long harness prompt is processed; Clear or a new send cancels the active
 reply. The app's dev profile uses optimization so `cargo run --quiet` can

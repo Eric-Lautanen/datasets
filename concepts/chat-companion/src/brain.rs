@@ -1,3 +1,4 @@
+use crate::harness;
 use chat_companion::model::{self, Config, GenState, Params};
 use chat_companion::tokenizer::{self, Tokenizer};
 use std::fs;
@@ -39,12 +40,32 @@ pub struct Model {
     cfg: Config,
     params: Params,
     tok: Tokenizer,
+    thinking_as_target: bool,
+}
+
+/// Read the run metadata beside a checkpoint. Checkpoints from runs that
+/// did not train thinking targets must stay on the answer-only path.
+fn thinking_as_target(path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(meta) = fs::read_to_string(dir.join("meta.txt")) else {
+        return false;
+    };
+    meta.lines()
+        .any(|line| line.trim() == "thinking_as_target=true")
 }
 
 impl Model {
     pub fn load(path: &Path) -> Result<Model, String> {
+        let thinking_as_target = thinking_as_target(path);
         let (cfg, params, tok) = Params::load(path)?;
-        Ok(Model { cfg, params, tok })
+        Ok(Model {
+            cfg,
+            params,
+            tok,
+            thinking_as_target,
+        })
     }
 
     pub fn start_segments(&self, segments: &[String], max_tokens: usize) -> Generator {
@@ -63,9 +84,9 @@ impl Model {
         self.start_impl(segments, max_tokens, 0, cancel)
     }
 
-    /// Like start_segments_cancellable, but when the vocab has the thinking
-    /// marker it feeds that marker and generates a reasoning segment up to
-    /// [sep], then generates the answer. Matches the packed thinking slot.
+    /// Like start_segments_cancellable, but when the run trained thinking
+    /// targets and the vocab has the thinking marker, it feeds that marker
+    /// and generates a reasoning segment up to [sep], then the answer.
     pub fn start_reasoning_segments_cancellable(
         &self,
         segments: &[String],
@@ -86,7 +107,8 @@ impl Model {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let with_think = max_think_tokens > 0 && self.tok.think_id().is_some();
+        let with_think =
+            max_think_tokens > 0 && self.thinking_as_target && self.tok.think_id().is_some();
         let ids = prefill_ids(&self.tok, segments, with_think);
         let mut state = GenState::new(&self.cfg);
         let mut logits = Vec::new();
@@ -117,7 +139,17 @@ impl Model {
 
 fn prompt_ids(tok: &Tokenizer, segments: &[String]) -> Vec<u32> {
     let mut ids = vec![tokenizer::BOS_ID];
-    for segment in segments {
+    for (index, segment) in segments.iter().enumerate() {
+        // Packing encodes the fixed system marker separately from the
+        // system text, so keep that token boundary here too.
+        if index == 0 && segments.len() > 1 {
+            if let Some(system) = segment.strip_prefix(harness::SYSTEM_MARKER) {
+                ids.extend(tok.encode(harness::SYSTEM_MARKER));
+                ids.extend(tok.encode(system));
+                ids.push(tokenizer::SEP_ID);
+                continue;
+            }
+        }
         ids.extend(tok.encode(segment));
         ids.push(tokenizer::SEP_ID);
     }
@@ -403,12 +435,26 @@ mod tests {
             cfg,
             params: Params::zeros(&cfg),
             tok,
+            thinking_as_target: false,
         };
         let cancel = AtomicBool::new(true);
         let segments = ["hello".to_string()];
         assert!(model
             .start_segments_cancellable(&segments, 16, &cancel)
             .is_none());
+    }
+
+    #[test]
+    fn thinking_target_is_read_from_run_meta() {
+        let dir = std::env::temp_dir().join(format!("chat-companion-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let ckpt = dir.join("model.bin");
+        assert!(!thinking_as_target(&ckpt));
+        std::fs::write(dir.join("meta.txt"), "vocab=8\nthinking_as_target=false\n").expect("meta");
+        assert!(!thinking_as_target(&ckpt));
+        std::fs::write(dir.join("meta.txt"), "thinking_as_target=true\n").expect("meta");
+        assert!(thinking_as_target(&ckpt));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -424,7 +470,10 @@ mod tests {
         ];
         let ids = prompt_ids(&tok, &segments);
         let mut want = vec![tokenizer::BOS_ID];
-        for segment in &segments {
+        want.extend(tok.encode(harness::SYSTEM_MARKER));
+        want.extend(tok.encode("be brief hello"));
+        want.push(tokenizer::SEP_ID);
+        for segment in &segments[1..] {
             want.extend(tok.encode(segment));
             want.push(tokenizer::SEP_ID);
         }
@@ -462,6 +511,36 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_start_falls_back_without_thinking_target() {
+        let tok = Tokenizer::build_from_counts(&tokenizer::atom_counts(&["hello world"]), 128);
+        let cfg = Config {
+            vocab: tok.len(),
+            d: 8,
+            layers: 2,
+            ffn: 16,
+            loops: 1,
+            conv_k: 0,
+            ngram_rows: 0,
+        };
+        assert!(tok.think_id().is_some());
+        let model = Model {
+            cfg,
+            params: Params::zeros(&cfg),
+            tok,
+            thinking_as_target: false,
+        };
+        let segments = ["hello".to_string()];
+        let mut generator = model
+            .start_reasoning_segments_cancellable(&segments, 4, 2, &AtomicBool::new(false))
+            .expect("prompt is not cancelled");
+        assert_eq!(generator.stage, Stage::Answer);
+        match generator.next_event() {
+            StreamEvent::Done(reason) => assert_eq!(reason, StopReason::Eos),
+            other => panic!("expected done, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn generator_reports_eos_and_cap() {
         let cfg = Config {
             vocab: 128,
@@ -480,6 +559,7 @@ mod tests {
             cfg,
             params: Params::zeros(&cfg),
             tok,
+            thinking_as_target: false,
         };
         let segments = ["hello".to_string()];
         let mut eos = model.start_segments(&segments, 16);
@@ -509,6 +589,7 @@ mod tests {
             cfg,
             params: Params::zeros(&cfg),
             tok,
+            thinking_as_target: true,
         };
         let word = model.tok.encode("hello")[0];
         let segments = ["hello".to_string()];

@@ -148,6 +148,19 @@ mod windows {
         cy: i32,
     }
 
+    #[repr(C)]
+    struct PaintStruct {
+        dc: Handle,
+        erase: i32,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        restore: i32,
+        inc_update: i32,
+        reserved: [u8; 32],
+    }
+
     struct GdiText {
         dc: Handle,
         fonts: HashMap<usize, (Handle, i32)>,
@@ -231,8 +244,8 @@ mod windows {
         fn DestroyWindow(window: Handle) -> i32;
         fn GetDC(window: Handle) -> Handle;
         fn ReleaseDC(window: Handle, dc: Handle) -> i32;
-        fn BeginPaint(window: Handle, paint: *mut c_void) -> Handle;
-        fn EndPaint(window: Handle, paint: *const c_void) -> i32;
+        fn BeginPaint(window: Handle, paint: *mut PaintStruct) -> Handle;
+        fn EndPaint(window: Handle, paint: *const PaintStruct) -> i32;
         fn InvalidateRect(window: Handle, rect: *const c_void, erase: i32) -> i32;
         fn ScreenToClient(window: Handle, point: *mut Point) -> i32;
         fn TrackMouseEvent(info: *mut TrackMouse) -> i32;
@@ -522,7 +535,7 @@ mod windows {
                     0
                 }
                 WM_PAINT => {
-                    let mut paint_struct = mem::zeroed();
+                    let mut paint_struct: PaintStruct = mem::zeroed();
                     let dc = BeginPaint(window, &mut paint_struct);
                     paint(dc, &state.canvas);
                     EndPaint(window, &paint_struct);

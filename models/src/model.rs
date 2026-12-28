@@ -7,6 +7,7 @@
 //! updated state. No short convolution in v1 (documented divergence).
 
 use crate::tokenizer::Tokenizer;
+use std::io::Write;
 
 // ---------------------------------------------------------------- rng
 
@@ -446,15 +447,21 @@ impl Params {
     }
 }
 
-/// Complete trainer state saved after each epoch, so a run can stop
-/// and resume later on the same schedule: weights, Adam moments and
-/// step counter, RNG position, schedule position and best heldout.
-/// File layout (little-endian): magic "TRST1\0", 7 u32 config words
-/// (vocab, d, layers, ffn, loops, conv_k, ngram_rows), 9 u64 meta words
-/// (adam_t, step_no, next_epoch, total_steps, warmup, seed, bsz,
-/// epochs, max_steps), f32 lr_peak, f32 best_held, u64 rng state, u8
-/// spare-present flag, f32 spare, then the f32 parameter, Adam m and
-/// Adam v arrays in `Params::write_f32s` order.
+/// Complete trainer state saved after each epoch (and periodically
+/// mid-epoch), so a run can stop and resume later on the same
+/// schedule: weights, Adam moments and step counter, RNG position,
+/// schedule position, best heldout, and the mid-epoch cursor (shuffle
+/// RNG snapshot, start index and running epoch accumulators).
+/// File layout (little-endian): magic "TRST2\0" ("TRST1\0" still loads),
+/// 7 u32 config words (vocab, d, layers, ffn, loops, conv_k, ngram_rows),
+/// 9 u64 meta words (adam_t, step_no, next_epoch, total_steps, warmup,
+/// seed, bsz, epochs, max_steps), f32 lr_peak, f32 best_held, u64 rng
+/// state, u8 spare-present flag, f32 spare, then the TRST2 extension:
+/// u64 data_tag, u64 workers, u64 epoch_step_idx, u64 epoch_start_step,
+/// f32 epoch_loss_sum, u64 epoch_tokens, u64 epoch_seq_tokens, f32
+/// last_lr, u64 epoch_rng state, u8 epoch_rng spare flag, f32 epoch_rng
+/// spare; then the f32 parameter, Adam m and Adam v arrays in
+/// `Params::write_f32s` order.
 pub struct TrainState {
     pub cfg: Config,
     pub params: Params,
@@ -470,13 +477,29 @@ pub struct TrainState {
     pub bsz: usize,
     pub epochs: usize,
     pub max_steps: usize,
+    /// Fingerprint of the packed dataset this state was trained on;
+    /// 0 means "unknown" (a TRST1 state written before this check).
+    pub data_tag: u64,
+    /// Worker count that produced this state; 0 means unknown (TRST1).
+    pub workers: usize,
+    /// Number of batch starts already consumed in `next_epoch` (mid-epoch
+    /// checkpoint); 0 at an epoch boundary.
+    pub epoch_step_idx: usize,
+    pub epoch_start_step: usize,
+    pub epoch_loss_sum: f32,
+    pub epoch_tokens: usize,
+    pub epoch_seq_tokens: usize,
+    pub last_lr: f32,
+    /// RNG snapshot taken before the current epoch's shuffles, so a
+    /// mid-epoch resume rebuilds the identical order/starts plan.
+    pub epoch_rng: Rng,
 }
 
 impl TrainState {
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
         let cfg = &self.cfg;
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"TRST1\0");
+        buf.extend_from_slice(b"TRST2\0");
         for v in [
             cfg.vocab,
             cfg.d,
@@ -503,24 +526,70 @@ impl TrainState {
         buf.extend_from_slice(&rng_state.to_le_bytes());
         buf.push(u8::from(rng_spare.is_some()));
         buf.extend_from_slice(&rng_spare.unwrap_or(0.0).to_le_bytes());
+        buf.extend_from_slice(&self.data_tag.to_le_bytes());
+        buf.extend_from_slice(&(self.workers as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.epoch_step_idx as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.epoch_start_step as u64).to_le_bytes());
+        buf.extend_from_slice(&self.epoch_loss_sum.to_le_bytes());
+        buf.extend_from_slice(&(self.epoch_tokens as u64).to_le_bytes());
+        buf.extend_from_slice(&(self.epoch_seq_tokens as u64).to_le_bytes());
+        buf.extend_from_slice(&self.last_lr.to_le_bytes());
+        let (epoch_rng_state, epoch_rng_spare) = self.epoch_rng.state();
+        buf.extend_from_slice(&epoch_rng_state.to_le_bytes());
+        buf.push(u8::from(epoch_rng_spare.is_some()));
+        buf.extend_from_slice(&epoch_rng_spare.unwrap_or(0.0).to_le_bytes());
         self.params.write_f32s(&mut buf);
         self.adam.m.write_f32s(&mut buf);
         self.adam.v.write_f32s(&mut buf);
-        // Atomic save: write a sibling temp file, then rename over the
-        // destination, so a crash mid-write cannot corrupt a good state.
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &buf).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path)
-            .map_err(|e| format!("cannot rename {} to {}: {e}", tmp.display(), path.display()))
+        // Atomic save: write and fsync a sibling temp file, then rename
+        // over the destination, so a crash mid-write cannot corrupt a
+        // good state. Retry the rename briefly: on Windows a scanner or
+        // indexer can hold the destination open for a moment.
+        let mut tmp_os = path.as_os_str().to_os_string();
+        tmp_os.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp_os);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+        }
+        {
+            let mut f = std::fs::File::create(&tmp)
+                .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+            f.write_all(&buf)
+                .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+            f.sync_all()
+                .map_err(|e| format!("cannot sync {}: {e}", tmp.display()))?;
+        }
+        let mut last_err = String::new();
+        for attempt in 0..5u64 {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err =
+                        format!("cannot rename {} to {}: {e}", tmp.display(), path.display());
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                    }
+                }
+            }
+        }
+        Err(last_err)
     }
 
     pub fn load(path: &std::path::Path) -> Result<TrainState, String> {
         let data =
             std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut pos = 0usize;
-        if state_take(&data, &mut pos, 6)? != b"TRST1\0" {
+        let magic = state_take(&data, &mut pos, 6)?;
+        let version = if magic == b"TRST1\0" {
+            1
+        } else if magic == b"TRST2\0" {
+            2
+        } else {
             return Err("state bad magic".into());
-        }
+        };
         let mut words = [0usize; 7];
         for w in words.iter_mut() {
             *w = state_u32(&data, &mut pos)? as usize;
@@ -561,6 +630,9 @@ impl TrainState {
         if spare_flag > 1 {
             return Err("state rng spare flag is invalid".into());
         }
+        if spare_flag == 1 && !spare_val.is_finite() {
+            return Err("state rng spare value is not finite".into());
+        }
         let rng_spare = if spare_flag == 1 {
             Some(spare_val)
         } else {
@@ -580,6 +652,67 @@ impl TrainState {
         if !lr_peak.is_finite() || lr_peak <= 0.0 || best_held.is_nan() {
             return Err("state lr_peak or best_held is not a valid number".into());
         }
+        let mut rng = Rng::new(0);
+        rng.set_state(rng_state, rng_spare);
+        let (
+            data_tag,
+            workers,
+            epoch_step_idx,
+            epoch_start_step,
+            epoch_loss_sum,
+            epoch_tokens,
+            epoch_seq_tokens,
+            last_lr,
+            epoch_rng,
+        ) = if version >= 2 {
+            let data_tag = state_u64(&data, &mut pos)?;
+            let workers = state_u64(&data, &mut pos)? as usize;
+            let epoch_step_idx = state_u64(&data, &mut pos)? as usize;
+            let epoch_start_step = state_u64(&data, &mut pos)? as usize;
+            let epoch_loss_sum = state_f32(&data, &mut pos)?;
+            let epoch_tokens = state_u64(&data, &mut pos)? as usize;
+            let epoch_seq_tokens = state_u64(&data, &mut pos)? as usize;
+            let last_lr = state_f32(&data, &mut pos)?;
+            let er_state = state_u64(&data, &mut pos)?;
+            let er_flag = state_take(&data, &mut pos, 1)?[0];
+            let er_spare = state_f32(&data, &mut pos)?;
+            if er_flag > 1 {
+                return Err("state epoch rng spare flag is invalid".into());
+            }
+            if er_flag == 1 && !er_spare.is_finite() {
+                return Err("state epoch rng spare value is not finite".into());
+            }
+            let mut er = Rng::new(0);
+            er.set_state(er_state, if er_flag == 1 { Some(er_spare) } else { None });
+            (
+                data_tag,
+                workers,
+                epoch_step_idx,
+                epoch_start_step,
+                epoch_loss_sum,
+                epoch_tokens,
+                epoch_seq_tokens,
+                last_lr,
+                er,
+            )
+        } else {
+            (0, 0, 0, 0, 0.0, 0, 0, lr_peak, rng.clone())
+        };
+        if workers > 4096 {
+            return Err("state worker count is implausible".into());
+        }
+        if epoch_step_idx > meta[1] as usize || epoch_start_step > meta[1] as usize {
+            return Err("state epoch cursor is out of range".into());
+        }
+        if epoch_step_idx > 0 && meta[2] as usize >= meta[7] as usize {
+            return Err("state has a mid-epoch cursor on a completed epoch".into());
+        }
+        if epoch_step_idx > 0 && meta[1] >= meta[3] {
+            return Err("state has a mid-epoch cursor on an exhausted step budget".into());
+        }
+        if !epoch_loss_sum.is_finite() || !last_lr.is_finite() || last_lr < 0.0 {
+            return Err("state epoch accumulators are not valid numbers".into());
+        }
         let params = Params::read_f32s(&cfg, &data, &mut pos)?;
         let m = Params::read_f32s(&cfg, &data, &mut pos)?;
         let v = Params::read_f32s(&cfg, &data, &mut pos)?;
@@ -589,8 +722,6 @@ impl TrainState {
         if !params_finite(&params) || !params_finite(&m) || !params_finite(&v) {
             return Err("state has a non-finite parameter or optimizer value".into());
         }
-        let mut rng = Rng::new(0);
-        rng.set_state(rng_state, rng_spare);
         Ok(TrainState {
             cfg,
             params,
@@ -610,6 +741,15 @@ impl TrainState {
             max_steps: meta[8] as usize,
             best_held,
             lr_peak,
+            data_tag,
+            workers,
+            epoch_step_idx,
+            epoch_start_step,
+            epoch_loss_sum,
+            epoch_tokens,
+            epoch_seq_tokens,
+            last_lr,
+            epoch_rng,
         })
     }
 }
@@ -2628,6 +2768,8 @@ mod tests {
         let mut adam = Adam::new(&cfg);
         adam.step(&mut params, &grads, 0.01, 0.01);
         let (st, spare) = rng.state();
+        let mut epoch_rng = Rng::new(99);
+        let _ = epoch_rng.next_f32();
         let state = super::TrainState {
             cfg,
             params: params.clone(),
@@ -2643,6 +2785,15 @@ mod tests {
             bsz: 8,
             epochs: 6,
             max_steps: 0,
+            data_tag: 0x1234_5678_9abc_def0,
+            workers: 8,
+            epoch_step_idx: 5,
+            epoch_start_step: 12,
+            epoch_loss_sum: 2.25,
+            epoch_tokens: 77,
+            epoch_seq_tokens: 99,
+            last_lr: 0.0025,
+            epoch_rng: epoch_rng.clone(),
         };
         let dir = std::env::temp_dir().join(format!("tiny-model-state-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -2661,6 +2812,15 @@ mod tests {
         assert_eq!(got.seed, 7);
         assert_eq!(got.bsz, 8);
         assert_eq!(got.epochs, 6);
+        assert_eq!(got.data_tag, 0x1234_5678_9abc_def0);
+        assert_eq!(got.workers, 8);
+        assert_eq!(got.epoch_step_idx, 5);
+        assert_eq!(got.epoch_start_step, 12);
+        assert_eq!(got.epoch_loss_sum, 2.25);
+        assert_eq!(got.epoch_tokens, 77);
+        assert_eq!(got.epoch_seq_tokens, 99);
+        assert_eq!(got.last_lr, 0.0025);
+        assert_eq!(got.epoch_rng.state(), epoch_rng.state());
         assert_eq!(got.adam.t, state.adam.t);
         assert_eq!(got.rng.state(), (st, spare));
         assert_eq!(got.params.emb, params.emb);
@@ -2680,7 +2840,7 @@ mod tests {
         // are refused instead of loading a corrupt state.
         state.save(&path).expect("save state again");
         let good = std::fs::read(&path).expect("read state");
-        assert_eq!(&good[..6], b"TRST1\0");
+        assert_eq!(&good[..6], b"TRST2\0");
         let bad = dir.join("bad.bin");
         let mut b = good.clone();
         b[50..58].copy_from_slice(&99u64.to_le_bytes());
@@ -2690,10 +2850,67 @@ mod tests {
         b[110..114].copy_from_slice(&f32::NAN.to_le_bytes());
         std::fs::write(&bad, &b).expect("write nan best_held");
         assert!(super::TrainState::load(&bad).is_err());
+        // TRST2 extension ends at byte 196; parameters start at 196.
         let mut b = good.clone();
-        b[127..131].copy_from_slice(&f32::NAN.to_le_bytes());
+        b[196..200].copy_from_slice(&f32::NAN.to_le_bytes());
         std::fs::write(&bad, &b).expect("write nan param");
         assert!(super::TrainState::load(&bad).is_err());
+        // A mid-epoch cursor on a finished epoch is refused.
+        let mut b = good.clone();
+        b[50..58].copy_from_slice(&6u64.to_le_bytes());
+        std::fs::write(&bad, &b).expect("write completed next_epoch");
+        assert!(super::TrainState::load(&bad).is_err());
+        // A TRST1 state (no extension) still loads with safe defaults.
+        let state1 = super::TrainState {
+            epoch_step_idx: 0,
+            epoch_start_step: 0,
+            epoch_loss_sum: 0.0,
+            epoch_tokens: 0,
+            epoch_seq_tokens: 0,
+            last_lr: 0.003,
+            epoch_rng: rng.clone(),
+            ..state
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"TRST1\0");
+        let cfg = &state1.cfg;
+        for v in [
+            cfg.vocab,
+            cfg.d,
+            cfg.layers,
+            cfg.ffn,
+            cfg.loops,
+            cfg.conv_k,
+            cfg.ngram_rows,
+        ] {
+            buf.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        buf.extend_from_slice(&(state1.adam.t as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.step_no as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.next_epoch as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.total_steps as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.warmup as u64).to_le_bytes());
+        buf.extend_from_slice(&state1.seed.to_le_bytes());
+        buf.extend_from_slice(&(state1.bsz as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.epochs as u64).to_le_bytes());
+        buf.extend_from_slice(&(state1.max_steps as u64).to_le_bytes());
+        buf.extend_from_slice(&state1.lr_peak.to_le_bytes());
+        buf.extend_from_slice(&state1.best_held.to_le_bytes());
+        let (rs, rp) = state1.rng.state();
+        buf.extend_from_slice(&rs.to_le_bytes());
+        buf.push(u8::from(rp.is_some()));
+        buf.extend_from_slice(&rp.unwrap_or(0.0).to_le_bytes());
+        state1.params.write_f32s(&mut buf);
+        state1.adam.m.write_f32s(&mut buf);
+        state1.adam.v.write_f32s(&mut buf);
+        let old = dir.join("old.bin");
+        std::fs::write(&old, &buf).expect("write trst1");
+        let got1 = super::TrainState::load(&old).expect("load trst1");
+        assert_eq!(got1.data_tag, 0);
+        assert_eq!(got1.workers, 0);
+        assert_eq!(got1.epoch_step_idx, 0);
+        assert_eq!(got1.last_lr, state1.lr_peak);
+        assert_eq!(got1.params.emb, state1.params.emb);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

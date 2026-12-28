@@ -18,7 +18,7 @@ use prepare::PackedExample;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Tee every trainer stdout line to a log file as well, so a run leaves
 /// its own epoch/throughput history even when stdout is not redirected.
@@ -69,6 +69,8 @@ usage:
               [--held-fracs F[,F...]] [--max-steps N] [--loops N] [--conv-k N]
               [--ngram-rows N] [--init CKPT] [--best-held F] [--log FILE]
               [--resume STATE] [--state-file FILE] [--stop-epoch N]
+              [--fresh] [--state-every N] [--auto-resume]
+              [--retry-limit N] [--retry-delay-sec F]
   model gen --ckpt FILE --prompt TEXT [--tokens N] [--temp F] [--seed N]
             [--raw] [--think] [--think-tokens N] [--greedy] [--top-k N]
             [--rep-penalty F]
@@ -109,7 +111,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         if let Some(key) = a.strip_prefix("--") {
             if matches!(
                 key,
-                "raw" | "think" | "greedy" | "thinking-target" | "breakdown" | "freeze-held"
+                "raw"
+                    | "think"
+                    | "greedy"
+                    | "thinking-target"
+                    | "breakdown"
+                    | "freeze-held"
+                    | "fresh"
+                    | "auto-resume"
             ) {
                 flags.insert(key.to_string(), "true".to_string());
                 i += 1;
@@ -417,6 +426,18 @@ fn check_resume_flags(cli: &Cli, st: &model::TrainState) -> Result<(), String> {
             ));
         }
     }
+    // Worker count changes the float accumulation order, so a resume
+    // with a different explicit worker count would no longer match the
+    // uninterrupted run. 0 is the auto flag: let the state win.
+    if st.workers > 0 && cli.get("workers").is_some() {
+        let given: usize = cli.num("workers", st.workers)?;
+        if given != 0 && given != st.workers {
+            return Err(format!(
+                "--workers {given} disagrees with the resume state ({}); the state file is the authority",
+                st.workers
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -443,7 +464,489 @@ fn check_init_flags(cli: &Cli, cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_train(cli: &Cli) -> i32 {
+// ------------------------------------------------------- auto-resume support
+
+/// Exclusive lock held for the lifetime of a trainer or supervisor
+/// process; the OS releases it when the process dies, so a stale lock
+/// file never blocks a restart.
+struct RunLock {
+    _file: std::fs::File,
+}
+
+fn sibling_path(out_prefix: &Path, suffix: &str) -> PathBuf {
+    let mut os = out_prefix.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn acquire_run_lock(path: &Path) -> Result<RunLock, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot open lock {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.set_len(0);
+            let _ = file.write_all(format!("{}\n", std::process::id()).as_bytes());
+            let _ = file.flush();
+            Ok(RunLock { _file: file })
+        }
+        Err(e) => Err(format!(
+            "another process is already training into this output (lock {}: {e})",
+            path.display()
+        )),
+    }
+}
+
+fn default_state_path(out_prefix: &Path) -> PathBuf {
+    sibling_path(out_prefix, "_state.bin")
+}
+
+/// State path authority: explicit --state-file, else the --resume path
+/// (so a resumed run keeps updating the state it read), else the
+/// default `<out>_state.bin` next to the checkpoints.
+fn resolve_state_path(cli: &Cli, out_prefix: &Path) -> PathBuf {
+    if let Some(p) = cli.get("state-file") {
+        return PathBuf::from(p);
+    }
+    if let Some(r) = cli.get("resume") {
+        return PathBuf::from(r);
+    }
+    default_state_path(out_prefix)
+}
+
+/// A fresh run must not silently auto-resume an old state; move the old
+/// state aside to `<state>.bak` (kept for recovery) instead of deleting.
+fn move_state_aside(path: &Path) -> Result<Option<PathBuf>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let bak = PathBuf::from(bak_os);
+    std::fs::rename(path, &bak).map_err(|e| {
+        format!(
+            "cannot move existing state {} aside to {}: {e}",
+            path.display(),
+            bak.display()
+        )
+    })?;
+    Ok(Some(bak))
+}
+
+fn fnv_word(mut h: u64, w: u64) -> u64 {
+    h ^= w;
+    h.wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+/// Fingerprint of the packed dataset (vocab size, every example's ids,
+/// mask and exid) so a resume cannot silently continue on different
+/// data that happens to share a vocabulary size.
+fn packed_data_tag(
+    tok: &tokenizer::Tokenizer,
+    train: &[PackedExample],
+    held: &[PackedExample],
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h = fnv_word(h, tok.len() as u64);
+    for atom in &tok.vocab {
+        h = fnv_word(h, atom.len() as u64);
+        for &b in atom.as_bytes() {
+            h = fnv_word(h, b as u64);
+        }
+    }
+    for ex in train.iter().chain(held.iter()) {
+        h = fnv_word(h, ex.ids.len() as u64);
+        for &id in &ex.ids {
+            h = fnv_word(h, id as u64);
+        }
+        for &m in &ex.mask {
+            h = fnv_word(h, m as u64);
+        }
+        for &b in ex.exid.as_bytes() {
+            h = fnv_word(h, b as u64);
+        }
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+/// Deterministic epoch plan: shuffle row order, sort modest blocks by
+/// length for homogeneous batches, then shuffle batch starts. The RNG
+/// advances only here, so a snapshot taken before the call rebuilds the
+/// identical plan for a mid-epoch resume.
+fn epoch_plan(train: &[PackedExample], bsz: usize, rng: &mut Rng) -> (Vec<usize>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..train.len()).collect();
+    rng.shuffle(&mut order);
+    let bucket = bsz.saturating_mul(64);
+    for block in order.chunks_mut(bucket) {
+        block.sort_by_key(|&idx| train[idx].ids.len());
+    }
+    let mut starts: Vec<usize> = (0..order.len()).step_by(bsz).collect();
+    rng.shuffle(&mut starts);
+    (order, starts)
+}
+
+/// Protocol scalars that never change during a run; grouped so the
+/// state snapshot helper stays under the argument-count lint.
+struct RunMeta {
+    total_steps: usize,
+    warmup: usize,
+    best_held: f32,
+    lr_peak: f32,
+    seed: u64,
+    bsz: usize,
+    epochs: usize,
+    max_steps: usize,
+    data_tag: u64,
+    workers: usize,
+}
+
+struct EpochProgress {
+    step_no: usize,
+    next_epoch: usize,
+    epoch_step_idx: usize,
+    epoch_start_step: usize,
+    epoch_loss_sum: f32,
+    epoch_tokens: usize,
+    epoch_seq_tokens: usize,
+    last_lr: f32,
+    epoch_rng: Rng,
+}
+
+fn snapshot_state(
+    cfg: Config,
+    params: &Params,
+    adam: &Adam,
+    rng: &Rng,
+    meta: &RunMeta,
+    prog: &EpochProgress,
+) -> model::TrainState {
+    model::TrainState {
+        cfg,
+        params: params.clone(),
+        adam: Adam {
+            m: adam.m.clone(),
+            v: adam.v.clone(),
+            t: adam.t,
+        },
+        rng: rng.clone(),
+        step_no: prog.step_no,
+        next_epoch: prog.next_epoch,
+        total_steps: meta.total_steps,
+        warmup: meta.warmup,
+        best_held: meta.best_held,
+        lr_peak: meta.lr_peak,
+        seed: meta.seed,
+        bsz: meta.bsz,
+        epochs: meta.epochs,
+        max_steps: meta.max_steps,
+        data_tag: meta.data_tag,
+        workers: meta.workers,
+        epoch_step_idx: prog.epoch_step_idx,
+        epoch_start_step: prog.epoch_start_step,
+        epoch_loss_sum: prog.epoch_loss_sum,
+        epoch_tokens: prog.epoch_tokens,
+        epoch_seq_tokens: prog.epoch_seq_tokens,
+        last_lr: prog.last_lr,
+        epoch_rng: prog.epoch_rng.clone(),
+    }
+}
+
+struct MidEpoch {
+    step_idx: usize,
+    start_step: usize,
+    loss_sum: f32,
+    tokens: usize,
+    seq_tokens: usize,
+    last_lr: f32,
+    rng: Rng,
+}
+
+/// Remove supervisor-only flags and the resume/state flags the
+/// supervisor owns, so the child gets the user's training flags only.
+fn filter_supervise_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--auto-resume" | "--fresh" => {
+                i += 1;
+            }
+            "--retry-limit" | "--retry-delay-sec" | "--resume" | "--state-file" => {
+                i += 2;
+            }
+            _ => {
+                out.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn supervise_note(log: &Path, msg: &str) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[{ts}] {msg}");
+    eprintln!("{line}");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn state_progress(st: &model::TrainState) -> (usize, usize, usize, usize) {
+    (st.next_epoch, st.epoch_step_idx, st.step_no, st.epochs)
+}
+
+/// Last completed epoch number in a trainer run log, if any.
+fn log_last_epoch(path: &Path) -> Option<usize> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut last = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("epoch ") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Ok(n) = tok.parse::<usize>() {
+                    last = Some(n);
+                }
+            }
+        }
+    }
+    last
+}
+
+fn cmd_train_supervise(cli: &Cli, args: &[String]) -> i32 {
+    if let Err(e) = cli.req("data") {
+        eprintln!("{e}");
+        return 2;
+    }
+    let out_s = match cli.req("out") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if cli.get("fresh").is_some() && cli.get("resume").is_some() {
+        eprintln!("--resume and --fresh cannot be combined");
+        return 2;
+    }
+    let retry_limit: usize = match cli.num("retry-limit", 5usize) {
+        Ok(v) if v >= 1 => v,
+        Ok(_) => {
+            eprintln!("--retry-limit must be at least 1");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let retry_delay: f64 = match cli.num("retry-delay-sec", 2.0f64) {
+        Ok(v) if v.is_finite() && v >= 0.0 => v,
+        Ok(_) => {
+            eprintln!("--retry-delay-sec must be a finite non-negative number");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let out_prefix = PathBuf::from(&out_s);
+    if let Some(parent) = out_prefix.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
+    let state_path = resolve_state_path(cli, &out_prefix);
+    if let (Some(r), Some(s)) = (cli.get("resume"), cli.get("state-file")) {
+        if Path::new(r) != Path::new(s) {
+            eprintln!(
+                "with --auto-resume, --resume {r} and --state-file {s} must name the same file"
+            );
+            return 2;
+        }
+    }
+    if cli.get("resume").is_some() && cli.get("fresh").is_none() && !state_path.is_file() {
+        eprintln!("--resume state {} does not exist", state_path.display());
+        return 2;
+    }
+    if let Some(parent) = state_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
+    let lock_path = sibling_path(&out_prefix, ".supervise.lock");
+    let _lock = match acquire_run_lock(&lock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let note_path = sibling_path(&out_prefix, ".supervise.log");
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cannot resolve current executable: {e}");
+            return 1;
+        }
+    };
+    let child_args = filter_supervise_args(args);
+    let fresh = cli.get("fresh").is_some();
+    let mut failures = 0usize;
+    let mut last_progress: Option<(usize, usize, usize, usize)> = None;
+    let mut first = true;
+    loop {
+        if fresh && first {
+            match move_state_aside(&state_path) {
+                Ok(Some(bak)) => supervise_note(
+                    &note_path,
+                    &format!(
+                        "fresh run: moved existing state {} to {}",
+                        state_path.display(),
+                        bak.display()
+                    ),
+                ),
+                Ok(None) => {}
+                Err(e) => {
+                    supervise_note(&note_path, &e);
+                    return 1;
+                }
+            }
+        }
+        let state_exists = state_path.is_file();
+        if state_exists {
+            match model::TrainState::load(&state_path) {
+                Ok(st) => {
+                    supervise_note(
+                        &note_path,
+                        &format!(
+                            "state {}: epoch {} step {} (epoch cursor {}) d {} layers {} best_held {:.4}",
+                            state_path.display(),
+                            st.next_epoch,
+                            st.step_no,
+                            st.epoch_step_idx,
+                            st.cfg.d,
+                            st.cfg.layers,
+                            st.best_held
+                        ),
+                    );
+                }
+                Err(e) => {
+                    supervise_note(
+                        &note_path,
+                        &format!(
+                            "state {} is unreadable ({e}); refusing to restart from scratch (restore the file, move it aside, or pass --fresh)",
+                            state_path.display()
+                        ),
+                    );
+                    return 1;
+                }
+            }
+        }
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("train").args(&child_args);
+        cmd.arg("--state-file").arg(&state_path);
+        if state_exists {
+            cmd.arg("--resume").arg(&state_path);
+        }
+        supervise_note(
+            &note_path,
+            &format!(
+                "launching trainer (state {}, fresh_start {})",
+                if state_exists { "resume" } else { "new" },
+                fresh && first
+            ),
+        );
+        let status = cmd.status();
+        first = false;
+        let code = match &status {
+            Ok(s) => s.code(),
+            Err(e) => {
+                supervise_note(&note_path, &format!("cannot launch {}: {e}", exe.display()));
+                None
+            }
+        };
+        if matches!(&status, Ok(s) if s.success()) {
+            let complete = model::TrainState::load(&state_path)
+                .map(|st| st.next_epoch >= st.epochs || st.step_no >= st.total_steps)
+                .unwrap_or(false);
+            if complete {
+                supervise_note(&note_path, "trainer exited successfully; run complete");
+            } else {
+                supervise_note(
+                    &note_path,
+                    "trainer exited successfully but the state is not complete (stopped early)",
+                );
+            }
+            return 0;
+        }
+        if code == Some(2) {
+            supervise_note(
+                &note_path,
+                "trainer rejected the configuration (exit 2); not retrying",
+            );
+            return 2;
+        }
+        let new_progress = model::TrainState::load(&state_path)
+            .ok()
+            .map(|st| state_progress(&st));
+        if new_progress.is_some() && new_progress != last_progress {
+            failures = 0;
+            last_progress = new_progress;
+        }
+        failures += 1;
+        if failures >= retry_limit {
+            supervise_note(
+                &note_path,
+                &format!(
+                    "giving up after {failures} failed attempt(s) without progress (exit {:?})",
+                    code
+                ),
+            );
+            return 1;
+        }
+        let delay = (retry_delay * 2f64.powi((failures - 1) as i32)).min(60.0);
+        supervise_note(
+            &note_path,
+            &format!(
+                "trainer exited with {:?}; retry {failures}/{retry_limit} in {delay:.1}s",
+                code
+            ),
+        );
+        std::thread::sleep(Duration::from_secs_f64(delay));
+    }
+}
+
+fn cmd_train(cli: &Cli, args: &[String]) -> i32 {
+    if cli.get("auto-resume").is_some() {
+        return cmd_train_supervise(cli, args);
+    }
     let data_s = match cli.req("data") {
         Ok(s) => s,
         Err(e) => {
@@ -467,11 +970,64 @@ fn cmd_train(cli: &Cli) -> i32 {
             }
         }
     }
+    if cli.get("fresh").is_some() && cli.get("resume").is_some() {
+        eprintln!("--resume and --fresh cannot be combined");
+        return 2;
+    }
+    let state_file = resolve_state_path(cli, &out_prefix);
+    if let Some(parent) = state_file.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("cannot create {}: {e}", parent.display());
+                return 1;
+            }
+        }
+    }
+    let lock_path = sibling_path(&out_prefix, ".lock");
+    let _lock = match acquire_run_lock(&lock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let fresh_bak = if cli.get("fresh").is_some() {
+        match move_state_aside(&state_file) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
     let log_path = match cli.get("log") {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(format!("{}.log", out_prefix.display())),
     };
-    let mut log = RunLog::open(&log_path, cli.get("resume").is_some());
+    let explicit_resume = cli.get("resume").map(|s| s.to_string());
+    let auto_resume =
+        explicit_resume.is_none() && cli.get("fresh").is_none() && state_file.is_file();
+    let resume_path: Option<String> = match (&explicit_resume, auto_resume) {
+        (Some(r), _) => Some(r.clone()),
+        (None, true) => Some(state_file.display().to_string()),
+        _ => None,
+    };
+    let mut log = RunLog::open(&log_path, resume_path.is_some());
+    if let Some(bak) = &fresh_bak {
+        log.line(&format!(
+            "fresh run: moved existing state {} to {}",
+            state_file.display(),
+            bak.display()
+        ));
+    }
+    if auto_resume {
+        log.line(&format!(
+            "auto-resume: found state {}",
+            state_file.display()
+        ));
+    }
     let mut epochs: usize = match cli.num("epochs", 16) {
         Ok(v) => v,
         Err(e) => {
@@ -496,7 +1052,7 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let workers: usize = if workers_flag > 0 {
+    let mut workers: usize = if workers_flag > 0 {
         workers_flag
     } else {
         std::thread::available_parallelism()
@@ -541,7 +1097,15 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 2;
         }
     };
-    let state_file: Option<PathBuf> = cli.get("state-file").map(PathBuf::from);
+    // Mid-epoch state interval in optimizer steps (0 disables mid-epoch
+    // saves and keeps the old epoch-boundary-only behaviour).
+    let state_every: usize = match cli.num("state-every", 1000usize) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
 
     let (tok, train, held) = match prepare::load_packed(Path::new(&data_s)) {
         Ok(v) => v,
@@ -550,6 +1114,7 @@ fn cmd_train(cli: &Cli) -> i32 {
             return 1;
         }
     };
+    let data_tag = packed_data_tag(&tok, &train, &held);
     // Epoch count the vocabulary plan assumed (prepare --epochs); the
     // exposure floor of `vocab auto` depends on it.
     let planned_epochs: Option<usize> = prepare::read_meta(Path::new(&data_s))
@@ -625,11 +1190,11 @@ fn cmd_train(cli: &Cli) -> i32 {
         }
     };
     let init_ckpt: Option<String> = cli.get("init").map(|s| s.to_string());
-    let resume_path: Option<String> = cli.get("resume").map(|s| s.to_string());
     if resume_path.is_some() && init_ckpt.is_some() {
         eprintln!("--resume and --init cannot be combined");
         return 2;
     }
+    let mut mid_epoch: Option<MidEpoch> = None;
     let resume = match &resume_path {
         Some(path) => match model::TrainState::load(Path::new(path)) {
             Ok(st) => {
@@ -641,25 +1206,96 @@ fn cmd_train(cli: &Cli) -> i32 {
                     );
                     return 2;
                 }
+                if st.data_tag != 0 && st.data_tag != data_tag {
+                    eprintln!(
+                        "--resume state was saved for a different packed dataset (state tag {:016x}, current data tag {:016x})",
+                        st.data_tag, data_tag
+                    );
+                    return 2;
+                }
                 if let Err(e) = check_resume_flags(cli, &st) {
                     eprintln!("{e}");
                     return 2;
                 }
                 if st.next_epoch >= st.epochs || st.step_no >= st.total_steps {
-                    eprintln!(
-                        "--resume state has nothing left to train: epoch {} of {}, step {} of {}",
-                        st.next_epoch, st.epochs, st.step_no, st.total_steps
-                    );
-                    return 2;
+                    // The run reached its end in the state; a crash may
+                    // have landed between the last state save and the
+                    // final checkpoint write. Finalize idempotently
+                    // instead of refusing or retraining.
+                    let final_path = PathBuf::from(format!("{}_final.bin", out_prefix.display()));
+                    if let Err(e) = st.params.save(&st.cfg, &tok, &final_path) {
+                        eprintln!("{e}");
+                        return 1;
+                    }
+                    if held.is_empty() {
+                        let best_path = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
+                        if let Err(e) = st.params.save(&st.cfg, &tok, &best_path) {
+                            eprintln!("{e}");
+                            return 1;
+                        }
+                    } else {
+                        let best_path = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
+                        if !best_path.is_file() {
+                            log.line(&format!(
+                                "warning: {}_best.bin is missing for a completed state; the final checkpoint is intact",
+                                out_prefix.display()
+                            ));
+                        }
+                    }
+                    log.line(&format!(
+                        "resume complete: epoch {} of {}, step {} of {}; wrote {}_final.bin (best heldout {:.4})",
+                        st.next_epoch,
+                        st.epochs,
+                        st.step_no,
+                        st.total_steps,
+                        out_prefix.display(),
+                        st.best_held
+                    ));
+                    return 0;
+                }
+                if st.workers > 0 {
+                    workers = st.workers;
+                }
+                if st.epoch_step_idx > 0 {
+                    if !fracs.is_empty() {
+                        eprintln!(
+                            "--held-fracs cannot resume a mid-epoch state; finish the epoch first or pass --fresh"
+                        );
+                        return 2;
+                    }
+                    mid_epoch = Some(MidEpoch {
+                        step_idx: st.epoch_step_idx,
+                        start_step: st.epoch_start_step,
+                        loss_sum: st.epoch_loss_sum,
+                        tokens: st.epoch_tokens,
+                        seq_tokens: st.epoch_seq_tokens,
+                        last_lr: st.last_lr,
+                        rng: st.epoch_rng.clone(),
+                    });
+                }
+                if let Some(last_epoch) = log_last_epoch(&log_path) {
+                    if last_epoch > st.next_epoch + 1 {
+                        log.line(&format!(
+                            "warning: run log reports epoch {last_epoch} but state is at epoch {}; the state may be stale (was the run started without --state-file?)",
+                            st.next_epoch
+                        ));
+                    }
                 }
                 log.line(&format!(
-                    "resume from {path}: epoch {} step {} d {} layers {} best_held {:.4}",
-                    st.next_epoch, st.step_no, st.cfg.d, st.cfg.layers, st.best_held
+                    "resume from {path}: epoch {} step {} epoch_cursor {} d {} layers {} best_held {:.4}",
+                    st.next_epoch,
+                    st.step_no,
+                    st.epoch_step_idx,
+                    st.cfg.d,
+                    st.cfg.layers,
+                    st.best_held
                 ));
                 Some(st)
             }
             Err(e) => {
-                eprintln!("cannot load --resume {path}: {e}");
+                eprintln!(
+                    "cannot load --resume {path}: {e} (restore the file, move it aside, or pass --fresh to start over)"
+                );
                 return 1;
             }
         },
@@ -898,6 +1534,22 @@ fn cmd_train(cli: &Cli) -> i32 {
     }
     let mut batch_grads = model::zero_grads(&cfg);
     let mut last_lr = lr_peak_run;
+    if let Some(mid) = &mid_epoch {
+        last_lr = mid.last_lr;
+    }
+    let mut meta = RunMeta {
+        total_steps,
+        warmup,
+        best_held,
+        lr_peak: lr_peak_run,
+        seed: state_seed,
+        bsz,
+        epochs,
+        max_steps,
+        data_tag,
+        workers,
+    };
+    let mut pending_mid = mid_epoch;
     let mut run_seq_tokens = 0usize;
     let mut run_target_tokens = 0usize;
     let mut probe_wall = 0.0f64;
@@ -907,23 +1559,62 @@ fn cmd_train(cli: &Cli) -> i32 {
         if step_no >= total_steps {
             break;
         }
-        let mut order: Vec<usize> = (0..train.len()).collect();
-        rng.shuffle(&mut order);
-        // Length bucketing for the parallel batch path. Sequence lengths
-        // are very skewed (median ~105, p99 ~577 tokens), so a batch of
-        // 8 split one example per worker waits for its longest member
-        // and leaves roughly half the workers idle. Sorting within
-        // modest blocks of the shuffled order makes batches
-        // length-homogeneous; shuffling the batches afterwards keeps
-        // step order random. Step count, batch size, merge order and LR
-        // schedule are unchanged.
-        let bucket = bsz.saturating_mul(64);
-        for block in order.chunks_mut(bucket) {
-            block.sort_by_key(|&idx| train[idx].ids.len());
-        }
-        let mut starts: Vec<usize> = (0..order.len()).step_by(bsz).collect();
-        rng.shuffle(&mut starts);
-        let epoch_start_step = step_no;
+        let saved_mid = if epoch == start_epoch {
+            pending_mid.take()
+        } else {
+            None
+        };
+        let epoch_rng_snapshot;
+        let (
+            order,
+            starts,
+            epoch_start_step,
+            mut epoch_loss,
+            mut epoch_tokens,
+            mut epoch_seq_tokens,
+            skip,
+        ) = if let Some(mid) = saved_mid {
+            if mid.start_step + mid.step_idx != step_no {
+                eprintln!(
+                    "resume state cursor mismatch: epoch_start {} + cursor {} != step {}",
+                    mid.start_step, mid.step_idx, step_no
+                );
+                return 1;
+            }
+            epoch_rng_snapshot = mid.rng.clone();
+            let mut plan_rng = epoch_rng_snapshot.clone();
+            let (order, starts) = epoch_plan(&train, bsz, &mut plan_rng);
+            if mid.step_idx >= starts.len() {
+                eprintln!(
+                    "resume state cursor {} is beyond the epoch plan ({} starts)",
+                    mid.step_idx,
+                    starts.len()
+                );
+                return 1;
+            }
+            last_lr = mid.last_lr;
+            (
+                order,
+                starts,
+                mid.start_step,
+                mid.loss_sum,
+                mid.tokens,
+                mid.seq_tokens,
+                mid.step_idx,
+            )
+        } else {
+            // Length bucketing for the parallel batch path. Sequence
+            // lengths are very skewed (median ~105, p99 ~577 tokens),
+            // so a batch of 8 split one example per worker waits for
+            // its longest member and leaves roughly half the workers
+            // idle. Sorting within modest blocks of the shuffled order
+            // makes batches length-homogeneous; shuffling the batches
+            // afterwards keeps step order random. Step count, batch
+            // size, merge order and LR schedule are unchanged.
+            epoch_rng_snapshot = rng.clone();
+            let (order, starts) = epoch_plan(&train, bsz, &mut rng);
+            (order, starts, step_no, 0.0f32, 0usize, 0usize, 0usize)
+        };
         let epoch_steps = starts
             .len()
             .min(total_steps.saturating_sub(epoch_start_step));
@@ -933,8 +1624,8 @@ fn cmd_train(cli: &Cli) -> i32 {
             .collect();
         let mut next_frac = 0usize;
         let emit_points = !fracs.is_empty() && !held.is_empty();
-        let (mut epoch_loss, mut epoch_tokens, mut epoch_seq_tokens) = (0.0f32, 0usize, 0usize);
-        for &start in &starts {
+        let mut steps_since_state = 0usize;
+        for (sidx, &start) in starts.iter().enumerate().skip(skip) {
             if step_no >= total_steps {
                 break;
             }
@@ -1031,27 +1722,51 @@ fn cmd_train(cli: &Cli) -> i32 {
                     step_no + 1
                 );
                 step_no += 1;
-                continue;
-            }
-            if gn > 1.0 {
-                model::scale_grads(grads, 1.0 / gn);
-            }
-            step_no += 1;
-            let lr = if step_no <= warmup {
-                lr_peak_run * step_no as f32 / warmup as f32
             } else {
-                let prog = (step_no - warmup) as f32 / (total_steps - warmup).max(1) as f32;
-                lr_peak_run * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
-            };
-            last_lr = lr;
-            let params_mut = match std::sync::Arc::get_mut(&mut params) {
-                Some(p) => p,
-                None => {
-                    eprintln!("params still shared at optimizer step");
+                if gn > 1.0 {
+                    model::scale_grads(grads, 1.0 / gn);
+                }
+                step_no += 1;
+                let lr = if step_no <= warmup {
+                    lr_peak_run * step_no as f32 / warmup as f32
+                } else {
+                    let prog = (step_no - warmup) as f32 / (total_steps - warmup).max(1) as f32;
+                    lr_peak_run * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos())
+                };
+                last_lr = lr;
+                let params_mut = match std::sync::Arc::get_mut(&mut params) {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("params still shared at optimizer step");
+                        return 1;
+                    }
+                };
+                adam.step(params_mut, grads, lr, 0.01);
+            }
+            steps_since_state += 1;
+            if state_every > 0
+                && fracs.is_empty()
+                && steps_since_state >= state_every
+                && step_no < total_steps
+            {
+                let prog = EpochProgress {
+                    step_no,
+                    next_epoch: epoch,
+                    epoch_step_idx: sidx + 1,
+                    epoch_start_step,
+                    epoch_loss_sum: epoch_loss,
+                    epoch_tokens,
+                    epoch_seq_tokens,
+                    last_lr,
+                    epoch_rng: epoch_rng_snapshot.clone(),
+                };
+                let st = snapshot_state(cfg, &params, &adam, &rng, &meta, &prog);
+                if let Err(e) = st.save(&state_file) {
+                    eprintln!("save state failed: {e}");
                     return 1;
                 }
-            };
-            adam.step(params_mut, grads, lr, 0.01);
+                steps_since_state = 0;
+            }
         }
         if emit_points {
             let ctx = HeldCtx {
@@ -1092,37 +1807,28 @@ fn cmd_train(cli: &Cli) -> i32 {
         ));
         if held_loss.is_finite() && held_loss < best_held {
             best_held = held_loss;
+            meta.best_held = best_held;
             let p = PathBuf::from(format!("{}_best.bin", out_prefix.display()));
             if let Err(e) = params.save(&cfg, &tok, &p) {
                 eprintln!("save best failed: {e}");
                 return 1;
             }
         }
-        if let Some(p) = &state_file {
-            let st = model::TrainState {
-                cfg,
-                params: (*params).clone(),
-                adam: Adam {
-                    m: adam.m.clone(),
-                    v: adam.v.clone(),
-                    t: adam.t,
-                },
-                rng: rng.clone(),
-                step_no,
-                next_epoch: epoch + 1,
-                total_steps,
-                warmup,
-                best_held,
-                lr_peak: lr_peak_run,
-                seed: state_seed,
-                bsz,
-                epochs,
-                max_steps,
-            };
-            if let Err(e) = st.save(p) {
-                eprintln!("save state failed: {e}");
-                return 1;
-            }
+        let prog = EpochProgress {
+            step_no,
+            next_epoch: epoch + 1,
+            epoch_step_idx: 0,
+            epoch_start_step: 0,
+            epoch_loss_sum: 0.0,
+            epoch_tokens: 0,
+            epoch_seq_tokens: 0,
+            last_lr,
+            epoch_rng: rng.clone(),
+        };
+        let st = snapshot_state(cfg, &params, &adam, &rng, &meta, &prog);
+        if let Err(e) = st.save(&state_file) {
+            eprintln!("save state failed: {e}");
+            return 1;
         }
         if stop_epoch > 0 && epoch + 1 >= stop_epoch {
             log.line(&format!("stopped after epoch {} (state saved)", epoch + 1));
@@ -1903,7 +2609,7 @@ fn main() {
         "prepare" => cmd_prepare(&cli),
         "freeze-held" => cmd_freeze_held(&cli),
         "code-eval" => cmd_code_eval(&cli),
-        "train" => cmd_train(&cli),
+        "train" => cmd_train(&cli, &args[1..]),
         "gen" => cmd_gen(&cli),
         "probe" => cmd_probe(&cli),
         "eval" => cmd_eval(&cli),
@@ -1918,7 +2624,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_init_flags, check_resume_flags, parse_args, parse_fracs, Cli, RunLog};
+    use super::{
+        check_init_flags, check_resume_flags, filter_supervise_args, parse_args, parse_fracs,
+        resolve_state_path, Cli, RunLog,
+    };
     use crate::model::{Adam, Config, Params, Rng, TrainState};
 
     fn cli_of(args: &[&str]) -> Cli {
@@ -1981,6 +2690,15 @@ mod tests {
             bsz: 8,
             epochs: 3,
             max_steps: 0,
+            data_tag: 0,
+            workers: 8,
+            epoch_step_idx: 0,
+            epoch_start_step: 0,
+            epoch_loss_sum: 0.0,
+            epoch_tokens: 0,
+            epoch_seq_tokens: 0,
+            last_lr: 0.003,
+            epoch_rng: Rng::new(1),
         };
         assert!(check_resume_flags(&cli_of(&["--resume", "s.bin", "--bsz", "8"]), &st).is_ok());
         assert!(
@@ -1988,6 +2706,73 @@ mod tests {
         );
         let same = cli_of(&["--resume", "s.bin", "--best-held", "1.8604"]);
         assert!(check_resume_flags(&same, &st).is_ok());
+        assert!(check_resume_flags(&cli_of(&["--resume", "s.bin", "--workers", "8"]), &st).is_ok());
+        assert!(check_resume_flags(&cli_of(&["--resume", "s.bin", "--workers", "0"]), &st).is_ok());
+        assert!(
+            check_resume_flags(&cli_of(&["--resume", "s.bin", "--workers", "4"]), &st).is_err()
+        );
+    }
+
+    #[test]
+    fn state_path_defaults_and_supervisor_args() {
+        let out = std::path::Path::new("models/runs/v1/model");
+        let cli = cli_of(&["--data", "d", "--out", "models/runs/v1/model"]);
+        assert_eq!(
+            resolve_state_path(&cli, out),
+            std::path::PathBuf::from("models/runs/v1/model_state.bin")
+        );
+        let cli = cli_of(&["--data", "d", "--out", "x", "--resume", "custom.bin"]);
+        assert_eq!(
+            resolve_state_path(&cli, out),
+            std::path::PathBuf::from("custom.bin")
+        );
+        let cli = cli_of(&[
+            "--data",
+            "d",
+            "--out",
+            "x",
+            "--state-file",
+            "s.bin",
+            "--resume",
+            "r.bin",
+        ]);
+        assert_eq!(
+            resolve_state_path(&cli, out),
+            std::path::PathBuf::from("s.bin")
+        );
+        let args: Vec<String> = [
+            "--data",
+            "models/runs/v24",
+            "--out",
+            "models/runs/v24/model",
+            "--workers",
+            "14",
+            "--auto-resume",
+            "--retry-limit",
+            "3",
+            "--retry-delay-sec",
+            "1.5",
+            "--resume",
+            "old.bin",
+            "--state-file",
+            "state.bin",
+            "--fresh",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let filtered = filter_supervise_args(&args);
+        assert_eq!(
+            filtered,
+            vec![
+                "--data",
+                "models/runs/v24",
+                "--out",
+                "models/runs/v24/model",
+                "--workers",
+                "14"
+            ]
+        );
     }
 
     #[test]

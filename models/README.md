@@ -82,28 +82,64 @@ average after every layer. Checkpoints use TMDL3 (one extra word for the
 conv width); older TMDL1/TMDL2 checkpoints still load with conv off. `--conv-k`
 cannot be combined with `--loops > 1`.
 
-### Resuming a run
+### Resuming a run (automatic)
 
-`--state-file FILE` writes the full trainer state (`TRST1` binary: weights,
+`train` always writes its full trainer state (`TRST2` binary: weights,
 Adam moments and step counter, RNG position, step/epoch/schedule position,
-best heldout) after every epoch, atomically. `--resume FILE` loads that state
-and continues on the same schedule: the run log is appended, the epoch loop
-starts at the saved next epoch, and the restored optimizer, RNG and LR
-schedule make a stop-and-resume run match an uninterrupted one (same worker
-count) byte for byte on the final and best checkpoints. `--stop-epoch N`
-stops cleanly after epoch N with the state saved, so a resume can be tested
-on a short run. `--resume` cannot be combined with `--init`. On resume the
-state file is the authority for the protocol: shape, vocabulary, batching,
-epochs, step budget, schedule and seed come from the state, an explicit flag
-that disagrees with it refuses to start, and a state with no epochs or steps
-left also refuses instead of exiting after training nothing. The state load
-rejects a corrupt schedule and any non-finite parameter or optimizer float.
-`--best-held` on resume must match the state. `--init` loads the shape
-from the checkpoint and refuses a `--d`, `--layers`, `--loops`, `--conv-k`
-or `--ngram-rows` flag that disagrees with it. A fresh run logs a warning
-when `train --epochs` differs from the `prepare --epochs` that chose the
-vocab (the exposure floor assumes it), and when the dynamic shape target
-is beyond the shape grid (`model::dynamic_shape_with_ngram`).
+best heldout, worker count, packed-dataset fingerprint and a mid-epoch
+cursor) to `--state-file FILE`, default `<out>_state.bin`, atomically:
+write a sibling `.tmp`, fsync it, then rename over the destination (brief
+retry on Windows sharing violations). Every completed epoch is saved, and
+with `--state-every N` (default 1000 optimizer steps, 0 disables) the
+state is also saved mid-epoch, so a crash loses at most N steps instead
+of a whole epoch.
+
+A plain `model train --data DIR --out PREFIX ...` invocation is already
+auto-resuming: if the state file exists it loads it and continues on the
+same schedule (the run log is appended, the epoch loop resumes at the
+saved epoch and batch cursor, and the restored optimizer, RNG and LR
+schedule make a stop-and-resume run match an uninterrupted one byte for
+byte on the final and best checkpoints at the same worker count).
+`--fresh` starts a new run instead and moves any existing state aside to
+`<state>.bak` (never deletes it). `--resume FILE` remains explicit and
+writes back to `FILE` unless `--state-file` is also given. `--stop-epoch
+N` stops cleanly after epoch N with the state saved, so a resume can be
+tested on a short run. `--resume` cannot be combined with `--init` or
+`--fresh`. On resume the state file is the authority for the protocol:
+shape, vocabulary, packed-data fingerprint, batching, worker count,
+epochs, step budget, schedule and seed come from the state; an explicit
+flag that disagrees refuses to start. A completed state (all epochs or
+steps done) finalizes `_final.bin` and exits 0 instead of failing, which
+closes the crash window between the last state save and the final
+checkpoint write. The state load rejects corrupt schedules, trailing
+bytes, non-finite parameter/optimizer/accumulator/RNG floats, a state
+saved for different packed data, and a mid-epoch cursor on a completed
+epoch or exhausted step budget; `--fresh` is the explicit way out. A
+resume also warns when the run log reports epochs far ahead of the state,
+which catches a run started before state saving existed. `TRST1` states
+still load (worker count and data tag unknown, epoch-boundary only) and
+are written back as `TRST2`. `--best-held` on resume must match the
+state.
+
+`--auto-resume` turns on a supervisor: it launches the trainer as a child
+process, holds an exclusive lock on `<out>.supervise.lock` (the trainer
+also holds `<out>.lock`; the OS releases both on process death), and if
+the child exits non-zero restarts it with exponential backoff
+(`--retry-delay-sec`, default 2, capped at 60s) up to `--retry-limit`
+consecutive failures without state progress (default 5). State progress
+resets the failure counter. Exit code 2 (bad flags or config) is never
+retried, and an unreadable state stops the supervisor instead of
+silently starting over from scratch. Supervisor decisions are appended to
+`<out>.supervise.log`. To keep a run alive across a reboot, register the
+supervisor as a logon task, for example with absolute paths:
+`schtasks /Create /TN "Maya v24 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --auto-resume"`.
+
+`--init` loads the shape from the checkpoint and refuses a `--d`,
+`--layers`, `--loops`, `--conv-k` or `--ngram-rows` flag that disagrees
+with it. A fresh run logs a warning when `train --epochs` differs from
+the `prepare --epochs` that chose the vocab (the exposure floor assumes
+it), and when the dynamic shape target is beyond the shape grid
+(`model::dynamic_shape_with_ngram`).
 
 `--ngram-rows N` (default 0 = off; 192 is the B7 arm) adds a hashed bigram
 lookup table to the input embedding, indexed by FNV-1a over the previous two

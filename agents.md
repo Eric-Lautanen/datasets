@@ -282,7 +282,8 @@ line was about 154k rows.
 
 ## Contributors
 
-Eric-Lautanen is the only contributor. Do not add `Co-Authored-By`,
+Only signed-in GitHub accounts count as contributors. Do not pin
+contributor names in this file. Do not add `Co-Authored-By`,
 `Signed-off-by`, `Author`, or AI attribution lines to commits. The
 `.githooks/commit-msg` hook rejects them, and `main` is protected so
 other contributors need the owner's approval before they are added.

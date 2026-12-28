@@ -2,6 +2,7 @@ target/
 **/.pipeline.lock
 models/runs/**/*.lock
 models/runs/**/*.supervise.log
+models/runs/**/*.watch.log
 models/runs/**/*.tmp
 models/runs/**/*.bak
 tmp/

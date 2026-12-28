@@ -1176,7 +1176,7 @@ pub fn validate_row_with_metrics(
                     "system has a control character".to_string(),
                     &mut errors,
                 );
-            } else if s.chars().any(|c| !c.is_ascii()) {
+            } else if !s.is_ascii() {
                 err(
                     "non_ascii",
                     "system has non-ASCII (plain ASCII only)".to_string(),

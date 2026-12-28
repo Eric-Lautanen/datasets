@@ -298,8 +298,10 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
     };
 
     // Rules, with per-field defaults.
-    let mut rules = Rules::default();
-    rules.system_enabled = system_enabled_schema;
+    let mut rules = Rules {
+        system_enabled: system_enabled_schema,
+        ..Rules::default()
+    };
     if let Some(robj) = root.get("rules").and_then(Value::as_obj) {
         check_keys(
             &mut errors,
@@ -473,7 +475,6 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
             rules.min_rows_for_frame_check,
             &mut errors,
         );
-        rules.system_enabled = system_enabled_schema;
         rules.max_system_chars = rule_i64(
             root,
             "max_system_chars",

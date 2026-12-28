@@ -1013,7 +1013,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let line = r#"{"id":"r1","system":"Be brief.","turns":[{"role":"user","text":"hello there"},{"role":"assistant","text":"hello back now"}]}"#;
         std::fs::write(dir.join("rows.jsonl"), format!("{line}\n")).expect("write");
-        let rows = load_rows(&[dir.clone()]).expect("load");
+        let rows = load_rows(std::slice::from_ref(&dir)).expect("load");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].system.as_deref(), Some("Be brief."));
         let _ = std::fs::remove_dir_all(&dir);

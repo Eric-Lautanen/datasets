@@ -45,24 +45,9 @@ impl Model {
         Ok(Model { cfg, params, tok })
     }
 
-    pub fn start(&self, prompt: &str, max_tokens: usize) -> Generator {
-        let segments = [prompt.to_string()];
-        self.start_segments(&segments, max_tokens)
-    }
-
     pub fn start_segments(&self, segments: &[String], max_tokens: usize) -> Generator {
         self.start_segments_cancellable(segments, max_tokens, &AtomicBool::new(false))
             .expect("prompt is not cancelled")
-    }
-
-    pub fn start_cancellable(
-        &self,
-        prompt: &str,
-        max_tokens: usize,
-        cancel: &AtomicBool,
-    ) -> Option<Generator> {
-        let segments = [prompt.to_string()];
-        self.start_segments_cancellable(&segments, max_tokens, cancel)
     }
 
     /// Prompt segments are encoded exactly like a packed row: [bos], then
@@ -299,7 +284,8 @@ mod tests {
     }
 
     fn app_greedy(model: &Model, prompt: &str, max_tokens: usize) -> String {
-        let mut generator = model.start(prompt, max_tokens);
+        let segments = [prompt.to_string()];
+        let mut generator = model.start_segments(&segments, max_tokens);
         let (out, _) = generator.advance(max_tokens);
         out
     }
@@ -324,7 +310,10 @@ mod tests {
             tok,
         };
         let cancel = AtomicBool::new(true);
-        assert!(model.start_cancellable("hello", 16, &cancel).is_none());
+        let segments = ["hello".to_string()];
+        assert!(model
+            .start_segments_cancellable(&segments, 16, &cancel)
+            .is_none());
     }
 
     #[test]
@@ -380,11 +369,12 @@ mod tests {
             params: Params::zeros(&cfg),
             tok,
         };
-        let mut eos = model.start("hello", 16);
+        let segments = ["hello".to_string()];
+        let mut eos = model.start_segments(&segments, 16);
         let (out, reason) = eos.advance(16);
         assert!(out.is_empty());
         assert_eq!(reason, Some(StopReason::Eos));
-        let mut cap = model.start("hello", 0);
+        let mut cap = model.start_segments(&segments, 0);
         let (out, reason) = cap.advance(1);
         assert!(out.is_empty());
         assert_eq!(reason, Some(StopReason::Cap));

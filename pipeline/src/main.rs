@@ -38,7 +38,7 @@ usage:
   pipeline atlas [--english DIR] [--out FILE.csv] [--detail FILE.csv]
                  [--breakdown FILE] [--top N] [--ngram N]
   pipeline check-rust PATH... [--edition 2021] [--clippy] [--run] [--run-timeout N]
-  pipeline check-overlap [--english DIR | --data DIR[,DIR]] [--held-ids FILE] [--suite FILE]
+  pipeline check-overlap [--english DIR | --data DIR[,DIR]] [--held-ids FILE] [--suite FILE] [--out FILE]
   pipeline check-voice [--english DIR]
   pipeline check-template [--english DIR] [--top N]
   pipeline vocab [--english DIR] [--out FILE.csv] [--top N] [--ngram N]
@@ -661,6 +661,13 @@ fn cmd_check_overlap(cli: &Cli) -> i32 {
     let mut hits = 0usize;
     let mut heldout_hits = 0usize;
     let mut test_hits = 0usize;
+    let mut buckets = [0usize; 4];
+    let mut detail = cli.flags.get("out").map(|p| {
+        (
+            PathBuf::from(p),
+            String::from("id,source,kind,similarity,exact\n"),
+        )
+    });
     for entry in &rows {
         if !entry.valid || refs.is_held(&entry.row.id) {
             continue;
@@ -672,6 +679,22 @@ fn cmd_check_overlap(cli: &Cli) -> i32 {
                 test_hits += 1;
             } else {
                 heldout_hits += 1;
+            }
+            let bucket = if hit.exact {
+                0
+            } else if hit.similarity >= 0.60 {
+                1
+            } else if hit.similarity >= 0.45 {
+                2
+            } else {
+                3
+            };
+            buckets[bucket] += 1;
+            if let Some((_, csv)) = &mut detail {
+                csv.push_str(&format!(
+                    "{},{},{},{:.4},{}\n",
+                    entry.row.id, hit.source, hit.kind, hit.similarity, hit.exact
+                ));
             }
             if hits <= 40 {
                 let how = if hit.exact {
@@ -688,6 +711,17 @@ fn cmd_check_overlap(cli: &Cli) -> i32 {
     }
     if hits > 40 {
         println!("... and {} more overlapping train rows", hits - 40);
+    }
+    println!(
+        "overlap buckets: exact={} 0.60-1.0={} 0.45-0.60={} 0.30-0.45={}",
+        buckets[0], buckets[1], buckets[2], buckets[3]
+    );
+    if let Some((path, csv)) = detail {
+        if let Err(e) = std::fs::write(&path, csv) {
+            eprintln!("cannot write {}: {e}", path.display());
+            return 2;
+        }
+        println!("overlap detail: {}", path.display());
     }
     println!(
         "check-overlap: suite={} held_ref_rows={} test_prompts={} missing_held_ids={} train_rows={} overlapping_train_rows={} heldout_hits={} test_hits={}",

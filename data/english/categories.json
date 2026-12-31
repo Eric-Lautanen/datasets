@@ -1723,6 +1723,15 @@
       "target_rows": 1000,
       "description": "Rows whose system prompt defines tools: choosing a tool, building JSON arguments, confirmation rules, refusals, and handling tool results under that prompt.",
       "intents": ["plan", "explain", "debug", "clarify"]
+    },
+    {
+      "name": "curiosity",
+      "file": "curiosity.jsonl",
+      "group": "reasoning",
+      "weight": 1.2,
+      "target_rows": 1000,
+      "description": "Curious exploration and small experiments when nothing is broken: following an odd pattern or open question, naming a few explanations, picking a cheap test that separates them, and changing the view when the result surprises.",
+      "intents": ["explain", "plan", "how_to"]
     }
   ]
 }

@@ -413,9 +413,9 @@ and the prose and the Rust block teach that scope. Read the description
 before you write, then check the row against it. A row that only touches the
 category in passing, or that teaches a neighbouring mechanism, does not
 belong in the file. Write it for the category that owns that topic, or drop
-it. The English lane notes the same failure: `identity.jsonl` holds rows that
-drifted into general advice that the category description does not cover. Do
-not copy that shape in either lane. Fixing old rows is a curation patch; new
+it. The English lane notes the same failure: `identity.jsonl` was curated for
+rows that had drifted into general advice that the category description does
+not cover. Do not copy that shape in either lane. Fixing old rows is a curation patch; new
 rows must stay inside the description.
 
 ### core_language (weight 1.3, 1000 rows each)

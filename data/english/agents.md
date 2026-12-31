@@ -237,10 +237,11 @@ that owns that topic, or drop it.
 
 `identity.jsonl` is the example of rows that drifted off topic. The category
 is "who the assistant is: Maya, Project Maya, what it can and cannot do, and
-how it answers." Rows like `en_identity_000097` (drafting a landlord email),
-`en_identity_000092` (cooking and directions), and `en_identity_000089`
-(picking an editor for a mixed team) are general life or tool advice, not
-answers about what the assistant is. Do not add more of that shape. In
+how it answers." Three removed rows were `en_identity_000097` (drafting a
+landlord email), `en_identity_000092` (cooking and directions), and
+`en_identity_000089` (picking an editor for a mixed team). They gave general
+life or tool advice, not answers about what the assistant is, and their ids
+no longer exist in the file. Do not add more of that shape. In
 `identity`, a row is on topic only when the user asks about the assistant
 itself (its name, limits, memory, language, or how it answers) and the reply
 answers that fact. Fixing those old rows is a curation patch; new rows must
@@ -494,8 +495,9 @@ A file is done when it has `target_rows` rows and all of these hold:
   2026-12-09). Scanners may report on rows; they may not author them.
 - Do not add a row that could sit in any category. Pick the file it teaches,
   and make sure the row stays inside that category's `description` (section 6).
-  `identity.jsonl` shows rows that drifted into general advice (drafting an
-  email, cooking, picking an editor); do not copy that shape.
+  `identity.jsonl` had removed rows that drifted into general advice
+  (drafting a landlord email, cooking and directions, picking an editor);
+  do not copy that shape.
 - Do not add a second row that says the same thing in different words.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.

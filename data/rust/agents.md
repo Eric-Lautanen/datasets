@@ -407,6 +407,17 @@ Every category has a `description` in `categories.json`. That description
 defines its scope. Do not borrow rows across categories, and do not widen
 a category with new topics: depth beats breadth at this size.
 
+**Stay on topic (every row, every category).** A new row must answer its
+category's `description` in both turns: the user turn asks for that scope,
+and the prose and the Rust block teach that scope. Read the description
+before you write, then check the row against it. A row that only touches the
+category in passing, or that teaches a neighbouring mechanism, does not
+belong in the file. Write it for the category that owns that topic, or drop
+it. The English lane notes the same failure: `identity.jsonl` holds rows that
+drifted into general advice that the category description does not cover. Do
+not copy that shape in either lane. Fixing old rows is a curation patch; new
+rows must stay inside the description.
+
 ### core_language (weight 1.3, 1000 rows each)
 
 The language strategies. One concept per row, taught through one concrete
@@ -726,7 +737,10 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not template or script-generate rows. Hand-written rows only: no
   slot-filling or generator frames (operator ruling, 2026-12-09).
   Scanners may report on rows; they may not author them.
-- Do not add a row that could sit in any category. Pick the file it teaches.
+- Do not add a row that could sit in any category. Pick the file it teaches,
+  and make sure the row stays inside that category's `description` (section 6).
+  A row outside the description is off topic, even when it compiles and
+  passes every gate.
 - Do not add a second row that says the same thing in different code.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.

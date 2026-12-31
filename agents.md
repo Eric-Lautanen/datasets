@@ -159,6 +159,20 @@ not the goal.
      `target_rows` and skips rows past `remaining` with `target_reached`.
    All limits live in `categories.json` `rules`; `check-template` is the
    read-only report over the existing corpus.
+9. **Category scope law.** A new row must stay on topic for its category.
+   Each category's `description` in `categories.json` defines its scope.
+   The user turn must ask about that scope, and the reply (prose and any
+   Rust block) must answer inside it. A row that only mentions the
+   category in passing, or that wanders into a neighbouring topic, does
+   not belong in that file; write it for the category that owns the
+   topic, or drop it. `data/english/identity.jsonl` is the example of
+   drift: rows like `en_identity_000097` (drafting a landlord email),
+   `en_identity_000092` (cooking and directions), and
+   `en_identity_000089` (picking an editor for a mixed team) are general
+   advice, not answers about what the assistant is, and new rows must
+   not copy that shape. Fixing old off-topic rows is a curation patch, not
+   a reason to widen the category. The lane files carry the same rule
+   with the details for each lane.
 
 ## Layout
 

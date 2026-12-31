@@ -228,6 +228,24 @@ operator decision. The `weight` field is a priority hint for `next` and
 `atlas` only; the trainer does not read it, so a weight change does not
 change loss — more or better rows do.
 
+**Stay on topic (every row, every category).** A new row must answer its
+category's `description` in both turns. Read the description before you write,
+then check that the user turn asks about that scope and the reply stays in
+it. A row that only mentions the category in passing, or that wanders into a
+neighbouring topic, does not belong in the file. Write it for the category
+that owns that topic, or drop it.
+
+`identity.jsonl` is the example of rows that drifted off topic. The category
+is "who the assistant is: Maya, Project Maya, what it can and cannot do, and
+how it answers." Rows like `en_identity_000097` (drafting a landlord email),
+`en_identity_000092` (cooking and directions), and `en_identity_000089`
+(picking an editor for a mixed team) are general life or tool advice, not
+answers about what the assistant is. Do not add more of that shape. In
+`identity`, a row is on topic only when the user asks about the assistant
+itself (its name, limits, memory, language, or how it answers) and the reply
+answers that fact. Fixing those old rows is a curation patch; new rows must
+stay inside the description.
+
 ### request_english (weight 1.3, 1000 rows each)
 Everyday English and the shape of a request. This is the group that teaches a
 small model what a person wants.
@@ -474,7 +492,10 @@ A file is done when it has `target_rows` rows and all of these hold:
 - Do not template or script-generate rows. Hand-written rows only: no
   slot-filling, phrase pools, or generator frames (operator ruling,
   2026-12-09). Scanners may report on rows; they may not author them.
-- Do not add a row that could sit in any category. Pick the file it teaches.
+- Do not add a row that could sit in any category. Pick the file it teaches,
+  and make sure the row stays inside that category's `description` (section 6).
+  `identity.jsonl` shows rows that drifted into general advice (drafting an
+  email, cooking, picking an editor); do not copy that shape.
 - Do not add a second row that says the same thing in different words.
 - Do not add a row to fix a metric. Fix the row that broke it.
 - Do not change `categories.json` to fit a row. Ask the operator first.

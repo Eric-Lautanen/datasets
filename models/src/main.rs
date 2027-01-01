@@ -80,7 +80,7 @@ usage:
             [--rep-penalty F]
   model probe --ckpt FILE [--file prompts.txt] [--tokens N] [--temp F]
               [--seed N] [--out FILE]
-  model scan-loops --data DIR[,DIR] [--top N]
+  model scan-loops --data DIR[,DIR] [--top N] [--show-code]
   model eval --ckpt FILE --data DIR [--split train|heldout] [--breakdown]
   model info --ckpt FILE
 ";
@@ -121,6 +121,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     | "greedy"
                     | "thinking-target"
                     | "breakdown"
+                    | "show-code"
                     | "freeze-held"
                     | "fresh"
                     | "auto-resume"
@@ -3093,6 +3094,77 @@ fn cmd_probe(cli: &Cli) -> i32 {
     0
 }
 
+#[derive(Default)]
+struct LoopBucket {
+    flagged: usize,
+    row_counts: BTreeMap<&'static str, usize>,
+    hit_counts: BTreeMap<&'static str, usize>,
+    samples: BTreeMap<&'static str, Vec<(String, usize, String)>>,
+    rows: Vec<(String, String, Vec<String>)>,
+}
+
+fn looks_like_test_data(hit: &code_eval::RepetitionHit) -> bool {
+    let data_token = |token: &str| {
+        token.chars().all(|c| c.is_ascii_digit())
+            || token.len() <= 1
+            || matches!(token, "true" | "false" | "some" | "none")
+    };
+    match hit.kind {
+        "word-run" => data_token(&hit.sample),
+        "word-window" => !hit.sample.is_empty() && hit.sample.split(' ').all(data_token),
+        _ => false,
+    }
+}
+
+impl LoopBucket {
+    fn record(&mut self, id: &str, path: &str, hits: &[code_eval::RepetitionHit], top: usize) {
+        self.flagged += 1;
+        let mut kinds = BTreeSet::new();
+        for hit in hits {
+            *self.hit_counts.entry(hit.kind).or_insert(0) += 1;
+            kinds.insert(hit.kind);
+            let list = self.samples.entry(hit.kind).or_default();
+            if list.len() < top && !list.iter().any(|(sample, _, _)| sample == &hit.sample) {
+                list.push((hit.sample.clone(), hit.count, id.to_string()));
+            }
+        }
+        for kind in kinds {
+            *self.row_counts.entry(kind).or_insert(0) += 1;
+        }
+        self.rows.push((
+            id.to_string(),
+            path.to_string(),
+            hits.iter()
+                .map(|h| format!("{}:{}x{}", h.kind, h.count, h.sample.replace('\n', " ")))
+                .collect(),
+        ));
+    }
+
+    fn print_kinds(&self) {
+        println!("kind\trows\thits");
+        for (kind, hit_count) in &self.hit_counts {
+            println!(
+                "{kind}\t{}\t{hit_count}",
+                self.row_counts.get(kind).copied().unwrap_or(0)
+            );
+        }
+    }
+
+    fn print_samples(&self) {
+        for (kind, list) in &self.samples {
+            for (sample, count, id) in list {
+                println!("{kind}\t{count}\t{id}\t{}", sample.replace('\n', " "));
+            }
+        }
+    }
+
+    fn print_rows(&self) {
+        for (id, path, hits) in &self.rows {
+            println!("{id}\t{path}\t{}", hits.join(" | "));
+        }
+    }
+}
+
 fn cmd_scan_loops(cli: &Cli) -> i32 {
     let dirs = match cli.req("data") {
         Ok(s) => s,
@@ -3108,6 +3180,7 @@ fn cmd_scan_loops(cli: &Cli) -> i32 {
             return 2;
         }
     };
+    let show_code = cli.get("show-code").is_some();
     let mut files: Vec<PathBuf> = Vec::new();
     for dir in dirs.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let entries = match std::fs::read_dir(dir) {
@@ -3127,11 +3200,8 @@ fn cmd_scan_loops(cli: &Cli) -> i32 {
     files.sort();
     let file_count = files.len();
     let mut rows = 0usize;
-    let mut flagged = 0usize;
-    let mut row_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut hit_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut samples: BTreeMap<&'static str, Vec<(String, usize, String)>> = BTreeMap::new();
-    let mut flagged_rows: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut prose = LoopBucket::default();
+    let mut code = LoopBucket::default();
     for path in files {
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
@@ -3155,8 +3225,7 @@ fn cmd_scan_loops(cli: &Cli) -> i32 {
             let id = value
                 .get("id")
                 .and_then(json::Value::as_str)
-                .unwrap_or("<no id>")
-                .to_string();
+                .unwrap_or("<no id>");
             let mut assistant = String::new();
             if let Some(turns) = value.get("turns").and_then(json::Value::as_arr) {
                 for turn in turns {
@@ -3168,49 +3237,44 @@ fn cmd_scan_loops(cli: &Cli) -> i32 {
                     }
                 }
             }
-            let hits = code_eval::repetition_hits(&assistant);
-            if hits.is_empty() {
-                continue;
-            }
-            flagged += 1;
-            let mut kinds = BTreeSet::new();
-            for hit in &hits {
-                *hit_counts.entry(hit.kind).or_insert(0) += 1;
-                kinds.insert(hit.kind);
-                let list = samples.entry(hit.kind).or_default();
-                if list.len() < top && !list.iter().any(|(sample, _, _)| sample == &hit.sample) {
-                    list.push((hit.sample.clone(), hit.count, id.clone()));
+            let (prose_text, code_text) = code_eval::split_prose_and_code(&assistant);
+            let mut prose_hits = Vec::new();
+            let mut code_hits = code_eval::repetition_hits(&code_text);
+            for hit in code_eval::repetition_hits(&prose_text) {
+                if looks_like_test_data(&hit) {
+                    code_hits.push(hit);
+                } else {
+                    prose_hits.push(hit);
                 }
             }
-            for kind in kinds {
-                *row_counts.entry(kind).or_insert(0) += 1;
+            let path_label = path.display().to_string();
+            if !prose_hits.is_empty() {
+                prose.record(id, &path_label, &prose_hits, top);
             }
-            flagged_rows.push((
-                id,
-                path.display().to_string(),
-                hits.iter()
-                    .map(|h| format!("{}:{}x{}", h.kind, h.count, h.sample.replace('\n', " ")))
-                    .collect(),
-            ));
+            if !code_hits.is_empty() {
+                code.record(id, &path_label, &code_hits, top);
+            }
         }
     }
-    println!("# scan-loops files={file_count} rows={rows} flagged={flagged}");
-    println!("kind\trows\thits");
-    for (kind, hit_count) in &hit_counts {
-        println!(
-            "{kind}\t{}\t{hit_count}",
-            row_counts.get(kind).copied().unwrap_or(0)
-        );
-    }
-    println!("# samples");
-    for (kind, list) in &samples {
-        for (sample, count, id) in list {
-            println!("{kind}\t{count}\t{id}\t{}", sample.replace('\n', " "));
-        }
-    }
-    println!("# flagged rows");
-    for (id, path, hits) in &flagged_rows {
-        println!("{id}\t{path}\t{}", hits.join(" | "));
+    println!(
+        "# scan-loops files={file_count} rows={rows} prose_flagged={} code_test_flagged={}",
+        prose.flagged, code.flagged
+    );
+    println!("# prose summary");
+    prose.print_kinds();
+    println!("# prose samples");
+    prose.print_samples();
+    println!("# prose flagged rows");
+    prose.print_rows();
+    println!("# code/test-data summary");
+    code.print_kinds();
+    if show_code {
+        println!("# code/test-data samples");
+        code.print_samples();
+        println!("# code/test-data flagged rows");
+        code.print_rows();
+    } else {
+        println!("# code/test-data details omitted; pass --show-code");
     }
     0
 }
@@ -3867,5 +3931,21 @@ mod tests {
         assert!(parse_fracs("1.1").is_err());
         assert!(parse_fracs("abc").is_err());
         assert!(parse_fracs("").is_err());
+    }
+
+    #[test]
+    fn test_data_hits_are_separated_from_prose() {
+        let data = crate::code_eval::RepetitionHit {
+            kind: "word-window",
+            sample: "true false true".to_string(),
+            count: 2,
+        };
+        let prose = crate::code_eval::RepetitionHit {
+            kind: "word-window",
+            sample: "the answer is odd".to_string(),
+            count: 2,
+        };
+        assert!(super::looks_like_test_data(&data));
+        assert!(!super::looks_like_test_data(&prose));
     }
 }

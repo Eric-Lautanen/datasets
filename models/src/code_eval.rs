@@ -468,6 +468,38 @@ pub struct RepetitionHit {
     pub count: usize,
 }
 
+/// Split assistant text into prose outside code and code inside fenced blocks
+/// or inline backtick spans. Fence marker lines are not included in either part.
+pub fn split_prose_and_code(text: &str) -> (String, String) {
+    let mut prose = String::new();
+    let mut code = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            code.push_str(line);
+            code.push('\n');
+            continue;
+        }
+        for (index, part) in line.split('`').enumerate() {
+            if index % 2 == 0 {
+                if index > 0 {
+                    prose.push(' ');
+                }
+                prose.push_str(part);
+            } else if !part.is_empty() {
+                code.push_str(part);
+                code.push('\n');
+            }
+        }
+        prose.push('\n');
+    }
+    (prose, code)
+}
+
 /// True when the reply repeats itself like a stuck decoder: repeated words,
 /// repeated lines, repeated clauses, repeated 2..=4 word windows, or a
 /// repeated chunk inside one long snake_case identifier (alpha_op_alpha_op).
@@ -721,6 +753,21 @@ mod tests {
         assert!(outcome.compiled());
         assert!(!outcome.correct());
         assert_eq!(outcome.label(), "run_timeout");
+    }
+
+    #[test]
+    fn split_prose_and_code_separates_fenced_blocks() {
+        let text = "intro line\n```rust\nlet alpha_op_alpha_op = 1;\n```\nclosing line";
+        let (prose, code) = split_prose_and_code(text);
+        assert!(prose.contains("intro line"));
+        assert!(prose.contains("closing line"));
+        assert!(!prose.contains("alpha_op_alpha_op"));
+        assert!(code.contains("alpha_op_alpha_op"));
+        assert!(!code.contains("intro line"));
+        let inline = "run `alpha_op_alpha_op` now";
+        let (prose, code) = split_prose_and_code(inline);
+        assert!(!prose.contains("alpha_op_alpha_op"));
+        assert!(code.contains("alpha_op_alpha_op"));
     }
 
     #[test]

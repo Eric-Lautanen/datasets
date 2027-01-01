@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const MAX_TOKENS: usize = 256;
+pub const MAX_TOKENS: usize = 512;
 pub const MAX_THINK_TOKENS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ impl StopReason {
     pub fn label(self) -> &'static str {
         match self {
             StopReason::Eos => "stopped: EOS",
-            StopReason::Cap => "stopped: cap 256",
+            StopReason::Cap => "stopped: cap 512",
         }
     }
 }

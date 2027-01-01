@@ -303,7 +303,10 @@ fn main() {
         println!("--mood=happy      preview an emotion with --demo");
         println!("--picker          preview the model selector with --demo");
         println!("--tools           preview the tools panel with --demo");
-        println!("--no-system       preview the system prompt checkbox off with --demo");
+        println!(
+            "--no-system       preview the system prompt checkbox off, or leave it out with --ask"
+        );
+        println!("--model LABEL     select a checkpoint label for --ask (e.g. v24/model_best)");
         println!("--ask TEXT        generate one reply from the selected model and exit");
         println!("--bench           time 120 rendered frames (--cold disables caches)");
         println!("--list-models     list checkpoints found in models/runs");
@@ -319,10 +322,32 @@ fn main() {
             .nth(1)
             .cloned()
             .unwrap_or_default();
-        let state = AppState::new();
+        let include_system = !args.iter().any(|argument| argument == "--no-system");
+        let wanted = args
+            .iter()
+            .position(|argument| argument == "--model")
+            .and_then(|index| args.get(index + 1));
+        let mut state = AppState::new();
+        if let Some(label) = wanted {
+            if let Some(index) = state
+                .models
+                .iter()
+                .position(|entry| entry.label == *label || entry.path.to_string_lossy() == *label)
+            {
+                state.choose_model(index);
+            } else {
+                println!("Unknown model label: {label}");
+                return;
+            }
+        }
         match &state.model {
             Some(model) => {
-                let segments = harness::prompt(&prompt);
+                let turns = [harness::Turn { text: &prompt }];
+                let segments = if include_system {
+                    harness::prompt(&prompt)
+                } else {
+                    harness::chat_segments_with_system(&turns, false)
+                };
                 let mut generator = model.start_segments(&segments, brain::MAX_TOKENS);
                 let reason = loop {
                     let (piece, stopped) = generator.advance(8);

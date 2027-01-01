@@ -1,0 +1,10 @@
+vocab=4096
+vocab_auto=true
+vocab_plan=auto: vocab 4096 (text-only tokens 36043052, predicted d96 L12 1725048 params, embedding 22.8%, exposure floor 10 occurrences, atom ceiling 25086, stopped above 4096: embedding would take 27% of 1823352 params at d96)
+vocab_epochs=48
+train_rows=192540
+held_rows=14500
+train_tokens=36725209
+held_tokens=2774226
+thinking_as_target=false
+held_source=component-hash

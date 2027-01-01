@@ -1,0 +1,4096 @@
+<pad>
+<bos>
+<eos>
+<sep>
+<think>
+ 
+!
+"
+#
+$
+%
+&
+'
+(
+)
+*
++
+,
+-
+.
+/
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+:
+;
+<
+=
+>
+?
+@
+A
+B
+C
+D
+E
+F
+G
+H
+I
+J
+K
+L
+M
+N
+O
+P
+Q
+R
+S
+T
+U
+V
+W
+X
+Y
+Z
+[
+\\
+]
+^
+_
+`
+a
+b
+c
+d
+e
+f
+g
+h
+i
+j
+k
+l
+m
+n
+o
+p
+q
+r
+s
+t
+u
+v
+w
+x
+y
+z
+{
+|
+}
+~
+\n
+\t
+ the
+ a
+ and
+    let
+    
+ in
+ is
+ so
+ it
+ to
+        
+fn
+ one
+ that
+rust
+ 0
+ for
+ with
+ of
+ main
+    println
+ on
+ mut
+ 1
+        let
+ or
+ 2
+ an
+ I
+ value
+the
+ as
+ at
+ std
+ from
+ Vec
+ each
+ first
+new
+len
+            
+ fn
+ usize
+ self
+test
+ when
+ before
+ does
+ can
+ you
+ two
+ line
+ only
+ text
+ do
+ not
+pub
+    fn
+use
+ its
+ by
+mut
+ 3
+ name
+        assert_eq
+iter
+ file
+ list
+ String
+ check
+ row
+ count
+ then
+    for
+ test
+    pub
+ while
+self
+ every
+ after
+ out
+ 4
+ what
+ into
+str
+ Some
+ which
+ error
+why
+ same
+ read
+ key
+ vec
+ how
+unwrap
+ u32
+f32
+ keeps
+ new
+map
+ both
+ no
+ if
+push
+how
+what
+ keep
+        if
+        assert
+ tests
+ b
+from
+ total
+ f64
+collect
+ order
+ without
+ should
+ rows
+ returns
+ step
+ number
+ code
+ f32
+ call
+    if
+show
+ type
+ run
+ bytes
+ The
+ struct
+    assert_eq
+to_string
+impl
+ index
+ instead
+ next
+ Err
+ but
+ are
+ change
+ my
+ time
+ has
+ n
+ values
+ still
+String
+ needs
+ field
+value
+ None
+ them
+ loop
+ let
+ back
+ path
+ else
+ second
+ match
+        self
+ be
+mod
+cfg
+    use
+ Option
+ start
+ write
+u32
+ 5
+ once
+ super
+ names
+ empty
+my
+ old
+ log
+        return
+text
+ id
+ function
+ Result
+f64
+ need
+ prints
+ must
+ return
+ since
+ zero
+ reads
+ per
+ table
+name
+ pair
+ last
+ inside
+ small
+ use
+ data
+ word
+usize
+u8
+sum
+ end
+ u64
+ x
+abs
+struct
+ copy
+ add
+ missing
+ because
+ width
+ right
+ state
+ 1e
+ three
+ own
+ build
+derive
+ runs
+ me
+ str
+ your
+get
+count
+ byte
+ whole
+ map
+ cache
+ stays
+ result
+ true
+ gives
+ this
+ than
+Vec
+                
+ item
+key
+ shows
+ other
+ set
+ println
+ shared
+ why
+'a
+ checks
+ i32
+txt
+ holds
+ page
+ length
+ string
+    assert
+ up
+ input
+ size
+ over
+            let
+index
+ short
+        for
+ lines
+            return
+ cannot
+ token
+ show
+ where
+ slice
+ job
+ through
+collections
+ pass
+ A
+ 8
+ never
+ case
+ sum
+row
+ 10
+ fix
+i32
+ counts
+ false
+ report
+ i
+ request
+ items
+        println
+ folder
+ rest
+ buffer
+ may
+is_err
+ _
+next
+ message
+ means
+ print
+ words
+ bad
+ flag
+The
+ c
+ changes
+ left
+ slot
+ mean
+Debug
+ range
+ server
+ block
+id
+start
+ 6
+is_empty
+ limit
+ fails
+ version
+ takes
+ entry
+ until
+ fixed
+ any
+ tokens
+join
+ work
+    Ok
+ lock
+ part
+ all
+ u8
+ files
+ between
+ worker
+ queue
+ Self
+ makes
+ app
+ helper
+ library
+ they
+ like
+ 7
+ branch
+ long
+format
+ wrong
+ whether
+ default
+ config
+ format
+ numbers
+insert
+ full
+ we
+parse
+ have
+ slow
+ says
+ 9
+ stop
+ parse
+rows
+out
+ bool
+ open
+ move
+ v
+ plain
+ user
+ memory
+ there
+ later
+ was
+ would
+ different
+ HashMap
+ fields
+first
+ ids
+ PartialEq
+ many
+ stops
+ tool
+ get
+ thread
+can
+ target
+ label
+ pattern
+ will
+zip
+ nothing
+ Ok
+ output
+ take
+ keys
+ guard
+line
+ failed
+ their
+'static
+ ends
+ leaves
+ lets
+ real
+    match
+bytes
+ body
+ steps
+ now
+ note
+ array
+ more
+ four
+path
+ commit
+ enum
+values
+ split
+12
+one
+ y
+ query
+enumerate
+ raw
+ closure
+ borrow
+ scale
+ about
+ want
+ caller
+ drop
+total
+ matches
+expect
+clone
+ update
+ search
+ point
+ handle
+ too
+ adds
+ way
+width
+ date
+ stay
+ retry
+ compare
+ reader
+ column
+ reference
+ window
+ record
+ top
+ arm
+        Ok
+write
+ hash
+ rule
+ place
+ another
+ starts
+        match
+ those
+our
+state
+ fmt
+ already
+ writes
+ p
+io
+ again
+            if
+ base
+ merge
+ give
+ weights
+ against
+trim
+an
+ header
+10
+ parts
+vec
+ failure
+ see
+ group
+left
+ plan
+ k
+ stack
+ cap
+ points
+ local
+ share
+ day
+max
+ u16
+ twice
+ make
+ address
+ s
+pos
+thread
+ len
+ off
+ variable
+Result
+ wait
+ changed
+ gets
+ pairs
+ client
+ drops
+ calls
+ command
+ times
+ source
+ under
+ method
+slot
+spawn
+ release
+ shape
+ sort
+data
+        Some
+ plus
+u16
+ even
+ offset
+ hold
+ option
+ reading
+ position
+ pick
+ owner
+ rate
+ mark
+ screen
+ counter
+env
+ here
+ moves
+contains
+ null
+ half
+ fail
+unwrap_or
+ current
+ '
+ our
+    out
+copied
+ lookup
+ pointer
+ send
+ sorted
+ big
+ vector
+ level
+ answer
+ alone
+ single
+step
+ 20
+ ask
+ separate
+chars
+tokens
+ parser
+ did
+ status
+ mask
+0f32
+ form
+ find
+sync
+ entries
+ 100
+ 12
+ w
+ database
+ bug
+two
+ push
+ space
+ scores
+ running
+ loss
+ comes
+ BTreeMap
+ score
+ who
+ side
+ mutable
+ say
+ down
+ weight
+ fits
+ reports
+ works
+into_iter
+word
+ batch
+ max
+is
+ deploy
+ Copy
+ passes
+move
+ port
+ logits
+should
+enum
+ ten
+            self
+HashMap
+ heap
+    while
+ module
+ clear
+ uses
+ stored
+filter
+ exact
+ review
+ Eq
+error
+ trait
+ service
+ hides
+ bound
+ best
+ timeout
+ leave
+ tell
+ inner
+ delete
+ hand
+ sign
+ Arc
+ skip
+ minutes
+take
+ workers
+ memo
+ process
+ early
+ character
+node
+ turns
+does
+ script
+        Self
+ also
+ break
+ 30
+ load
+bad
+ five
+lines
+ h
+ m
+ look
+ program
+lock
+ cost
+check
+ store
+ email
+        out
+git
+ok
+ letter
+ char
+ original
+ across
+ node
+ free
+ link
+u64
+ ones
+ object
+which
+ VecDeque
+ If
+keep
+split
+ mode
+ compiler
+ question
+add
+extend_from_slice
+ seen
+table
+ import
+ lists
+ tag
+ disk
+ live
+ past
+ impl
+ team
+ chain
+ itself
+ clean
+ kept
+ borrowed
+ price
+ login
+ chars
+ fast
+ save
+ reply
+ together
+ cause
+ task
+ child
+ turn
+ copies
+ week
+ Box
+ expected
+ used
+read
+ percent
+items
+ safe
+ owned
+ sample
+ customer
+        Err
+ hour
+ handles
+ parameter
+at
+ flat
+ iterator
+ parent
+with_capacity
+ filter
+ low
+ atom
+ good
+ scope
+ gradient
+ prefix
+each
+ machine
+entry
+find
+ put
+ argument
+ most
+min
+ matching
+ chunk
+byte
+ r
+ gap
+ remove
+ sits
+ ticket
+ seconds
+ pos
+ named
+ outside
+ cut
+ often
+ settings
+ found
+ join
+ done
+ blocks
+ builds
+pair
+ carries
+ ch
+we
+ box
+ panic
+ extra
+ tail
+run
+ args
+ large
+err
+ above
+ tree
+Self
+ head
+fmt
+ binding
+ decides
+ seed
+is_finite
+ flags
+ T
+ saved
+iter_mut
+order
+ goes
+BTreeMap
+ better
+ bits
+ errors
+ happens
+ t
+ bit
+ fresh
+ io
+ stores
+ edit
+ example
+ users
+'_
+ backup
+ walk
+ g
+ usually
+            Some
+ logs
+ root
+ sees
+ event
+ negative
+ notes
+right
+ generic
+ waits
+ fine
+ equal
+ export
+ compares
+ f
+ covers
+Token
+log
+ 16
+ behind
+    Some
+end
+ cols
+ dot
+map_err
+ close
+other
+scope
+ account
+ come
+ people
+ unit
+no
+ differ
+ Rc
+ Check
+args
+port
+ nested
+ room
+exp
+give
+ costs
+ difference
+                let
+explain
+ around
+ids
+ exactly
+ breaks
+ few
+ go
+ d
+ valid
+ borrows
+ just
+is_none
+ grows
+mem
+true
+ setting
+ during
+ high
+ floor
+send
+label
+logits
+ moved
+ written
+ pool
+ peak
+ person
+ types
+ access
+                    
+ longer
+ digits
+ below
+ prompt
+ channel
+ know
+weights
+ skips
+ becomes
+ debug
+ month
+ payload
+ returned
+ final
+ owns
+ Cow
+ hit
+ diff
+ password
+            out
+ beside
+Some
+ Clone
+ letters
+ product
+ results
+to_vec
+ reason
+ view
+Clone
+Write
+25
+ spaces
+None
+ none
+ positive
+ summary
+ scan
+ pull
+ anything
+ checked
+ got
+ span
+ rust
+ crash
+ comment
+Error
+ records
+ Debug
+ matrix
+second
+ characters
+ several
+ held
+ jobs
+ comma
+ days
+ sends
+ either
+ threads
+ double
+ payment
+ Keep
+ rejects
+ cases
+ hands
+ adding
+ graph
+ 64
+ removes
+ some
+ slots
+ confirm
+ looks
+ grad
+ button
+ faster
+ finds
+ marks
+ rename
+base
+ dropped
+ reset
+empty
+ tuple
+any
+ exit
+cmp
+ cursor
+ minus
+ phone
+ shift
+ finish
+ rather
+ buf
+remove
+ rx
+ reaches
+ stream
+old
+std
+ front
+ lands
+all
+ yet
+ j
+cache
+ err
+ middle
+ duplicate
+ edge
+input
+ lifetime
+ round
+ 40
+ host
+ outer
+ binary
+ rules
+ non
+ orders
+ stale
+compare
+const
+raw
+ sets
+fs
+it
+set
+ model
+fold
+put
+ gate
+ carry
+ col
+when
+ codes
+to_le_bytes
+ fills
+ ready
+false
+item
+ manifest
+ repeats
+ warning
+ wins
+ shop
+ cell
+ feature
+ kind
+ boundary
+ condition
+ failing
+ switch
+            for
+ totals
+ always
+ migration
+push_str
+sort
+ e
+ whose
+ added
+ wrapper
+code
+ normal
+ optional
+position
+ connection
+ ok
+ picks
+ install
+ repeat
+ repeated
+missing
+ upload
+token
+ Mutex
+ depth
+Box
+ waiting
+ element
+ fixes
+ collect
+        None
+ printed
+counts
+ writing
+ enough
+ replace
+MAX
+ Write
+ fallback
+starts_with
+wrapping_mul
+ visible
+ float
+i64
+for
+ matters
+sqrt
+ earlier
+ project
+list
+only
+ budget
+ docs
+ok_or
+ capacity
+ overflow
+ merged
+    type
+ atoms
+ layer
+ exists
+size
+ integer
+ system
+Path
+ edits
+ hours
+ package
+default
+ finished
+ norm
+ Ordering
+ columns
+ i64
+split_once
+ HashSet
+ restore
+build
+ cast
+ variant
+ schema
+ State
+ reject
+ response
+            continue
+ grid
+time
+ reach
+ help
+ changing
+ miss
+that
+ That
+ card
+ session
+ largest
+ history
+ decide
+ insert
+ swap
+ using
+ wants
+ asks
+ passed
+ frame
+ dim
+ quote
+rest
+ const
+ fit
+ hits
+ 50
+ clone
+ unknown
+ tells
+ network
+ requests
+ trailing
+ accepts
+ blank
+ literal
+ amount
+    text
+                if
+ explicit
+ skipped
+ shell
+checked_mul
+ known
+cell
+ staff
+ hidden
+let
+ digit
+ keeping
+ layout
+keys
+ crew
+ today
+ walks
+message
+replace
+ updates
+hello
+ 256
+ arguments
+ square
+offset
+ clock
+plan
+ present
+target
+ Duration
+ moving
+ retries
+ language
+ paths
+after
+ newline
+ eps
+ such
+ support
+ returning
+ built
+ factor
+ average
+in
+pop
+ morning
+ q
+ away
+ checkout
+ It
+ remaining
+ sums
+ pages
+ N
+ json
+ near
+ yields
+ strings
+NEG_INFINITY
+last
+            None
+ch
+ choice
+head
+ smaller
+ six
+if
+ catch
+ 200
+ restart
+ though
+ needed
+level
+ could
+ trace
+ unchanged
+ writer
+ appears
+ bounds
+ groups
+atom
+tx
+ beta
+ callers
+borrow
+score
+ 15
+ constant
+process
+Duration
+ commits
+ hide
+fix
+weight
+ warmup
+ Add
+ directly
+ marker
+                self
+ boxed
+127
+ smallest
+        while
+ stable
+words
+ gone
+ ran
+ splits
+hi
+match
+dyn
+            Err
+ab
+ booking
+Mutex
+ok_or_else
+windows
+ guess
+            println
+ forward
+ much
+as_str
+mask
+skip
+ follow
+ decode
+ sit
+cap
+ vocab
+0_f32
+ 32
+ minute
+What
+ hard
+ doc
+ saves
+ invoice
+ fill
+ answers
+ lost
+open
+ environment
+rs
+ opens
+ site
+checked_add
+from_le_bytes
+ broken
+Display
+ env
+ mpsc
+ sentence
+ equals
+ cached
+            Ok
+ compile
+ lower
+ Token
+ try
+Option
+alpha
+ eight
+ stage
+ada
+ dependency
+ apply
+ wide
+char
+ 11
+ receiver
+ context
+bind
+report
+ belongs
+ success
+ absent
+ permission
+ edges
+    drop
+ Default
+ sent
+ puts
+channel
+ finite
+ln
+ layers
+ partial
+ copied
+ suite
+ handler
+arg
+Use
+ removed
+ lengths
+Keep
+ decay
+ delta
+Each
+ chart
+ endpoint
+job
+as_bytes
+entries
+ merges
+ typed
+shape
+ Event
+ everything
+ apart
+ class
+0u8
+ something
+ laptop
+current
+ unless
+ working
+ 0usize
+ route
+ follows
+ title
+part
+ readers
+hash
+ opening
+ API
+ Use
+ cover
+steps
+ inputs
+ sides
+ closed
+ helps
+ problem
+split_whitespace
+ year
+buf
+ cleanup
+20
+ alive
+ avoids
+ rollback
+ temperature
+                return
+ rank
+ git
+push_back
+    fs
+ labels
+100
+ describe
+ 60
+ private
+Arc
+ schedule
+ Point
+ photo
+ quotes
+cols
+mpsc
+scores
+ height
+both
+ accept
+ api
+ packed
+ alert
+ signed
+ less
+peek
+ easy
+ maps
+ checking
+ fault
+ measure
+ third
+ image
+ What
+ made
+ B
+ nobody
+ rewrite
+Check
+kind
+ Read
+ allocation
+ depends
+file
+ deleted
+ public
+ stopped
+ lives
+ nodes
+ someone
+ comparison
+ distance
+ came
+ member
+ parsed
+ future
+ far
+ watch
+ allows
+ browser
+ late
+ staging
+ Level
+ copying
+ misses
+ backward
+ section
+shared
+ runtime
+Rc
+Formatter
+        _
+ bucket
+ storage
+Node
+ least
+ leak
+ shorter
+ Send
+ color
+ loses
+ slices
+ multiply
+ night
+ readings
+ production
+abc
+ directory
+ allowed
+ cycle
+ pipe
+and_then
+ arrives
+Ordering
+ reuse
+Item
+ holding
+            _
+ progress
+ macro
+ quick
+ temp
+ leading
+ required
+chunks
+ claim
+ wrap
+Your
+loss
+ mismatch
+limit
+ train
+ display
+ odd
+01
+clamp
+ area
+ lint
+ thing
+ closes
+ expression
+ agent
+        total
+ versions
+ softmax
+ longest
+Add
+ fs
+so
+            break
+ falls
+ nums
+or_insert
+make
+ starting
+ land
+    cache
+ windows
+store
+ chunks
+then
+src
+to
+VecDeque
+number
+review
+ parsing
+ sequence
+Command
+ draft
+bool
+ BTreeSet
+ signal
+ positions
+    value
+grad
+ JSON
+ finishes
+ matter
+ numeric
+ catches
+ patch
+ stock
+seed
+ checksum
+ draw
+ mixed
+ setup
+ huge
+yes
+ Command
+ previous
+ profile
+42
+ differs
+    values
+var
+where
+30
+unwrap_err
+ params
+ src
+ tab
+    std
+ angle
+ arg
+kept
+capacity
+ tiny
+not
+ 127
+An
+ were
+child
+ action
+ repo
+ editor
+dir
+ sender
+ messages
+ touch
+NAN
+seen
+ exps
+peak
+ chat
+slots
+ Instant
+ z
+ joined
+ green
+ trimmed
+ binds
+ printing
+ sorting
+ am
+ choose
+ red
+is_some
+source
+unknown
+ content
+ piece
+ closing
+ 1000
+ wraps
+ quiet
+ unique
+ incident
+ trust
+Can
+ conflict
+ untouched
+ applies
+ pieces
+ timestamp
+beta
+Walk
+ trim
+worker
+ generated
+pin
+ Item
+ chosen
+parent
+ yes
+ door
+ probs
+ startup
+read_to_string
+ divide
+ term
+walk
+ decimal
+ active
+extend
+ tools
+ ownership
+Cow
+ promise
+vocab
+ separator
+ quoted
+load
+    x
+ events
+ larger
+low
+ joins
+ office
+ older
+ scaled
+main
+ branches
+before
+Explain
+into
+ xs
+ 42
+pop_front
+ cheap
+ leaving
+ shares
+ bar
+ Error
+ RefCell
+ twenty
+Number
+version
+ prices
+ axis
+ bump
+ grads
+ rejected
+net
+rate
+graph
+ lr
+ tags
+ counting
+expected
+ simple
+ stride
+ contains
+ estimate
+ focus
+ behavior
+is_ok
+ var
+ append
+ design
+ went
+ common
+ tasks
+red
+temp_dir
+ deadline
+e9
+ dir
+ ratio
+ taking
+ exits
+ desk
+ explain
+ halves
+ little
+ reverse
+strip_prefix
+ doubled
+ timer
+ Pair
+ 14
+Borrowed
+n'
+ 500
+One
+ delay
+ treat
+is_multiple_of
+ arrive
+host
+now
+ states
+plain
+ LinkedList
+ snapshot
+ accounts
+ Cell
+ From
+ ci
+ naming
+ heads
+ hex
+State
+ invalid
+ well
+ grow
+ wrote
+ asked
+ filled
+ socket
+Start
+pick
+ How
+sort_unstable
+ cross
+ signature
+wrapping_add
+ allow
+ meeting
+ shifts
+ existing
+ hundred
+rev
+ rebuild
+That
+ comments
+ ignore
+ listener
+ mid
+ sizes
+ deep
+ Ask
+ forever
+ sorts
+ terminal
+    name
+ pending
+ Ana
+ age
+ otherwise
+ arena
+ loads
+ archive
+ board
+ expect
+ control
+ trip
+ Path
+ suffix
+1u8
+inner
+ panics
+ speed
+How
+ UTF
+ options
+ tied
+ worth
+ i8
+ pushes
+ ring
+ menu
+ scoped
+ started
+col
+ nightly
+ min
+ NaN
+ timing
+ cat
+ pays
+from_utf8_lossy
+ readable
+probs
+ demo
+ offsets
+ scales
+best
+ parameters
+ Cursor
+Reverse
+ create
+ links
+ rerun
+got
+ checkpoint
+ pin
+window
+xs
+ post
+ cosine
+ maximum
+ onto
+            name
+ 80
+ Config
+ replaces
+record
+ Lru
+ convert
+ fetch
+sort_by
+short
+ continue
+ home
+ places
+done
+expr
+swap
+pairs
+ click
+ include
+copy
+get_mut
+ Drop
+ undo
+notes
+ power
+body
+ Iterator
+saturating_sub
+ book
+ cuts
+ l
+ ties
+50
+ 300
+ logit
+field
+    order
+ ship
+ unused
+status
+ passing
+It
+ denied
+ acc
+floor
+    rows
+scale
+ atomic
+ blocked
+ global
+tag
+ overlap
+ taken
+ dead
+ functions
+ ignores
+ attempt
+consts
+ Rect
+ pop
+ region
+root
+ lose
+Two
+dim
+output
+ dashboard
+ traffic
+ For
+ building
+ thousand
+HashSet
+ ranges
+ linear
+ tries
+query
+ failures
+ touches
+    state
+ 255
+ 24
+ proves
+ scratch
+retain
+ delivery
+ recorded
+                out
+    items
+ light
+Expr
+ manager
+ 25
+ bias
+ rounds
+ absolute
+ straight
+size_of
+wait
+zero
+Give
+codes
+ stderr
+        Token
+ calling
+ lex
+ padding
+ fall
+ noon
+16
+ Display
+ newest
+ zone
+Our
+ direct
+ epoch
+ escape
+ formatter
+ u
+Read
+bit
+ alpha
+ shapes
+ water
+nodes
+ bare
+ knows
+ rounding
+ assert
+ safely
+ slower
+buffer
+hits
+ Do
+ arms
+ batches
+user
+ Which
+ actually
+ Poll
+ BinaryHeap
+ beats
+ correct
+you
+ ferry
+00
+Default
+top
+ Then
+ methods
+ nine
+ Ord
+My
+cat
+        hash
+your
+ crate
+ multiplies
+ Job
+ others
+ squared
+ 13
+ cutoff
+ decision
+ narrow
+small
+block
+ seven
+ duplicates
+ easier
+ explains
+app
+round
+ manual
+flag
+ role
+ Fn
+ children
+ oldest
+trait
+ deque
+ document
+ temporary
+For
+ready
+ category
+        x
+ Shape
+ csv
+ cx
+ download
+ can't
+ crashes
+ threshold
+clear
+recv
+ spot
+is_ascii_digit
+ cells
+ fold
+good
+ mix
+ raise
+ candidate
+ style
+ cents
+ commas
+ verify
+finish
+chunk
+ queries
+ swaps
+ Name
+bin
+ comparing
+turn
+ matched
+ mutex
+ splitting
+names
+    a
+ limits
+ origin
+ PathBuf
+ sync
+from_secs
+ Meters
+ saving
+ bind
+ languages
+same
+unwrap_or_else
+ 90
+ probability
+        write
+ accented
+ growing
+ hi
+ minimum
+try_from
+ divides
+ staged
+ flaky
+ pricing
+Run
+call
+            '
+BTreeSet
+ learned
+ refund
+note
+ happen
+ being
+tell
+ refuses
+ avoid
+ billing
+ secret
+ workspace
+ component
+ within
+Relaxed
+atoms
+ broke
+05
+ everyone
+ expects
+ flush
+ removing
+do
+ Each
+ agree
+ cfg
+ charge
+ frees
+config
+ proxy
+ star
+Yes
+ops
+ bigger
+ members
+ compute
+ PhantomData
+ recursive
+ custom
+ paste
+ tie
+ErrorKind
+Level
+atomic
+ appear
+ outcome
+ clears
+example
+ moment
+panic
+            assert
+ boolean
+matches
+remove_file
+ audit
+ admin
+ asking
+ busy
+ handoff
+ indices
+ b'
+ distinct
+ bottom
+ units
+this
+ fewer
+ random
+ vocabulary
+ Counter
+ drive
+ dropping
+ exist
+ mistake
+ race
+ stamp
+ encode
+ equality
+ static
+print
+ ordered
+ tax
+range
+    width
+ F
+cut
+ CSV
+ folders
+rank
+return
+RefCell
+ rng
+local_addr
+stdout
+ dollars
+ hot
+    total
+ dates
+ usable
+back
+cos
+from_utf8
+ ms
+ references
+ direction
+ probe
+unwrap_or_default
+ poll
+0f64
+ generator
+ 31
+ harbour
+ spec
+total_cmp
+ shard
+three
+ 400
+ zeros
+ targets
+filter_map
+ spare
+csv
+valid
+write_all
+ derive
+ duration
+workers
+ mentee
+Cell
+ keyboard
+ treats
+15
+8080
+ dist
+ execute
+ kernel
+num
+ called
+ expiry
+ logger
+on
+Num
+guard
+chain
+ background
+ jump
+ pad
+decode
+ blocking
+ embedding
+ loops
+ risk
+Show
+high
+        state
+ Friday
+ touching
+stop
+ remainder
+used
+ guide
+cargo
+Owned
+256
+ captured
+ losses
+ refused
+        name
+ C
+ samples
+ fraction
+ Tag
+ helpers
+ sending
+with
+ become
+ questions
+ defaults
+ printer
+length
+ Hash
+ deleting
+ feed
+ parses
+ pause
+ newer
+rc
+ rotate
+ stuck
+mean
+ Row
+found
+payload
+ bus
+ confirmation
+ locale
+ useful
+from_millis
+ 8080
+40
+    thread
+ edited
+ overflows
+ squares
+ inv
+ noise
+                Some
+ With
+ customers
+ loader
+ notice
+ think
+ sheet
+        value
+Hash
+ slope
+ suits
+            width
+ tomorrow
+ upper
+75
+acc
+ imports
+ statement
+ async
+ fee
+ replies
+ seat
+ balance
+ objects
+ transaction
+tail
+ freed
+ idle
+ operator
+ parcel
+ cold
+        std
+ 99
+ caught
+ contract
+ cos
+ re
+ receipt
+ sometimes
+ contents
+ flow
+ replacement
+ Node
+ including
+            total
+ When
+ going
+ picked
+ versus
+as_ref
+header
+owned
+ pipeline
+ tonight
+ track
+            tokens
+ Windows
+ appends
+ tip
+ inspect
+nth
+        vec
+ variables
+Because
+Which
+ details
+    data
+ rights
+ signup
+ addresses
+ million
+64
+ capture
+ prediction
+ releases
+ thirty
+ typo
+close
+handle
+ concrete
+ stdout
+grads
+rota
+ complete
+ lazy
+ likely
+ platform
+display
+group
+queue
+ weak
+prompt
+    tokens
+    writeln
+ buffers
+ gradients
+ remote
+free
+info
+pass
+            other
+        Event
+ weeks
+ along
+ padded
+ frozen
+ slash
+parts
+ ways
+params
+                    let
+ separately
+ pay
+ rebase
+cursor
+ extension
+ loading
+ strides
+ attention
+ stall
+ things
+  
+ Parser
+ calendar
+ shadow
+batch
+ headers
+ conversion
+Ready
+layers
+ issue
+release
+ ExitCode
+task
+ Run
+ 18
+ settle
+BinaryHeap
+ lowercase
+ said
+ training
+ container
+ outage
+Idle
+copy_from_slice
+train
+type
+ roll
+ whitespace
+i8
+ Output
+ dy
+ neither
+ scans
+PathBuf
+push_front
+ rotation
+ screens
+ jumps
+ lexer
+ visit
+ doubles
+ leftover
+ shown
+ tables
+char_indices
+mode
+ alias
+ detail
+ locked
+ drift
+ editing
+ collection
+ dash
+ survives
+ worst
+ anyone
+ components
+ pins
+ runner
+97
+ marked
+ missed
+ relative
+ spread
+ took
+ paid
+ reached
+ 98
+every
+ internal
+ money
+ prove
+ template
+Job
+ standard
+ wrapped
+and
+ TcpStream
+ refresh
+ terms
+SeqCst
+catch_unwind
+held
+ One
+ UdpSocket
+ gain
+ ahead
+Empty
+No
+ encoding
+sort_by_key
+    format
+ happened
+ recursion
+ clients
+ eos
+ tickets
+ worse
+Open
+ immutable
+ updated
+children
+drop
+grid
+ assignment
+ pulls
+ spans
+sample
+ PartialOrd
+ disagree
+ usual
+11
+sorted
+        format
+ ending
+ tally
+ An
+ SAFETY
+ meant
+bits
+ alignment
+ launch
+ parallel
+ 128
+ created
+ fnv1a
+ masks
+pending
+ policy
+ wanted
+ associated
+ author
+            match
+ accepted
+ dry
+ hint
+future
+height
+ eval
+ hashes
+ warm
+as_mut
+merged
+    print
+ grad_out
+ includes
+Split
+ 21
+ guest
+Ok
+ radius
+In
+Key
+sh
+ sure
+none
+ buckets
+ checklist
+ paper
+ listing
+ pushed
+ strip
+ win
+ wording
+02
+matching
+    memo
+ heldout
+99
+apply
+arena
+ backslash
+ club
+ cookie
+ lead
+ sensor
+ silently
+ creates
+ tx
+1000
+ allocator
+ levels
+ mail
+ mass
+ normalize
+ shifted
+            rows
+    counts
+update
+ tile
+chmod
+lr
+ cancel
+ silent
+Err
+wrap
+ dx
+ soon
+borrow_mut
+ clause
+ requires
+ reuses
+0usize
+                break
+ 17
+ guards
+ nearest
+ priority
+ tracks
+ colon
+ shortest
+merge
+toml
+ division
+ tensor
+ vendor
+idx
+            vec
+    loop
+ BufReader
+ pointers
+                        
+ differently
+0_f64
+ Mode
+ elements
+ warnings
+rustc
+INFINITY
+        0
+powf
+ 'static
+ 1024
+ attempts
+ brackets
+ regex
+powi
+strong_count
+    n
+ entropy
+ receives
+debug
+ declared
+ theirs
+ web
+big
+    left
+ force
+ FnOnce
+ changelog
+ indexes
+ resource
+ usage
+ forces
+ given
+Count
+flatten
+ addr
+ renamed
+ wrapping
+ English
+ Monday
+ annotation
+ ASCII
+ cleanly
+ shipped
+ sink
+ tested
+axis
+        order
+ guessing
+ maybe
+ revert
+as_deref
+ gaps
+ identity
+ us
+ Condvar
+ breaking
+ draws
+ flips
+ lookups
+ opt
+ overwrite
+Ask
+ask
+create
+ clamp
+ her
+Why
+sin
+        tokens
+ 120
+ bugs
+ caller's
+ prompts
+ had
+ linked
+ peek
+ tray
+Name
+verbose
+        text
+ fake
+ParseIntError
+ forms
+ lane
+ lo
+ meaning
+ refactor
+ unwrap
+accept
+div_ceil
+        n
+ pinned
+ press
+ saw
+ Pin
+delete
+ caps
+ daily
+ require
+blue
+ UTC
+ goal
+ size_of
+ twelve
+ wildcard
+ act
+ listed
+ location
+ panel
+ stayed
+encode
+prefix
+ elapsed
+Word
+ Label
+ fair
+ outlive
+ photos
+Both
+ variance
+result
+ growth
+ owners
+ ranks
+ emails
+ market
+ neighbors
+ symbol
+ weekly
+ Context
+ fires
+ logging
+ lunch
+ multiple
+ panicking
+ upgrade
+ validate
+ installed
+ joining
+ probably
+ render
+help
+ honest
+ strict
+ unsafe
+ belong
+ might
+ repair
+ risky
+ sin
+packed
+ giving
+ provider
+ remains
+ shelf
+ toward
+describe
+json
+up
+ Rust
+ midnight
+ uniform
+as_slice
+            while
+        1
+ learn
+ worked
+clean
+ pack
+ writeln
+ formatting
+ saying
+flat
+mark
+rules
+ URL
+ counted
+ drain
+ rota
+ wider
+into_inner
+or_default
+ arrived
+ description
+ floats
+ heading
+ resolve
+ shrink
+ arrays
+ city
+ hall
+ losing
+ ignored
+ registry
+200
+                continue
+        handles
+ causes
+000
+lint
+tree
+ commands
+ markers
+ queued
+ safer
+span
+    map
+ callback
+ zip
+ upstream
+ filters
+ latency
+ locks
+elapsed
+is_some_and
+reply
+ Why
+ frames
+ implement
+quiet
+ Compare
+ definition
+Tools
+connect
+stderr
+ braces
+ consumes
+ Logger
+ tick
+ validation
+fast
+null
+of
+    cap
+    log
+ opened
+ recent
+ends_with
+warmup
+ blue
+Pin
+ ErrorKind
+ domain
+ override
+is_whitespace
+ On
+ cheaper
+ identical
+ modules
+ school
+ succeeds
+1u32
+implement
+ available
+ bracket
+ cart
+ logged
+ purpose
+ reminder
+tool
+ dots
+ produce
+ Tell
+ cargo
+ discount
+                println
+ assumes
+ builder
+ converts
+ folds
+ structure
+price
+        cache
+ packet
+    bytes
+ brace
+ libraries
+ operation
+ patterns
+poll
+ 600
+ Pick
+ sleep
+ warns
+slice
+ Hasher
+ reload
+PI
+gamma
+pool
+search
+ derived
+ serves
+ storing
+matrix
+ hire
+ iter
+ unsigned
+drain
+forward
+        values
+ 10_000
+ CI
+numbers
+ cleared
+ inline
+ widths
+ certificate
+ deletes
+ digest
+ keyed
+ quarter
+ reused
+ timestamps
+login
+ collects
+ connections
+ declaration
+ letting
+ replaced
+ user's
+Compare
+append
+    count
+ paragraph
+ pushing
+ stdin
+ handling
+ health
+ resets
+ shrinks
+ needle
+ stats
+merges
+mid
+retries
+ milliseconds
+macro_rules
+ Waker
+ device
+ gave
+ period
+ personal
+ remain
+ survive
+Done
+gate
+age
+        true
+ Reading
+ assign
+ dividing
+ offer
+ prev
+ url
+fill
+major
+ loaded
+ nonzero
+ shards
+ stopping
+ tried
+ widget
+draft
+layer
+ magic
+ ordering
+ effect
+ panicked
+map_or
+ bounded
+ bring
+ collecting
+ compared
+ core
+alloc
+ advance
+ due
+ resume
+ services
+ vectors
+ everywhere
+ inserts
+ max_abs
+ station
+ underscore
+ walking
+tmp
+            data
+ Expr
+ barrier
+ car
+ evening
+ replay
+List
+bump
+finite
+opt
+ lowest
+ dark
+ latest
+ refuse
+ sharing
+ weekend
+title
+                    return
+ band
+ cloning
+ touched
+define
+ indexing
+ learning
+ stash
+ subtract
+contains_key
+ exponent
+ fact
+ hasher
+ pred
+Store
+ glob
+ halfway
+ masked
+Build
+try_into
+ checker
+ promises
+80
+                Ok
+ expired
+ signs
+truncate
+ arithmetic
+ compiles
+ nullable
+ yours
+ Both
+ permissions
+ swapped
+ 27
+ captures
+ computes
+ consumer
+ cron
+ outlives
+ restored
+ reviewer
+repeat
+ bank
+ computed
+ interval
+ wall
+ whatever
+ FnMut
+ bike
+ implements
+ bill
+ warn
+half
+rename
+    hash
+ align
+ don't
+ placeholder
+ union
+ dog
+ intact
+tick
+                None
+ Cache
+ GB
+ TcpListener
+ redirect
+ scanning
+event
+ MB
+ aligned
+ dense
+ driver
+ packages
+ turning
+peekable
+slow
+thanks
+ 0u32
+ 22
+ bag
+ till
+long
+many
+ precision
+ ranked
+ separates
+Cursor
+File
+wide
+            id
+ Report
+ confirms
+Then
+    tx
+ Weak
+ depend
+ o
+        pos
+ afternoon
+ auth
+ finding
+            state
+ grep
+ ships
+marker
+        a
+ 2026
+ MCP
+ currency
+ higher
+ logic
+        assert_ne
+ mapping
+ removal
+ requested
+With
+addr
+warn
+ bakery
+ gamma
+fetch_add
+ uppercase
+changed
+        writeln
+ formats
+ weighted
+Text
+point
+ backoff
+ syntax
+ visitor
+ divided
+ making
+ strong
+ tide
+hit
+                for
+ payments
+ servers
+caf
+local
+ HEAD
+ Slot
+ care
+ contain
+ expands
+ fingerprint
+ outputs
+ skipping
+Row
+full
+ invoices
+ months
+ probabilities
+ produces
+If
+ Log
+ center
+ reversed
+ timezone
+0u32
+Info
+ monthly
+ reported
+ uploads
+ yourself
+flags
+to_uppercase
+ AtomicUsize
+ combine
+ forty
+ simpler
+ years
+depth
+memory
+need
+strides
+ IntoIterator
+ idea
+ segment
+ variants
+prev
+reverse
+    v
+ brings
+ ended
+ tabs
+ whenever
+'a'
+        count
+ actual
+ lru
+ margin
+ overwrites
+ security
+ semicolon
+losses
+ approval
+ decoder
+ lacks
+ settles
+ sparse
+ world
+LinkedList
+ Key
+ incoming
+ rates
+ specific
+as_ptr
+view
+ Store
+ holder
+ merging
+AtomicUsize
+heads
+            best
+ dump
+ emoji
+ rare
+ u128
+disk
+summarize
+ 'a
+ accent
+ assistant
+ clearer
+ doing
+ sales
+reading
+saved
+            i
+ AsRef
+ connect
+ debugger
+ enter
+ highest
+ seeded
+ serve
+layout
+lo
+read_line
+ escaped
+ infinity
+ testing
+ yesterday
+                    self
+            x
+ Pool
+ combined
+ lot
+ loud
+ median
+ offline
+ ref
+PhantomData
+Put
+ R
+ feeds
+ proof
+ scanner
+    queue
+ absence
+ clones
+ interface
+ preview
+ replacing
+ reserved
+as_chunks
+ 404
+ 96
+ decoding
+ measured
+ shipping
+ Put
+ sections
+duplicate
+front
+ptr
+rx
+save
+        rows
+    scores
+ inverse
+green
+ 97
+ expires
+ independent
+ landed
+ soft
+ symptom
+ boat
+ fifty
+Send
+len_utf8
+ deletion
+ neighbor
+ reserve
+ subject
+ tight
+Event
+binary_search
+cannot
+filled
+        Cow
+        bytes
+ assertion
+ resolved
+sender
+ coin
+ hook
+Output
+endian
+flush
+        sum
+ collected
+ committed
+ harness
+ receive
+ rect
+stdin
+strip_suffix
+    Number
+    table
+ conflicts
+ locally
+ retrying
+Closed
+success
+ hole
+ these
+binding
+                    if
+            value
+ allocates
+ dies
+ flip
+ legal
+ residual
+apple
+counter
+                tokens
+ Maya
+ mobile
+ pasted
+    seen
+ Sync
+ boundaries
+ diagonal
+ transfer
+off
+ primary
+ recipe
+To
+conf
+ Two
+ applied
+ capped
+ feels
+ info
+ prefer
+ seq
+scan
+ Give
+ constructor
+ integration
+    z
+ Phase
+ expand
+ street
+ volume
+5f32
+Context
+UdpSocket
+logit
+ disappears
+ math
+ tap
+ denominator
+ expr
+ font
+ rebuilds
+ truncated
+usage
+    best
+ 250
+ CPU
+ Entry
+ Future
+ bin
+ processes
+digits
+offsets
+ HTTP
+ Show
+ overlapping
+ sigmoid
+ silence
+ turned
+Entry
+active
+ README
+ Return
+ corner
+ major
+Stop
+Warn
+    ids
+ pops
+ products
+ reproduce
+ webhook
+server
+will
+    words
+ 70
+ spike
+ subtracts
+ typing
+exe
+ Linux
+ banner
+ beat
+ heat
+ pixels
+Return
+four
+jobs
+            index
+ battery
+ rewrites
+Move
+bo
+cloned
+edges
+noop
+    y
+ Move
+ extend
+commit
+hidden
+ty
+            n
+        left
+ Layout
+ Test
+ handled
+ lift
+ spelling
+ attribute
+ covered
+ freeze
+ friday
+ teams
+Point
+logs
+ V
+ heavy
+ membership
+ mixes
+ slows
+ verbose
+harbour
+negative
+stream
+ Span
+ integers
+ teammate
+Take
+double
+exit
+ 45
+ alerts
+ fixing
+ greedy
+ ops
+ phase
+ theme
+ greeting
+ normalized
+ Stop
+ facts
+ peer
+001
+Only
+owner
+ List
+ phrase
+ replica
+ subcommand
+command
+read_exact
+runs
+ consume
+ frequency
+ sale
+ tidy
+from_waker
+md
+            ExitCode
+    b
+ flatten
+ showing
+ supplies
+category
+docs
+    m
+    names
+ classify
+ cli
+ iteration
+ machines
+ reachable
+Tell
+                name
+    sorted
+ features
+ leaks
+array
+com
+say
+ caches
+ rounded
+999
+column
+ http
+ ramp
+ stand
+ visits
+ wake
+SUCCESS
+product
+ Window
+ await
+ raises
+ slicing
+ spreadsheet
+Plus
+    row
+ divisor
+ loose
+ settled
+ tolerance
+            count
+        other
+        width
+ evidence
+as_secs
+ OnceLock
+ slip
+        s
+    pos
+ backups
+ idx
+ retention
+components
+ Set
+ explicitly
+ rarely
+ repeating
+ stands
+ unset
+32
+borrowed
+lib
+ Is
+ Kind
+ dispatch
+ emit
+ select
+14
+even
+ Step
+ boxes
+ submit
+bias
+checked_sub
+extra
+js
+ alarm
+ badge
+ minor
+ pid
+    path
+ Say
+ arrival
+Call
+Rect
+amount
+hash_map
+pear
+settings
+summary
+    None
+ contact
+ fixture
+ isize
+ quantity
+ resolves
+ rustc
+ weather
+300
+ExitCode
+TcpListener
+This
+cells
+side
+trace
+ Version
+ icon
+ ladder
+ trigger
+Plan
+failed
+stack
+            y
+ accumulator
+ exception
+ fib
+ kill
+ museum
+ restores
+delta
+remove_dir_all
+to_string_lossy
+ Lcg
+ epsilon
+ followed
+ meet
+ publish
+pop_back
+ Side
+ dst
+2026
+MIN
+current_exe
+moved
+parsed
+temp
+timeout
+    line
+ 36
+ BufRead
+ Settings
+ narrows
+21
+NotFound
+they
+ approve
+ shortcut
+            start
+        seen
+        z
+ mostly
+ texts
+ urgent
+eps
+fixed
+prices
+work
+ Guard
+ adjacent
+ afterward
+ exp
+ recover
+ shout
+ stages
+ vague
+Future
+Range
+ring
+seq
+            eprintln
+    s
+ 640
+ Does
+ clip
+ correction
+ counters
+ structs
+bob
+grad_out
+share
+some
+    const
+ DefaultHasher
+ O
+ destination
+ hashing
+ inclusive
+ kinds
+ metric
+chunks_exact
+dx
+ Saturday
+ backwards
+ climbs
+ garden
+ greet
+ pads
+ practice
+ suspect
+Set
+static
+ 48
+ attached
+ benchmark
+ denom
+ agents
+ almost
+ cpu
+ dialog
+ visitors
+ann
+            0
+    id
+ averages
+ buttons
+ ever
+ finally
+ sessions
+eval
+    h
+ I'll
+ row's
+ summing
+ timetable
+ utf8
+ video
+Checked
+ advances
+ borrowing
+ exposes
+ sound
+digit
+nums
+            values
+        y
+ Light
+ addition
+ increment
+ optimizer
+ ours
+ possible
+Running
+ contiguous
+ happy
+ metadata
+ timeline
+ tracking
+Instant
+Pending
+ File
+ assume
+ blend
+ consistent
+ dependencies
+ differences
+ following
+ formula
+ spacing
+Missing
+On
+send_to
+ '_'
+ This
+ pile
+area
+doubled
+joined
+next_u64
+ colors
+ drains
+ exe
+ looking
+ released
+ searches
+ slowest
+dot
+retry
+to_ascii_lowercase
+                i
+ ConfigError
+ compact
+ enabled
+ endings
+ meter
+ picking
+ pixel
+ shorten
+ Record
+ ascii
+ scripts
+ spawn
+0x0000_0100_0000_01b3
+dropped
+epoch
+        String
+ controls
+ elsewhere
+ implementation
+ instance
+ remember
+ salt
+ scroll
+ spreads
+home
+recv_from
+            cap
+ Without
+ formatted
+cached
+ 0xff
+ Should
+ corpus
+ dev
+ ledger
+ mapped
+ multi
+ protects
+ surface
+ writers
+convert
+gap
+mixed
+step_by
+ 28
+ 512
+ dollar
+ escapes
+did
+ Note
+ continues
+ kitchen
+ linker
+ measures
+ meters
+ secrets
+ van
+BufRead
+go
+            Self
+        ids
+    lines
+ choices
+ clamped
+ exclusive
+ nesting
+ sixteen
+ana
+flat_map
+written
+            text
+ W
+ leaf
+ rollout
+ she
+edge
+trim_matches
+ Order
+ Outcome
+ been
+ carriage
+ encoded
+ exceeds
+ feel
+ fire
+ int8
+ pan
+ park
+ player
+ translation
+core
+nothing
+office
+pad
+shift
+ scheduler
+ sentinel
+ tracker
+ vanish
+ waker
+running
+to_bits
+            assert_eq
+            c
+    c
+ Buffer
+ anchor
+ blame
+ handing
+ installs
+ readme
+ timed
+Chose
+dog
+stats
+ 900
+ User
+ allocating
+ cafe
+ cheapest
+ job_rx
+files
+reason
+size_of_val
+    keys
+ buffered
+ cancelled
+ clash
+ coverage
+ hello
+ identifier
+ keyword
+ resize
+ surprise
+lengths
+menu
+origin
+split_at_mut
+ defined
+ editors
+ loan
+ predicate
+ restarts
+ scheduled
+ utf
+color
+ 19

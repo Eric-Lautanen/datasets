@@ -295,10 +295,14 @@ so think-mode output is mechanical until a thinking-as-target run
 granular generation bench for iteration. `scan-loops --data DIR[,DIR]`
 reads jsonl lanes and reports rows with repeated word runs, 3-6 word
 blocks, consecutive clauses, repeated lines, or repeated snake_case
-identifier chunks such as `alpha_op_alpha_op`, with samples and row ids;
-`code-eval` uses the same detector for stuck replies. `eval --breakdown`
-shows per-category and per-domain macro loss (`--split train` for the
-train side).
+identifier chunks such as `alpha_op_alpha_op`. It scans prose outside
+code separately from fenced blocks, inline backtick code, and data-like
+repeated tokens such as numbers, booleans, and single letters. The
+default output lists prose summaries, samples, and row ids for review,
+then gives code/test-data counts only; pass `--show-code` to add
+code/test-data samples and rows. `code-eval` uses the same detector for
+stuck replies. `eval --breakdown` shows per-category and per-domain macro
+loss (`--split train` for the train side).
 
 ## Status / measured
 

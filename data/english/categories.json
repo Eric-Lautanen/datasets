@@ -1478,6 +1478,7 @@
       "group": "request_english",
       "weight": 1.3,
       "target_rows": 1000,
+      "cap_rows": 700,
       "description": "Plain cooking steps and small kitchen choices: a boil, a hot pan, salt, resting meat, and a swap for a missing spice.",
       "intents": ["how_to", "explain", "recommend"]
     },

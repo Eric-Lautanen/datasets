@@ -1,0 +1,124 @@
+# probe models/runs/v24/model_best.bin tokens=256 temp=0 rep_penalty=1.15 prompts=12
+
+## 1
+prompt: hello, how are you today?
+prompt_tokens: 8
+assistant: hello, the slowest maintainer is buyers, the fact, the packages, and the day's available.
+tokens: 68 specials: 0 ended_eos: true
+
+## 2
+prompt: thanks, that fixed it.
+prompt_tokens: 7
+assistant: glad it fixed it. keep it and I'm proving it. which part of the file is it, and what is the next step?
+tokens: 40 specials: 0 ended_eos: true
+
+## 3
+prompt: what is a borrow in rust?
+prompt_tokens: 8
+assistant: a borrow is exclusive, so the value lives in the same place until the function returns it.
+tokens: 28 specials: 0 ended_eos: true
+
+## 4
+prompt: how do I count words with a hash map in std rust?
+prompt_tokens: 14
+assistant: the map hashes the word hash, so the count reads one.
+```rust
+use std::collections::HashMap;
+
+fn main() {
+    let mut counts = HashMap::new();
+    for word in ["red", "blue", "red"] {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    println!("{} {}", counts["red"], counts["blue"]);
+}
+```
+tokens: 126 specials: 0 ended_eos: true
+
+## 5
+prompt: why does the compiler say cannot assign twice to immutable variable?
+prompt_tokens: 19
+assistant: the compiler sees a new value, so a later assignment needs a mutable binding.
+tokens: 16 specials: 0 ended_eos: true
+
+## 6
+prompt: show me shadowing a variable.
+prompt_tokens: 16
+assistant: the shadow adds the name, so the print shows the value five.
+```rust
+fn main() {
+    let n = 5;
+    let n = n * 2;
+    println!("{n}");
+}
+```
+tokens: 60 specials: 0 ended_eos: true
+
+## 7
+prompt: how do I add two u32 values without wrapping silently on overflow?
+prompt_tokens: 14
+assistant: the `u32` bound constructs the `u32` implementation, so the `u32` diverges to u32.
+```rust
+fn main() {
+    let a: u8 = 2000;
+    let b: u32 = 4_000_000;
+    println!("{}", a.wrapping_add(b));
+}
+```
+tokens: 133 specials: 0 ended_eos: true
+
+## 8
+prompt: what does mut mean in rust?
+prompt_tokens: 8
+assistant: mut is a mutable borrow of the value, so the binding must be mut and the print shows the new name.
+```rust
+fn main() {
+    let mut count = 1;
+    let mut slot = &mut count;
+    *slot += 1;
+    println!("{slot}");
+}
+```
+tokens: 80 specials: 0 ended_eos: true
+
+## 9
+prompt: my program exits with no message. what do I check first?
+prompt_tokens: 14
+assistant: Check the exit code of the exit code, not the line. A stream's message is the clue, and the pointed exit code is the habit. Report the facts and the awake test.
+tokens: 77 specials: 0 ended_eos: true
+
+## 10
+prompt: how do I run two counts at once and collect both answers in threads?
+prompt_tokens: 16
+assistant: the countdown counts two workers, so the primes run in order.
+```rust
+use std::thread;
+
+fn main() {
+    let left = thread::spawn(|| (1..=3).sum::<u32>());
+    let right = thread::spawn(|| (1..=9).map(|h| h.join().unwrap()));
+    println!("{}", left.join().unwrap());
+}
+```
+tokens: 143 specials: 0 ended_eos: true
+
+## 11
+prompt: what is a closure in rust?
+prompt_tokens: 8
+assistant: a closure is a function that returns a value, so the caller gets a number and no copy is needed.
+tokens: 22 specials: 0 ended_eos: true
+
+## 12
+prompt: show parsing a bool and a number from text.
+prompt_tokens: 11
+assistant: parse the text, then parse the number, so the value prints its own number.
+```rust
+fn main() {
+    let parsed = "42".parse::<u32>();
+    let bad = parsed.invert(true);
+    println!("{}", parsed.is_err());
+}
+```
+tokens: 87 specials: 0 ended_eos: true
+
+empty: 0/12 prompts answered with silence

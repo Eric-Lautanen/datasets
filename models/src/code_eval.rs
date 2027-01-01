@@ -7,7 +7,7 @@
 //! denylist: a rejected reply never runs at all.
 
 use crate::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -460,46 +460,180 @@ pub fn check_reply(reply: &str, expected: &str, run_timeout: Duration) -> CheckO
     }
 }
 
-/// True when the reply repeats itself like a stuck decoder: the same
-/// 2..=4 word window appears at least three times, or a line with words
-/// appears three times. Short token repeats and brace-only lines do not
-/// count, so normal Rust code is not flagged.
+/// One reason the detector called a text repetitive.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RepetitionHit {
+    pub kind: &'static str,
+    pub sample: String,
+    pub count: usize,
+}
+
+/// True when the reply repeats itself like a stuck decoder: repeated words,
+/// repeated lines, repeated clauses, repeated 2..=4 word windows, or a
+/// repeated chunk inside one long snake_case identifier (alpha_op_alpha_op).
+/// Short normal identifiers and brace-only lines do not count.
 pub fn has_repetition_loop(text: &str) -> bool {
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(|w| {
-            w.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-    for n in 2..=4 {
-        if words.len() < n * 3 {
-            continue;
+    !repetition_hits(text).is_empty()
+}
+
+pub fn repetition_hits(text: &str) -> Vec<RepetitionHit> {
+    let mut hits = BTreeSet::new();
+    // Word loops are checked inside sentence chunks, so ordinary prose
+    // that ends one sentence with the words that start the next is not slop.
+    for chunk in text.split(['.', '!', '?', '\n']) {
+        let words = normalized_words(chunk);
+        // Three or more copies of one word in a row: "deposit, deposit, deposit".
+        let mut start = 0usize;
+        while start < words.len() {
+            let mut end = start + 1;
+            while end < words.len() && words[end] == words[start] {
+                end += 1;
+            }
+            if end - start >= 3 {
+                hits.insert(RepetitionHit {
+                    kind: "word-run",
+                    sample: words[start].clone(),
+                    count: end - start,
+                });
+            }
+            start = end;
         }
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for win in words.windows(n) {
-            let key = win.join(" ");
-            *counts.entry(key).or_insert(0) += 1;
-        }
-        if counts.values().any(|&count| count >= 3) {
-            return true;
-        }
-    }
-    let mut lines: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.chars().any(|c| c.is_ascii_alphanumeric()) {
-            let c = lines.entry(t).or_insert(0);
-            *c += 1;
-            if *c >= 3 {
-                return true;
+        // Tandem repeats of 3..=6 word blocks: "the answer is odd the answer is odd".
+        // Counting a window anywhere in the text flags ordinary Rust keywords,
+        // and two-word phrases like "the file: the file changed" are normal prose.
+        let mut found = false;
+        for i in 0..words.len() {
+            for n in 3..=6 {
+                if i + 2 * n <= words.len() && words[i..i + n] == words[i + n..i + 2 * n] {
+                    hits.insert(RepetitionHit {
+                        kind: "word-window",
+                        sample: words[i..i + n].join(" "),
+                        count: 2,
+                    });
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                break;
             }
         }
     }
-    false
+    // Consecutive repeated non-trivial lines. Two copies of a substantial
+    // line is suspicious; short lines need three copies to count.
+    let mut prev_line: Option<(&str, usize)> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if !t.chars().any(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if let Some((prev, count)) = prev_line.as_mut() {
+            if *prev == t {
+                *count += 1;
+                continue;
+            }
+            let substantial = normalized_words(prev).len() >= 3 || prev.len() >= 24;
+            if *count >= 3 || (substantial && *count >= 2) {
+                hits.insert(RepetitionHit {
+                    kind: "line",
+                    sample: prev.to_string(),
+                    count: *count,
+                });
+            }
+        }
+        prev_line = Some((t, 1));
+    }
+    if let Some((prev, count)) = prev_line {
+        let substantial = normalized_words(prev).len() >= 3 || prev.len() >= 24;
+        if count >= 3 || (substantial && count >= 2) {
+            hits.insert(RepetitionHit {
+                kind: "line",
+                sample: prev.to_string(),
+                count,
+            });
+        }
+    }
+    // Consecutive repeated clauses split on sentence punctuation and line breaks.
+    let mut prev_clause: Option<(String, usize)> = None;
+    for part in text.split([',', ';', ':', '.', '!', '?', '\n']) {
+        let norm = normalized_words(part).join(" ");
+        let qualified = norm.split_whitespace().count() >= 3 || norm.len() >= 18;
+        if !qualified {
+            if let Some((prev, count)) = prev_clause.take() {
+                if count >= 2 {
+                    hits.insert(RepetitionHit {
+                        kind: "clause",
+                        sample: prev,
+                        count,
+                    });
+                }
+            }
+            continue;
+        }
+        if let Some((prev, count)) = prev_clause.as_mut() {
+            if *prev == norm {
+                *count += 1;
+                continue;
+            }
+            if *count >= 2 {
+                hits.insert(RepetitionHit {
+                    kind: "clause",
+                    sample: prev.clone(),
+                    count: *count,
+                });
+            }
+        }
+        prev_clause = Some((norm, 1));
+    }
+    if let Some((prev, count)) = prev_clause {
+        if count >= 2 {
+            hits.insert(RepetitionHit {
+                kind: "clause",
+                sample: prev,
+                count,
+            });
+        }
+    }
+    // Repeated chunks inside one long snake_case identifier: alpha_op_alpha_op.
+    let mut ident = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            ident.push(ch);
+            continue;
+        }
+        let starts_with_digit = ident.starts_with(|c: char| c.is_ascii_digit());
+        if ident.len() >= 12 && ident.contains('_') && !starts_with_digit {
+            let segs: Vec<&str> = ident.split('_').filter(|s| !s.is_empty()).collect();
+            for period in 1..=segs.len() / 2 {
+                let mut i = 0usize;
+                while i + period * 2 <= segs.len() {
+                    let block = &segs[i..i + period];
+                    let mut reps = 1usize;
+                    while i + period * (reps + 1) <= segs.len()
+                        && &segs[i + period * reps..i + period * (reps + 1)] == block
+                    {
+                        reps += 1;
+                    }
+                    let block_len: usize =
+                        block.iter().map(|s| s.len()).sum::<usize>() + block.len() - 1;
+                    let has_alpha = block
+                        .iter()
+                        .any(|s| s.chars().any(|c| c.is_ascii_alphabetic()));
+                    if reps >= 2 && block_len >= 6 && has_alpha {
+                        hits.insert(RepetitionHit {
+                            kind: "identifier",
+                            sample: ident.clone(),
+                            count: reps,
+                        });
+                        break;
+                    }
+                    i += period;
+                }
+            }
+        }
+        ident.clear();
+    }
+    hits.into_iter().collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -594,11 +728,29 @@ mod tests {
         assert!(has_repetition_loop(
             "the answer is odd the answer is odd the answer is odd"
         ));
+        assert!(has_repetition_loop("deposit, deposit, deposit, deposit"));
+        assert!(has_repetition_loop("alpha_op_alpha_op"));
+        assert!(has_repetition_loop("let alpha_op_alpha_op_alpha_op = 1;"));
+        assert!(has_repetition_loop(
+            "let mut right = 1;\nlet mut right = 1;\n"
+        ));
+        assert!(has_repetition_loop(
+            "the compiler rejects the borrow. the compiler rejects the borrow."
+        ));
         assert!(!has_repetition_loop(
             "fn main() { println!(\"hello world\"); }"
         ));
         let normal = "fn main() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n    let f = 6;\n}\n";
         assert!(!has_repetition_loop(normal));
+        let repeated_keywords = "pub fn new() -> Self {\n    let mut a = 1;\n    let mut b = 2;\n    a += b;\n    Self\n}\n\npub fn add(&mut self, x: i32) {\n    let mut a = x;\n    self.total += a;\n}\n";
+        assert!(!has_repetition_loop(repeated_keywords));
+        assert!(!has_repetition_loop("let next_next = 1;"));
+        assert!(!has_repetition_loop("let mask = 0x0001_0000_0000_0001;"));
+        let kinds: Vec<&str> = repetition_hits("alpha_op_alpha_op")
+            .iter()
+            .map(|hit| hit.kind)
+            .collect();
+        assert!(kinds.contains(&"identifier"));
     }
 
     #[test]

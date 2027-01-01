@@ -15,7 +15,7 @@ mod vocab;
 
 use model::{penalizable, Adam, Config, GenState, Params, Rng};
 use prepare::PackedExample;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -80,6 +80,7 @@ usage:
             [--rep-penalty F]
   model probe --ckpt FILE [--file prompts.txt] [--tokens N] [--temp F]
               [--seed N] [--out FILE]
+  model scan-loops --data DIR[,DIR] [--top N]
   model eval --ckpt FILE --data DIR [--split train|heldout] [--breakdown]
   model info --ckpt FILE
 ";
@@ -3062,6 +3063,11 @@ fn cmd_probe(cli: &Cli) -> i32 {
             empty += 1;
         }
         report.push_str(&format!("\n## {}\nprompt: {}\n", i + 1, prompt));
+        let mut prompt_tokens = tok.encode(prompt).len() + usize::from(!opts.raw);
+        if opts.think && !opts.raw && tok.think_id().is_some() {
+            prompt_tokens += 1;
+        }
+        report.push_str(&format!("prompt_tokens: {prompt_tokens}\n"));
         if let Some(th) = thinking {
             report.push_str(&format!("thinking: {th}\n"));
         }
@@ -3083,6 +3089,128 @@ fn cmd_probe(cli: &Cli) -> i32 {
             eprintln!("cannot write {out}: {e}");
             return 1;
         }
+    }
+    0
+}
+
+fn cmd_scan_loops(cli: &Cli) -> i32 {
+    let dirs = match cli.req("data") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let top: usize = match cli.num("top", 10usize) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in dirs.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("cannot read {dir}: {e}");
+                return 1;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let file_count = files.len();
+    let mut rows = 0usize;
+    let mut flagged = 0usize;
+    let mut row_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut hit_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut samples: BTreeMap<&'static str, Vec<(String, usize, String)>> = BTreeMap::new();
+    let mut flagged_rows: Vec<(String, String, Vec<String>)> = Vec::new();
+    for path in files {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", path.display());
+                return 1;
+            }
+        };
+        for (lineno, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            rows += 1;
+            let value = match json::parse(line) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}:{}: bad json: {e}", path.display(), lineno + 1);
+                    return 1;
+                }
+            };
+            let id = value
+                .get("id")
+                .and_then(json::Value::as_str)
+                .unwrap_or("<no id>")
+                .to_string();
+            let mut assistant = String::new();
+            if let Some(turns) = value.get("turns").and_then(json::Value::as_arr) {
+                for turn in turns {
+                    if turn.get("role").and_then(json::Value::as_str) == Some("assistant") {
+                        if let Some(t) = turn.get("text").and_then(json::Value::as_str) {
+                            assistant.push_str(t);
+                            assistant.push('\n');
+                        }
+                    }
+                }
+            }
+            let hits = code_eval::repetition_hits(&assistant);
+            if hits.is_empty() {
+                continue;
+            }
+            flagged += 1;
+            let mut kinds = BTreeSet::new();
+            for hit in &hits {
+                *hit_counts.entry(hit.kind).or_insert(0) += 1;
+                kinds.insert(hit.kind);
+                let list = samples.entry(hit.kind).or_default();
+                if list.len() < top && !list.iter().any(|(sample, _, _)| sample == &hit.sample) {
+                    list.push((hit.sample.clone(), hit.count, id.clone()));
+                }
+            }
+            for kind in kinds {
+                *row_counts.entry(kind).or_insert(0) += 1;
+            }
+            flagged_rows.push((
+                id,
+                path.display().to_string(),
+                hits.iter()
+                    .map(|h| format!("{}:{}x{}", h.kind, h.count, h.sample.replace('\n', " ")))
+                    .collect(),
+            ));
+        }
+    }
+    println!("# scan-loops files={file_count} rows={rows} flagged={flagged}");
+    println!("kind\trows\thits");
+    for (kind, hit_count) in &hit_counts {
+        println!(
+            "{kind}\t{}\t{hit_count}",
+            row_counts.get(kind).copied().unwrap_or(0)
+        );
+    }
+    println!("# samples");
+    for (kind, list) in &samples {
+        for (sample, count, id) in list {
+            println!("{kind}\t{count}\t{id}\t{}", sample.replace('\n', " "));
+        }
+    }
+    println!("# flagged rows");
+    for (id, path, hits) in &flagged_rows {
+        println!("{id}\t{path}\t{}", hits.join(" | "));
     }
     0
 }
@@ -3435,6 +3563,7 @@ fn main() {
         "watch" => cmd_train_watch(&cli, &args[1..]),
         "gen" => cmd_gen(&cli),
         "probe" => cmd_probe(&cli),
+        "scan-loops" => cmd_scan_loops(&cli),
         "eval" => cmd_eval(&cli),
         "info" => cmd_info(&cli),
         other => {

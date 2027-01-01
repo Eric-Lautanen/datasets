@@ -169,7 +169,7 @@ process tree (for example when its launching terminal or job object closes)
 cannot log its own death; the heartbeat stop time bounds it. To keep a run
 alive across a reboot or terminal close, register the supervisor as a logon
 task, for example with absolute paths:
-`schtasks /Create /TN "Maya v24 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --auto-resume"`.
+`schtasks /Create /TN "Maya v25 train" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" train --data C:\github\Datasets\models\runs\v25 --out C:\github\Datasets\models\runs\v25\model --workers 14 --epochs 48 --bsz 64 --auto-resume"`.
 
 `model watch` is a second process outside the supervisor tree. It watches
 an existing run's saved state and launches the supervisor with
@@ -192,13 +192,41 @@ supervisor rejects its configuration (exit 2). Exit 3 (another supervisor
 holds the lock) is monitored like an already-running supervisor. To survive
 terminal close and reboot, register the watcher as a logon task instead of
 running it in a terminal, for example with absolute paths:
-`schtasks /Create /TN "Maya v24 watcher" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" watch --data C:\github\Datasets\models\runs\v24 --out C:\github\Datasets\models\runs\v24\model --workers 14 --watch-sec 10"`.
-Then start it with `schtasks /Run /TN "Maya v24 watcher"`. Plain
-`schtasks /Create` does not set restart-on-failure; to cover loss of the
-watcher process itself, register the task with PowerShell settings such as
-`RestartCount 999`, `RestartInterval` 1 minute and unlimited
-`ExecutionTimeLimit`, as the installed `Maya v24 watcher` task does. The
-watcher and supervisor cover both layers: trainer crashes are retried by
+`schtasks /Create /TN "Maya v25 watcher" /SC ONLOGON /TR "\"C:\github\Datasets\models\target\release\model.exe\" watch --data C:\github\Datasets\models\runs\v25 --out C:\github\Datasets\models\runs\v25\model --workers 14 --watch-sec 10"`.
+Plain `schtasks /Create` does not set restart-on-failure; to cover loss of
+the watcher process itself, register both tasks with PowerShell settings
+such as `RestartCount 999`, `RestartInterval` 1 minute and unlimited
+`ExecutionTimeLimit`. The v25 tasks were made this way:
+
+```powershell
+$exe = 'C:\github\Datasets\models\target\release\model.exe'
+$action = New-ScheduledTaskAction -Execute $exe -Argument 'train --data C:\github\Datasets\models\runs\v25 --out C:\github\Datasets\models\runs\v25\model --workers 14 --epochs 48 --bsz 64 --auto-resume' -WorkingDirectory 'C:\github\Datasets'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'Maya v25 train' -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Force
+Start-ScheduledTask -TaskName 'Maya v25 train' -TaskPath '\'
+```
+
+Register `Maya v25 watcher` the same way with action `watch --data ...\v25
+--out ...\v25\model --workers 14 --watch-sec 10`. To clone a finished run's
+tasks, export the old task XML with `Export-ScheduledTask`, replace the run
+name, and call `Register-ScheduledTask -TaskName ... -Xml ... -Force`.
+
+Start order: start the train task first. It starts the supervisor and the
+trainer, and the trainer writes `<out>_state.bin` at the first mid-epoch
+save (default within 300 seconds, `--state-sec F`). The watcher refuses a
+missing state file (it exits 2), so start it only after the state file
+exists: `schtasks /Run /TN "Maya v25 watcher"`. On logon both tasks start;
+the watcher logs `another supervisor holds the run lock; monitoring` when
+the train task's supervisor is already up. Check the running set with:
+
+```bash
+powershell.exe -NoProfile -Command "Get-ScheduledTask -TaskName 'Maya v25 train','Maya v25 watcher' | Format-Table TaskName,State"
+tasklist /FI "IMAGENAME eq model.exe"   # 3 processes: trainer, supervisor, watcher
+tail -n 3 models/runs/v25/model.supervise.log models/runs/v25/model.watch.log
+```
+
+The watcher and supervisor cover both layers: trainer crashes are retried by
 the supervisor; loss of the supervisor process tree is relaunched by the
 watcher; loss of the watcher itself is covered only when the task has
 restart-on-failure settings.

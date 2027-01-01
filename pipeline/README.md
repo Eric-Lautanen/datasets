@@ -91,10 +91,13 @@ or JSONL. Each input row carries `intent`, `difficulty`, and `turns`
 (objects or `[role, text]` pairs). The pipeline derives `id`,
 `category`, and `batch` — a serializer must not invent intent.
 
-Before any row is read, `add` enforces the category's `target_rows`:
-a category already at or past target is refused with exit 2 (run `next`
+Before any row is read, `add` enforces the category's `cap_rows` (a
+hard append ceiling that defaults to `target_rows` when omitted): a
+category already at or past its cap is refused with exit 2 (run `next`
 to find one that is still short), and inside a batch the rows past
-`remaining` are skipped with `target_reached`. The door does not read
+`remaining` are skipped with `target_reached`. `next`, `status` and
+`atlas` measure deficit against the cap, so a capped category drops out
+of `next` while the others keep filling. The door does not read
 `weight`; weight only orders `next` and `atlas`.
 
 Per row, in order: shape/style law → target remaining → heldout/test

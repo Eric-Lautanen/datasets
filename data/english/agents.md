@@ -146,9 +146,11 @@ that repeat it, mechanically, per category:
   no `?` and no verb in its first eight words ("a pot that boils over
   on a high flame.") is a topic label, not a message. Refused as
   `user_turn_fragment` at any batch size.
-- **Targets are binding.** `add` refuses a category that is at or past
-  `target_rows` (exit 2) and skips rows past the remaining room with
-  `target_reached`.
+- **Targets and caps are binding.** `add` refuses a category that is
+  at or past `cap_rows` (exit 2) and skips rows past the remaining room
+  with `target_reached`. `cap_rows` defaults to `target_rows`; a lower
+  cap freezes one category while its target stays as written. `next`
+  lists only categories below their cap.
 
 A batch recipe that passes comfortably: 5 rows, 1 with a `, so` tail,
 1 opening with an article, 3-4 single sentences, 1 reply of 50-80

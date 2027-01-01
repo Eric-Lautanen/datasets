@@ -291,9 +291,14 @@ the current checkpoints were trained with thinking as masked context,
 so think-mode output is mechanical until a thinking-as-target run
 (`prepare --thinking-target`) trains it. `probe` runs a fixed
 12-prompt suite (chat format, per-prompt seeds) and prints or writes
-(`--out`) the full report — the granular generation bench for
-iteration. `eval --breakdown` shows per-category and per-domain
-macro loss (`--split train` for the train side).
+(`--out`) the full report with each prompt's `prompt_tokens` — the
+granular generation bench for iteration. `scan-loops --data DIR[,DIR]`
+reads jsonl lanes and reports rows with repeated word runs, 3-6 word
+blocks, consecutive clauses, repeated lines, or repeated snake_case
+identifier chunks such as `alpha_op_alpha_op`, with samples and row ids;
+`code-eval` uses the same detector for stuck replies. `eval --breakdown`
+shows per-category and per-domain macro loss (`--split train` for the
+train side).
 
 ## Status / measured
 

@@ -16,8 +16,9 @@ schemas, marks read tools as approved and write tools as needing explicit
 confirmation, and shows the system prompt. The tools are definitions for
 testing only; the app does not execute them yet. A System checkbox next to
 Tools controls whether each send includes the system prompt and tool
-definitions; uncheck it to send only the transcript turns. `--ask` always
-includes the system prompt. Each send uses the trained
+definitions; uncheck it to send only the transcript turns. `--ask` includes
+the system prompt unless you pass `--no-system`; `--model LABEL` selects a
+checkpoint label such as `v24/model_best`. Each send uses the trained
 packing format: `[bos] SYSTEM: <system prompt and tools> [sep] <user> [sep]
 <assistant> [sep] ... <user> [sep]` and then generates the reply. The system
 prompt is the first segment; every earlier transcript turn follows as plain
@@ -34,6 +35,7 @@ Run it from the repository root so the run directory is discoverable:
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --list-models
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --ask "what is a borrow in rust?"
+cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --ask "what is a borrow in rust?" --no-system --model v24/model_best
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --mood=happy
 cargo run --quiet --manifest-path concepts/chat-companion/Cargo.toml -- --demo --picker
@@ -58,12 +60,12 @@ the vocab has one, then a reasoning segment, a `[sep]` and the answer. Every
 earlier transcript turn is included in the prompt until Clear empties the
 transcript. Generation runs in
 two stages: reasoning stops on `[sep]`, EOS or a 64-token cap, then the answer
-starts after a `[sep]` and stops on EOS or a 256-token cap. Decoding is greedy
+starts after a `[sep]` and stops on EOS or a 512-token cap. Decoding is greedy
 with the trainer's repetition penalty (1.15). Reasoning streams into a muted
 `REASONING` inset panel at the top of the bot bubble, above the reply; it is
 not included in later prompt turns or copied text. An empty reasoning segment
 hides the panel. Each bot bubble shows why it stopped: `stopped: EOS` or
-`stopped: cap 256`. `--ask` prints only the answer and the same stop reason.
+`stopped: cap 512`. `--ask` prints only the answer and the same stop reason.
 The UI uses the reasoning stage only when the checkpoint run's `meta.txt`
 records `thinking_as_target=true` and the vocab has the thinking marker.
 Otherwise it generates the answer directly, matching the model tool's

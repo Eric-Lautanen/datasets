@@ -425,23 +425,24 @@ cargo run --quiet --manifest-path pipeline/Cargo.toml -- check-voice --english d
 cargo run --quiet --manifest-path pipeline/Cargo.toml -- check-voice --english data/rust
 ```
 
-### 7c. Drift watch — v23 (update after every training run)
+### 7c. Drift watch — v24 (update after every training run)
 
 **Rewrite this block from the newest run**, then drop the old one. Read
 `eval --breakdown` and the `probe --tokens 256` file on the 12 frozen
 prompts. Stale targets here are how the model drifts back.
 
-- v23 (`model_best.bin`): en 2.3168, rs 0.8822 (other lane). Worst English:
-  scope_negotiation 2.8588, tool_results_and_errors 2.8453,
-  conversation_repair 2.8166, handoff_context 2.7852, question_ladder 2.7825,
-  requirements_interview 2.7781.
-- Why: those six are multi-turn categories (74-95% of their rows), but only
-  6.3% of English rows have a second exchange (unchanged in new rows). The
-  old short frame still dominates: `, so` 46% of older replies vs 32% of
-  newer ones, single-sentence 71% vs 56%, 45+ word replies 5.4% vs 15.8%.
-  113 of 136 categories still exceed a template ceiling. The v23 probe used
-  `, so` in 9 of 12 replies; chat turns are now natural (#1, #2, #9), but
-  explanations are still wrong (#5 immutable assignment, #11 closure).
+- v24 (`model_best.bin`): en 2.3165, rs 0.8692 (other lane). Worst English:
+  identity 3.1964 (n=5), question_ladder 2.7897, data_modeling 2.7822 (n=7),
+  requirements_interview 2.7703, scope_negotiation 2.7558, handoff_context
+  2.7532, reading_specs_and_docs 2.7445 (n=6), performance_reasoning 2.6405
+  (n=8).
+- Why: the English lane did not move from v23 (2.3168) even with L12 and
+  46k more rows. The same six categories lead: they are multi-turn (74-95% of
+  their rows), but only 6.3% of English rows have a second exchange. The old
+  short frame still dominates: `, so` 46% of older replies vs 32% of newer
+  ones, single-sentence 71% vs 56%, 45+ word replies 5.4% vs 15.8%. The v24
+  probe used `, so` in 9 of 12 replies; #5 now names the mutable binding, but
+  #1 and #9 are word salad and #11 is a wrong closure definition.
 - Write now:
   - add multi-turn rows before single-turn ones: a follow-up that changes
     one fact or corrects the first answer; at least 1 in 5 new rows.
@@ -450,12 +451,14 @@ prompts. Stale targets here are how the model drifts back.
     new one-shot row.
   - tool_results_and_errors: name the exact result code or field and the
     next action, 40 words or more.
-  - the four thin categories first: identity (114 rows), performance_reasoning
-    (107), reading_specs_and_docs (107), data_modeling (107).
+  - the thin categories first: identity (n=5), reading_specs_and_docs (n=6),
+    data_modeling (n=7), performance_reasoning (n=8). They sit at 6-8 held
+    rows, so a few rows move the number.
   - never end the first sentence in `, so`; put the reason in sentence two.
     One row in five is a 45-100 word walk-through with a concrete example.
-  - never answer `cannot assign twice to immutable variable` with "change
-    the value" or "compute once": the binding is immutable and needs `mut`.
+  - a greeting or a vague report ("my program exits with no message") needs
+    a plain, specific reply with one concrete next check, not a list of
+    nouns; #1 and #9 are the current failure.
 
 Rule of the loop: run `validate` before you write, and after every append. A
 warn is a finder, not a verdict: hand-read the hit against its rule before you

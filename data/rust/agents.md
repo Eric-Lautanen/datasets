@@ -657,33 +657,35 @@ row, and no gate will find it for you.
   the key, so remove takes it back" beats "the API is flexible". Keep
   it to one or two sentences under the cap (60 words).
 
-### 7c. Drift watch — v23 (update after every training run)
+### 7c. Drift watch — v24 (update after every training run)
 
 **Rewrite this block from the newest run**, then drop the old one. Read
 `eval --breakdown` and the `probe --tokens 256` file on the 12 frozen
 prompts. Stale targets here are how the model drifts back.
 
-- v23 (`model_best.bin`): rs 0.8822, en 2.3168 (other lane). Worst Rust are
-  thin new categories: ui_updates_and_packaging 1.2424, model_config_and_shape
-  1.2229, unsafe_foundation 1.1859, macro_engineering 1.1825,
-  shader_source_generation 1.1705. Nine categories have 17-18 rows:
-  asref_borrow_deref, pin_and_unpin, binary_and_endian_encoding,
-  io_traits_and_cursors, idiomatic_refactoring, arena_and_index_graphs,
-  performance_and_allocations, cross_platform_std, http_and_text_protocols.
-  UI categories have ~103-112 rows; llm_systems has 13,097 of 68,000.
+- v24 (`model_best.bin`): rs 0.8692, en 2.3165 (other lane). The Rust lane
+  moved 0.013 down from v23 (0.8822) with L12 and 14k more rows. Worst Rust:
+  macro_engineering 1.3059 (n=12), http_and_text_protocols 1.2431 (n=2),
+  shader_source_generation 1.1811 (n=31), ui_updates_and_packaging 1.1732
+  (n=8), unsafe_foundation 1.1645 (n=28), bit_manipulation 1.1466 (n=34),
+  io_traits_and_cursors 1.1310 (n=1), formatted_output 1.1214 (n=40),
+  positional_encodings 1.1151 (n=28), model_config_and_shape 1.1110 (n=22).
+  Held rows still thin in asref_borrow_deref, pin_and_unpin,
+  arena_and_index_graphs, http_and_text_protocols, io_traits_and_cursors
+  (n=1-2 each).
 - Why: old short rows still outvote new ones. `, so` is 46% of older replies
   and 43% of newer ones (English new 32%); single-sentence 72% in newer rows;
   45+ word replies 3.1% (English 15.8%); 106 of 164 categories still exceed a
-  ceiling. The v23 probe used `, so` in 9 of 12 replies and the phrase `print
-  shows` in 3 (#6, #7, #8; 557 corpus rows carry it).
+  ceiling. The v24 probe used `, so` in 9 of 12 replies and the phrase `print
+  shows` in 2 (#6, #8).
 - Probe misses to fix with different-angle rows, not more of the same:
-  #4 count words: gave `HashMap::get(words, |word| ...)`; v22 gave the right
-  `entry(word).or_insert(0)`. #7 checked_add on u32: code called `split_at`.
-  #6 shadowing: code compiled but never rebound the same name. #10 threads +
-  collect: garbled atomic code. #12 parse bool: prose said parse returns a
-  bool (it returns `Result`). #8 code right, prose "so the print shows".
+  #4 count words is now right (`entry(word).or_insert(0)`). #7 checked_add on
+  u32 is still wrong: code calls `wrapping_add` on mixed `u8`/`u32` values.
+  #10 threads + collect: the closure calls `join` inside the thread. #12 parse
+  bool: code calls a non-existent `invert`. #6 shadowing compiles and rebinds
+  the same name. #8 `mut` compiles but borrows, not rebinds.
 - Write now:
-  - fill the 17-18 row categories and the thin UI and llm_systems categories
+  - fill the thin held categories and the thin UI and llm_systems categories
     from `atlas` and `next` before adding anywhere else.
   - one mechanism per row. When a row joins two (spawn + collect, parse +
     handle error), show the exact return type and assert it in a `#[test]`;
@@ -694,6 +696,10 @@ prompts. Stale targets here are how the model drifts back.
   - hashmap_basics, checked_arithmetic, shadowing, threads_spawn_join,
     parsing_numbers: add rows where the user's wording is messy and the
     answer corrects a wrong idea, not rows that repeat the plain how-to.
+  - checked_arithmetic rows should show `checked_add` returning `Option` and
+    print or assert both arms; #7 is the miss.
+  - parsing_numbers rows should show `parse::<bool>()` returning `Result`,
+    with the `Err` branch named. #12 is the miss.
   - multi-turn debug rows: only 2.9% of the lane (newer rows 3.8%).
 
 ## 8. Quality bar, per file

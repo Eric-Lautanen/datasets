@@ -1454,18 +1454,22 @@ pub fn add_rows(
     let overlap_refs = crate::overlap::load_refs(&loaded.rows, opts.overlap)
         .map_err(|e| format!("refusing to add: overlap gate unavailable: {e}"))?;
 
-    // Target cap: a category stops accepting rows at target_rows. The
-    // seeders were filling categories that were already 3x-4x over
-    // target because nothing in the door read the number.
+    // Cap: a category stops accepting rows at cap_rows (which defaults
+    // to target_rows). The seeders were filling categories that were
+    // already 3x-4x over target because nothing in the door read the
+    // number. A cap below target can freeze one category while leaving
+    // its growth target alone.
     let current_rows = loaded.counts.get(slug).copied().unwrap_or(0);
+    let cap = cat_def.cap_rows;
     let target = cat_def.target_rows;
-    if target > 0 && current_rows as i64 >= target {
+    let label = if cap == target { "target" } else { "cap" };
+    if cap > 0 && current_rows as i64 >= cap {
         return Err(format!(
-            "refusing to add: {slug} is at target ({current_rows}/{target} rows); run `pipeline next` and fill a category that is still short"
+            "refusing to add: {slug} is at {label} ({current_rows}/{cap} rows); run `pipeline next` and fill a category that is still short"
         ));
     }
-    let remaining = if target > 0 {
-        (target - current_rows as i64).max(0) as usize
+    let remaining = if cap > 0 {
+        (cap - current_rows as i64).max(0) as usize
     } else {
         usize::MAX
     };
@@ -1616,7 +1620,7 @@ pub fn add_rows(
             skipped.push(format!(
                 "row {n}: target_reached ({slug} at {}/{} rows)",
                 current_rows + accepted.len(),
-                target
+                cap
             ));
             continue;
         }

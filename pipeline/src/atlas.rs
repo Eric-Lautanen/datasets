@@ -454,7 +454,7 @@ pub fn run(opts: &Opts) -> Result<Report, String> {
 
         let (add_priority, clean_priority) = scores(&ScoreInput {
             rows: n,
-            target: cat.target_rows,
+            target: cat.cap_rows,
             weight: cat.weight,
             intents: cat.intents.len(),
             novelty_pct,
@@ -477,10 +477,10 @@ pub fn run(opts: &Opts) -> Result<Report, String> {
             group: cat.group.clone(),
             weight: cat.weight,
             rows: n,
-            target: cat.target_rows,
-            deficit: (cat.target_rows - n as i64).max(0),
-            pct_target: if cat.target_rows > 0 {
-                pct(n, cat.target_rows as usize)
+            target: cat.cap_rows,
+            deficit: (cat.cap_rows - n as i64).max(0),
+            pct_target: if cat.cap_rows > 0 {
+                pct(n, cat.cap_rows as usize)
             } else {
                 0.0
             },

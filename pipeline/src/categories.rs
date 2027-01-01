@@ -109,6 +109,7 @@ pub struct Category {
     pub group: String,
     pub weight: f64,
     pub target_rows: i64,
+    pub cap_rows: i64,
     pub intents: Vec<String>,
 }
 
@@ -770,6 +771,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                         "group",
                         "weight",
                         "target_rows",
+                        "cap_rows",
                         "description",
                         "intents",
                     ],
@@ -806,6 +808,22 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                                 format!("{at}: target_rows must be a whole number"),
                             );
                             default_target_rows
+                        }
+                    },
+                };
+                // cap_rows is a hard append ceiling. When omitted it
+                // equals target_rows, so setting a lower cap stops a
+                // category without changing its growth target.
+                let cap_rows = match item.get("cap_rows") {
+                    None => target_rows,
+                    Some(v) => match v.as_i64() {
+                        Some(x) => x,
+                        None => {
+                            err(
+                                &mut errors,
+                                format!("{at}: cap_rows must be a whole number"),
+                            );
+                            target_rows
                         }
                     },
                 };
@@ -850,6 +868,9 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                 if target_rows <= 0 {
                     err(&mut errors, format!("{at}: target_rows must be > 0"));
                 }
+                if cap_rows <= 0 {
+                    err(&mut errors, format!("{at}: cap_rows must be > 0"));
+                }
                 if intents.is_empty() {
                     err(&mut errors, format!("{at}: intents must be non-empty"));
                 }
@@ -862,6 +883,7 @@ pub fn parse(root: &Value) -> Result<Categories, Vec<String>> {
                     group,
                     weight,
                     target_rows,
+                    cap_rows,
                     intents,
                 });
             }

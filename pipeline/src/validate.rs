@@ -1813,6 +1813,7 @@ mod tests {
             group: "request_english".into(),
             weight: 1.3,
             target_rows: 600,
+            cap_rows: 600,
             intents: vec!["confirm".into(), "clarify".into()],
         }
     }

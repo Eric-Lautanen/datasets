@@ -424,7 +424,7 @@ fn cmd_status(cli: &Cli, next_only: bool) -> i32 {
             .iter()
             .map(|c| {
                 let rows = loaded.counts.get(&c.name).copied().unwrap_or(0) as i64;
-                (c, c.target_rows - rows)
+                (c, c.cap_rows - rows)
             })
             .filter(|(_, d)| *d > 0)
             .collect();
@@ -437,39 +437,45 @@ fn cmd_status(cli: &Cli, next_only: bool) -> i32 {
             let rows = loaded.counts.get(&c.name).copied().unwrap_or(0);
             println!(
                 "{:<24} deficit {:>5}  ({rows}/{} rows, {}, weight {})",
-                c.name, deficit, c.target_rows, c.group, c.weight
+                c.name, deficit, c.cap_rows, c.group, c.weight
             );
         }
         if deficits.is_empty() {
-            println!("every category is at target");
+            let capped_below = cats.categories.iter().any(|c| c.cap_rows != c.target_rows);
+            if capped_below {
+                println!("every category is at target or cap");
+            } else {
+                println!("every category is at target");
+            }
         }
         return 0;
     }
     println!(
-        "{:<24} {:<18} {:>7} {:>8} {:>6}",
-        "category", "group", "rows", "target", "%"
+        "{:<24} {:<18} {:>7} {:>8} {:>8} {:>6}",
+        "category", "group", "rows", "target", "cap", "%"
     );
     let mut total_rows = 0i64;
     let mut total_target = 0i64;
     for c in &cats.categories {
         let rows = loaded.counts.get(&c.name).copied().unwrap_or(0) as i64;
         total_rows += rows;
-        total_target += c.target_rows;
-        let pct = if c.target_rows > 0 {
-            rows as f64 * 100.0 / c.target_rows as f64
+        total_target += c.cap_rows;
+        let pct = if c.cap_rows > 0 {
+            rows as f64 * 100.0 / c.cap_rows as f64
         } else {
             0.0
         };
         println!(
-            "{:<24} {:<18} {:>7} {:>8} {:>5.1}",
-            c.name, c.group, rows, c.target_rows, pct
+            "{:<24} {:<18} {:>7} {:>8} {:>8} {:>5.1}",
+            c.name, c.group, rows, c.target_rows, c.cap_rows, pct
         );
     }
     println!(
-        "{:<24} {:<18} {:>7} {:>8} {:>5.1}",
+        "{:<24} {:<18} {:>7} {:>8} {:>8} {:>5.1}",
         "TOTAL",
         "",
         total_rows,
+        total_target,
         total_target,
         if total_target > 0 {
             total_rows as f64 * 100.0 / total_target as f64
